@@ -7272,9 +7272,14 @@ fn setup(
             n += 1;
             continue;
         }
-        // (the HUD's own word for it: `m_InteractionTexts[27]`, "Use")
+        // (its tweak's words: "Door to Brigmore Manor", "`k Open"; else the HUD's own word for
+        // it, `m_InteractionTexts[27]`, "Use")
+        let (name, label) = match &a.interact {
+            Some((n, t)) => (n.clone(), t.replace("`GBA_Use`", "").replace("`k", "").split_whitespace().collect::<Vec<_>>().join(" ")),
+            None => (String::new(), String::new()),
+        };
         let mut ec = commands.spawn((
-            Usable { actor: i as u32, label: "Use".into(), name: String::new() },
+            Usable { actor: i as u32, label: if label.is_empty() { "Use".into() } else { label }, name },
             Transform::from_translation(Vec3::from(a.position) + Vec3::Y * 0.2),
             DespawnOnExit(GameState::InGame),
         ));

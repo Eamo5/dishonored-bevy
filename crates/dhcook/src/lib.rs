@@ -6676,6 +6676,14 @@ impl<'a> Cooker<'a> {
                 });
             }
         }
+        // (its words, for the scripts' own usables too: "Door to Brigmore Manor", "`k Open")
+        if let Some(it) = chains.iter().find_map(|c| c.obj(self.assets, "m_pInteractableTweaks")) {
+            let ic = self.chain(&it);
+            let (name, text) = (ic.name("m_Name").unwrap_or_default().to_string(), ic.name("m_InteractText").unwrap_or_default().to_string());
+            if !name.is_empty() || !text.is_empty() {
+                self.actor_ref(actor).interact = Some((name, text));
+            }
+        }
         if stages.iter().all(|s| s.anim.is_empty()) {
             return Ok(());
         }

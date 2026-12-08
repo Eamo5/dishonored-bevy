@@ -2535,7 +2535,12 @@ fields no longer show their stand-in "WW" behind the title.
   (most say nothing but their sound). Lockers and the other usable objects likewise ("This
   locker is locked"). Things lying about give their own prompt (their interactable's
   `m_InteractText`: "[F] Pick up", food's "[F] Eat"); on a body or in a pocket, the HUD's
-  "[F] Loot" (`m_InteractionTexts[30]`). What the scripts make usable says the HUD's "[F] Use"
+  "[F] Loot" (`m_InteractionTexts[30]`). What the scripts make usable says its tweak's words
+  too, as the doors do: its interactable's name over its `m_InteractText` (Brigmore's crypt door
+  "Door to Brigmore Manor" over "[F] Open", a "Safe", a "Switch"; `dhtool patch-usables` writes
+  them into the cooked maps: 546 usable objects in 54 maps). Before, every one said a bare
+  "[F] Use".
+  One whose tweak names nothing says the HUD's "[F] Use"
   (`m_InteractionTexts[27]`), with the crosshair on its mesh and nothing before it (before, the
   line of sight ran to its origin, which for a cabinet lies within it: the Rothwild
   slaughterhouse's time clock, Daud's way in by the main door, could never be used; and the big

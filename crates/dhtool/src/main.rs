@@ -1294,6 +1294,75 @@ fn main() -> Result<()> {
                 }
             }
         }
+        Some("patch-usables") => {
+            // dhtool patch-usables <dir> [map...]: a cooked map's usable objects given their words
+            // (their usable tweak's `m_pInteractableTweaks`: `m_Name`, `m_InteractText`; the
+            // tweak's, else its fallbacks' found in the package), from their packages under <dir>
+            init_classes();
+            let found = package_index(&PathBuf::from(&args[2]))?;
+            let root = PathBuf::from("cache").join("maps");
+            for m in cooked_maps(&root, &args[3..])? {
+                let path = root.join(format!("{m}.json"));
+                let mut scene: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+                let names: Vec<String> = scene["packages"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                // (each one: its name, place, words)
+                let mut words: Vec<(String, [f32; 3], (String, String))> = Vec::new();
+                for n in &names {
+                    let Some(p) = found.get(&n.to_ascii_lowercase()) else { continue };
+                    let Ok(pkg) = std::fs::read(p).map_err(anyhow::Error::from).and_then(|b| upk::Package::from_bytes(n.clone(), p.clone(), b)) else { continue };
+                    let text = |props: &upk::props::Props, k: &str| match props.get(k) {
+                        Some(upk::Value::Str(s)) | Some(upk::Value::Name(s)) => s.clone(),
+                        _ => String::new(),
+                    };
+                    for i in 1..=pkg.exports.len() as i32 {
+                        if !pkg.class_name(i).contains("UsableObject") || !pkg.obj_path(i).starts_with("TheWorld.PersistentLevel.") {
+                            continue;
+                        }
+                        let Ok(od) = upk::read_object(&pkg, i) else { continue };
+                        let Some(tp) = od.props.object("m_pUsableObjTweaks").filter(|o| *o > 0).and_then(|o| upk::read_object(&pkg, o).ok()) else { continue };
+                        // the tweak, then its fallbacks ("pkg+++Group.Name Class")
+                        let mut chain = vec![tp];
+                        if let Some(upk::Value::Array { count, offset, size }) = chain[0].props.get("m_FallbackChainCooked") {
+                            for f in upk::props::parse_struct_array(&pkg, *offset, *size, *count).unwrap_or_default() {
+                                let fp = f.name("m_FallbackName").map(|n| n.split(' ').next().unwrap_or("").replace("+++", ".")).unwrap_or_default();
+                                if let Some(o) = pkg.find_export(&fp).and_then(|o| upk::read_object(&pkg, o).ok()) {
+                                    chain.push(o);
+                                }
+                            }
+                        }
+                        let Some(it) = chain.iter().find_map(|c| c.props.object("m_pInteractableTweaks").filter(|o| *o > 0)).and_then(|o| upk::read_object(&pkg, o).ok()) else { continue };
+                        let w = (text(&it.props, "m_Name"), text(&it.props, "m_InteractText"));
+                        if w.0.is_empty() && w.1.is_empty() {
+                            continue;
+                        }
+                        words.push((pkg.obj_name(i).to_string(), od.props.vector("Location").unwrap_or([0.0; 3]), w));
+                    }
+                }
+                let Some(actors) = scene["kismet"]["actors"].as_array_mut() else { continue };
+                let mut set = 0;
+                for a in actors.iter_mut() {
+                    if !a["class"].as_str().is_some_and(|c| c.contains("UsableObject")) {
+                        continue;
+                    }
+                    let at: Vec<f32> = a["ue_location"].as_array().map(|v| v.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect()).unwrap_or_default();
+                    let d = |p: &[f32; 3]| at.iter().zip(p).map(|(a, b)| (a - b) * (a - b)).sum::<f32>();
+                    let near = words.iter().filter(|l| a["name"].as_str() == Some(l.0.as_str())).min_by(|x, y| d(&x.1).total_cmp(&d(&y.1)));
+                    if let Some((_, _, w)) = near.filter(|l| d(&l.1) < 100.0) {
+                        let v = serde_json::to_value(w)?;
+                        if a["interact"] != v {
+                            a["interact"] = v;
+                            set += 1;
+                        }
+                    }
+                }
+                println!("{m}: {} usables with words in its packages, {set} of its scripts' given them", words.len());
+                if set > 0 {
+                    let tmp = path.with_extension("json.tmp");
+                    std::fs::write(&tmp, serde_json::to_vec(&scene)?)?;
+                    std::fs::rename(&tmp, &path)?;
+                }
+            }
+        }
         Some("patch-music") => {
             // dhtool patch-music <dir> [map...]: a cooked map's characters given what a fight with
             // them adds to the music (their pawn tweak's `m_CombatIntensityType`), from their

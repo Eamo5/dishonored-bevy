@@ -1100,6 +1100,10 @@ pub struct KActor {
     /// a usable object that starts locked (its own `m_bLocked`: the Golden Cat's VIP door)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<ActorLock>,
+    /// a usable object's words (its usable tweak's `m_pInteractableTweaks`): its name
+    /// (`m_Name`, "Door to Brigmore Manor") and what using it does (`m_InteractText`, "`k Open")
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interact: Option<(String, String)>,
 }
 
 /// A usable object's lock: the keys that open it (`m_MatchingKeys`: "Golden Cat Master Key"),
