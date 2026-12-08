@@ -487,6 +487,29 @@ mod flow_tests {
         assert_eq!(st(&vm, "Obj"), Some(TaskState::Completed));
     }
 
+    /// A usable object toggled off can't be used till toggled on again.
+    #[test]
+    fn usables_toggle_off_and_on() {
+        use dhcook::format::{KActor, KLink, KVar};
+        let mut g = Graph::default();
+        g.actors.push(KActor { class: "DishonoredUsableObject".into(), ..Default::default() });
+        g.vars.push(KVar { class: "SeqVar_Object".into(), props: [("ObjValue".to_string(), KVal::Actor(0))].into_iter().collect(), ..Default::default() });
+        g.ops.push(KOp {
+            class: "SeqAct_Toggle".into(),
+            inputs: ["Turn On", "Turn Off", "Toggle"].iter().map(|d| KInput { desc: (*d).into(), ..Default::default() }).collect(),
+            vars: vec![KLink { desc: "Target".into(), vars: vec![0], write: false }],
+            ..Default::default()
+        });
+        let mut vm = Vm::new(Arc::new(g), &[]);
+        vm.exec(0, 1);
+        assert!(vm.usable_off(0));
+        vm.exec(0, 2);
+        assert!(!vm.usable_off(0));
+        vm.exec(0, 1);
+        vm.exec(0, 0);
+        assert!(!vm.usable_off(0));
+    }
+
     /// A key taken and given back at once stays on the ring.
     #[test]
     fn a_key_taken_then_given_stays() {
@@ -1264,6 +1287,9 @@ pub struct VmSave {
     /// the scripts' own usable objects locked
     #[serde(default)]
     scripted_locked: Option<Vec<u32>>,
+    /// usable objects the scripts turned off (`SeqAct_Toggle`)
+    #[serde(default)]
+    usables_off: Vec<u32>,
     /// and their vanish presets
     #[serde(default)]
     task_vanish: HashMap<String, u8>,
@@ -1587,6 +1613,8 @@ pub struct Vm {
     pub usable_locks: Vec<(u32, bool)>,
     /// the scripts' own usable objects (nothing to animate: transition doors) locked now
     scripted_locked: HashSet<u32>,
+    /// usable objects the scripts turned off (`SeqAct_Toggle`'s Turn Off: `DishonoredUsableObject.OnToggle`): not to be used till turned on
+    pub usables_off: HashSet<u32>,
     /// material parameters set (`SeqAct_SetMatInstScalarParam`): material instance path,
     /// parameter, value
     pub mat_params: Vec<(String, String, f32)>,
@@ -1935,6 +1963,7 @@ impl Vm {
             looking: HashSet::new(),
             usable_locks: Vec::new(),
             scripted_locked: HashSet::new(),
+            usables_off: HashSet::new(),
             mat_params: Vec::new(),
             set_materials: Vec::new(),
             timer_start: HashMap::new(),
@@ -2615,6 +2644,11 @@ impl Vm {
         self.scripted_locked.contains(&actor)
     }
 
+    /// A usable object the scripts turned off.
+    pub fn usable_off(&self, actor: u32) -> bool {
+        self.usables_off.contains(&actor)
+    }
+
     pub fn used_out(&mut self, actor: u32, out: usize) {
         for ev in self.events_of.get(&actor).cloned().unwrap_or_default() {
             let op = &self.g.ops[ev as usize];
@@ -2970,6 +3004,25 @@ impl Vm {
                                 self.zone_toggles.push((t.clone(), on));
                             } else {
                                 self.collision.insert(*a, if !on { "COLLIDE_NoCollision" } else if ka.class.contains("Blocking") { "COLLIDE_BlockAll" } else { "COLLIDE_TouchAll" }.to_string());
+                            }
+                            continue;
+                        }
+                        // (a usable object: usable or not, as `DishonoredUsableObject.OnToggle`
+                        // has it, our reading of its native half. The Draper's Ward water control
+                        // station is turned off as the wrench goes on, its valve turned on: before,
+                        // the station kept the crosshair and the valve could not be turned)
+                        if ka.class == "DishonoredUsableObject" {
+                            if let Val::Actor(a) = t {
+                                let off = match input {
+                                    0 => false,
+                                    1 => true,
+                                    _ => !self.usables_off.contains(&a),
+                                };
+                                if off {
+                                    self.usables_off.insert(a);
+                                } else {
+                                    self.usables_off.remove(&a);
+                                }
                             }
                             continue;
                         }
@@ -6277,6 +6330,7 @@ impl Vm {
             inert: Some(self.inert.clone()),
             task_targets: self.task_targets.clone(),
             scripted_locked: Some(self.scripted_locked.iter().copied().collect()),
+            usables_off: self.usables_off.iter().copied().collect(),
             task_vanish: self.task_vanish.clone(),
             switches: Some((self.switches.clone(), self.wheel_off, false)),
             music_box: self.music_box.clone(),
@@ -6326,6 +6380,7 @@ impl Vm {
         if let Some(l) = s.scripted_locked {
             self.scripted_locked = l.into_iter().collect();
         }
+        self.usables_off = s.usables_off.into_iter().collect();
         self.task_vanish = s.task_vanish;
         self.travel = s.travel;
         self.convs = s.convs;

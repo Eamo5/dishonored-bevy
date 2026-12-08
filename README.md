@@ -3021,6 +3021,12 @@ fields no longer show their stand-in "WW" behind the title.
 - **The Hound Pits remember**: what Corvo takes there stays taken on his later visits (the
   hub's level state, `DisSeqAct_SaveLevelState`): its pickups by actor and place across the
   hub's map variants, kept in the campaign and in saves.
+- **Back in a kept map, Corvo comes free**: the map's start-up scripts still run before its kept
+  state goes back, but a scene they began (`SeqAct_ToggleCinematicMode`) ends as the state
+  returns, and the map's "State Restored" scripts may begin one again. Corvo comes as he left the
+  last map. The Draper's Ward mill's Assassin sublevel turns the scene on as it loads, for the
+  assassin's greeting that ends it. Before, coming back from the sewers with no greeting to come,
+  Corvo stood frozen with the HUD gone, and saving was barred until Nurse Trimble spoke.
 - **Level streaming**: sublevels the scripts stream (`LevelStreamingKismet`: the Hound Pits'
   scripts for each return from a mission, high-chaos variants, the ending's set dressing) stay
   out (scripts asleep, characters, props, pickups, water and blocking volumes absent) until
@@ -3803,6 +3809,12 @@ against the install's own data where it carries them, then implemented independe
     said before); inside, they take him for an enemy as before.
   - `SeqAct_Destroy` on a volume or a trigger leaves it colliding with nothing. Before, the 30
     triggers the stories destroy kept firing.
+  - `SeqAct_Toggle` on a usable object (`DishonoredUsableObject.OnToggle`, our reading of its
+    native half) turns it off, on or over: one turned off shows no prompt and can't be used till
+    turned on, kept in saves. In the Draper's Ward sewers the water control station is turned off
+    as the Valve Wrench goes on, and the valve's own off/on carries the task to "Clear whatever is
+    blocking the Water Machinery". Before, these toggles went nowhere: the station kept the
+    crosshair and every press of it said "USED", so the valve could not be turned.
   - `DynamicBlockingVolume`s are solid now, and switch with the scripts too. These are Boyle's
     other boat made solid, the Tower's way barred while the Empress reads the letter, Streets1's
     safety wall, the bridge's wheel, and the hub's. Before, only static `BlockingVolume`s were.

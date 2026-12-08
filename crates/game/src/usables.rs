@@ -315,7 +315,7 @@ fn usable_focus(
     mut rigs: Query<(&mut UsableRig, Option<&mut Animator>, Option<&InheritedVisibility>)>,
     player: Query<&Player>,
     cam: Query<&GlobalTransform, With<PlayerCamera>>,
-    (carry, possession, held): (Res<crate::carry::Carry>, Res<crate::possession::Possession>, Res<crate::props::Held>),
+    (carry, possession, held, vm): (Res<crate::carry::Carry>, Res<crate::possession::Possession>, Res<crate::props::Held>, Option<Res<crate::kismet::Vm>>),
     mut used: MessageWriter<Interaction>,
     mut log: ResMut<UsableLog>,
     (mut stats, mut msgs, mut devices, mut sfx): (ResMut<crate::gameplay::PlayerStats>, ResMut<crate::gameplay::HudMessages>, ResMut<crate::security::Devices>, MessageWriter<crate::audio::PostEvent>),
@@ -336,7 +336,8 @@ fn usable_focus(
     let seen = |r: &UsableRig, v: Option<&InheritedVisibility>| {
         let to = r.center - eye;
         // (not in a sublevel streamed out: a Hound Pits variant's)
-        !r.done && v.is_none_or(|v| v.get()) && to.length() < REACH && to.normalize_or_zero().dot(fwd) > 0.8
+        // (nor one the scripts turned off)
+        !r.done && r.actor.is_none_or(|a| !vm.as_ref().is_some_and(|vm| vm.usable_off(a))) && v.is_none_or(|v| v.get()) && to.length() < REACH && to.normalize_or_zero().dot(fwd) > 0.8
     };
     // (an open box whose next move is to close, with something else in it: its doors are out of
     // the way, and what it holds is what's looked at: a security panel's circuitry)

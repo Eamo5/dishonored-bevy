@@ -852,6 +852,10 @@ fn find_focus(
         }
     }
     for (e, u, t, need, bounds) in &usables {
+        // (one the scripts turned off: not to be used)
+        if vm.as_ref().is_some_and(|v| v.usable_off(u.actor)) {
+            continue;
+        }
         // (one used with something carried: only while on, and with it in hand)
         if let Some(n) = need {
             if !vm.as_ref().is_some_and(|v| v.item_on(u.actor)) || !n.carried(&stats) {

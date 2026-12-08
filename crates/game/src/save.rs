@@ -58,6 +58,14 @@ fn delete_save(mut requests: MessageReader<DeleteSave>, mut slots: ResMut<SaveSl
 pub struct SaveBlocked {
     pub now: bool,
     after: [f32; 3],
+    /// what bars it now (for the log)
+    why: Vec<&'static str>,
+}
+
+impl SaveBlocked {
+    pub fn reasons(&self) -> &[&'static str] {
+        &self.why
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -79,7 +87,11 @@ fn save_blocked(
         b.after[i] = if on { linger } else { (b.after[i] - dt).max(0.0) };
     }
     // (and while the scripts bar it: `DisDLC07SeqAct_ToggleSaving`)
-    b.now = b.after.iter().any(|t| *t > 0.0) || powers.blink.is_some() || choking || assassinating || peek.at.is_some() || vm.is_some_and(|v| v.saving_off);
+    let scripts = vm.is_some_and(|v| v.saving_off);
+    let why = [(b.after[0] > 0.0, "fighting"), (b.after[1] > 0.0, "a choice"), (b.after[2] > 0.0, "a scene"), (powers.blink.is_some(), "blinking"), (choking || assassinating, "a takedown"), (peek.at.is_some(), "a keyhole"), (scripts, "the scripts")];
+    b.why.clear();
+    b.why.extend(why.into_iter().filter(|(on, _)| *on).map(|(_, w)| w));
+    b.now = !b.why.is_empty();
 }
 
 /// The slot the autosaves are asked for: they go to it or the next, in turn, never over the
@@ -670,6 +682,7 @@ pub(crate) fn save_game(
     let Some(level) = level else { return };
     let Ok((pt, p)) = player.single() else { return };
     if (stats.dead || blocked.now) && slot.is_some() {
+        info!("save: slot {slot:?} not now (dead {}, saving barred {:?})", stats.dead, blocked.reasons());
         return;
     }
     let scene = &level.scene;
@@ -1034,6 +1047,15 @@ fn apply_pending(
         if !ok {
             warn!("save: the level scripts changed since this save; their state was not restored");
         } else {
+            // (a return to a kept map: Corvo comes as he left the last one, out of any scene
+            // the map's start-up began, its "State Restored" scripts free to begin one again.
+            // The Draper's Ward mill's Assassin sublevel turns the scene on as it loads for the
+            // assassin's greeting, which ends it; back from the sewers, with no greeting to
+            // come, Corvo stood frozen and saving was barred)
+            if level_only && cine.on {
+                info!("level state: the start-up's scene ends on the return");
+                *cine = crate::script_world::Cinematic::default();
+            }
             vm.level_restored();
         }
         vm.darkness = stats.chaos_level;
