@@ -3490,8 +3490,13 @@ pub(crate) fn npc_hits(
         let struck_panic = h.damage > 0.0 && may_flee(&npc) && level.as_ref().is_some_and(|l| panic_rule(Some(&l.scene), &npc, "AttackedMelee") || panic_rule(Some(&l.scene), &npc, "AttackedRanged"));
         let pos = t.translation;
         let unaware = npc.alert != Alert::Combat;
-        // kept alive by the scripts: no killing blow takes it
+        // kept alive by the scripts: no killing blow takes it, though it takes him down to what
+        // the scripts leave him (`DisSeqAct_LimitPawnMinHealth` holds the pawn's health, not the
+        // blow: Brigmore's dream Corvo, kept at 10, gives way to the real one once he is down
+        // to it, and an assassination is how the scripts see it so; before, the blow went
+        // nowhere and the dream never ended)
         if npc.min_health > 0.0 && matches!(h.kind, HitKind::Assassinate | HitKind::Fatality | HitKind::ShortFatality | HitKind::Fire | HitKind::WallOfLight | HitKind::EnemyWallOfLight) {
+            npc.health = (npc.health - h.damage.max(0.0)).max(npc.min_health);
             npc.hit_react = 0.35;
             continue;
         }
