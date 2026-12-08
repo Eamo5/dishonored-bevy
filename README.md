@@ -2906,7 +2906,11 @@ fields no longer show their stand-in "WW" behind the title.
   (held by Daud's assassin, thrown down, the Empress dying in his arms). A teleported character
   is turned to its destination's facing too (the scripts' `SeqAct_Teleport` set its heading, not
   its pose: the Empress's death had played turned 80 degrees from Corvo's arms). Corvo kept on his
-  scene's mark through the scripts' teleport of him as it begins.
+  scene's mark through the scripts' teleport of him as it begins. An actor that is no character
+  is moved too, kept in saves: a trigger's touch volume, its use prompt and its line-of-sight
+  event go where it was sent. Brigmore's gallery painting is lit through a trigger moved there
+  from Delilah's studio once the lantern is taken. Before, only characters and Corvo moved: the
+  trigger stayed in the studio and the painting could not be lit.
   A character bound with animation keys by two scenes at once plays the one started last, as
   the latest group instance registered with the pawn takes its stack. Before, both restarted
   their clips every frame: the Empress stood frozen in the first second of her death while the

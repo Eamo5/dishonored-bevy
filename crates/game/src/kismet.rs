@@ -29,11 +29,28 @@ impl Plugin for KismetPlugin {
         app.add_systems(OnEnter(GameState::InGame), setup.after(LevelSpawnSet).after(crate::npc::spawn_npcs))
             .add_systems(
                 Update,
-                (world_events, more_events, (destroyed_events, fired_events, script_shakes, recipe_events), run, apply_effects, update_ui, talk_prompts, speakers_look, conversing)
+                (world_events, more_events, (destroyed_events, fired_events, script_shakes, recipe_events), run, apply_effects, (update_ui, moved_usables), talk_prompts, speakers_look, conversing)
                     .chain()
                     .after(crate::interact::use_focus)
                     .run_if(in_state(GameState::InGame).and_then(resource_exists::<Vm>)),
             );
+    }
+}
+
+/// The scripts' usables they moved (`SeqAct_Teleport`): their prompt goes with them (the
+/// trigger by Brigmore's gallery painting, moved there from the studio as the lantern is taken;
+/// before, it stayed in the studio and the painting could not be lit).
+fn moved_usables(vm: Res<Vm>, mut usables: Query<(&Usable, &mut Transform), Without<crate::interact::UsableBounds>>) {
+    if vm.moved.is_empty() {
+        return;
+    }
+    for (u, mut t) in &mut usables {
+        if let Some(p) = vm.moved.get(&u.actor) {
+            let want = *p + Vec3::Y * 0.2;
+            if t.translation != want {
+                t.translation = want;
+            }
+        }
     }
 }
 
@@ -508,6 +525,28 @@ mod flow_tests {
         vm.exec(0, 1);
         vm.exec(0, 0);
         assert!(!vm.usable_off(0));
+    }
+
+    /// An actor that is no character, teleported, is where it was moved to.
+    #[test]
+    fn teleported_actor_moves() {
+        use dhcook::format::{KActor, KLink, KVar};
+        let mut g = Graph::default();
+        g.actors.push(KActor { class: "DisTrigger".into(), position: [1.0, 2.0, 3.0], ..Default::default() });
+        g.actors.push(KActor { class: "TargetPoint".into(), position: [10.0, 0.0, -5.0], ..Default::default() });
+        for a in 0..2 {
+            g.vars.push(KVar { class: "SeqVar_Object".into(), props: [("ObjValue".to_string(), KVal::Actor(a))].into_iter().collect(), ..Default::default() });
+        }
+        g.ops.push(KOp {
+            class: "SeqAct_Teleport".into(),
+            inputs: vec![KInput { desc: "In".into(), ..Default::default() }],
+            vars: vec![KLink { desc: "Target".into(), vars: vec![0], write: false }, KLink { desc: "Destination".into(), vars: vec![1], write: false }],
+            ..Default::default()
+        });
+        let mut vm = Vm::new(Arc::new(g), &[]);
+        assert_eq!(vm.pos_of(&Val::Actor(0)), Some(Vec3::new(1.0, 2.0, 3.0)));
+        vm.exec(0, 0);
+        assert_eq!(vm.pos_of(&Val::Actor(0)), Some(Vec3::new(10.0, 0.0, -5.0)));
     }
 
     /// A key taken and given back at once stays on the ring.
@@ -1290,6 +1329,9 @@ pub struct VmSave {
     /// usable objects the scripts turned off (`SeqAct_Toggle`)
     #[serde(default)]
     usables_off: Vec<u32>,
+    /// and the actors they moved
+    #[serde(default)]
+    moved: Vec<(u32, [f32; 3])>,
     /// and their vanish presets
     #[serde(default)]
     task_vanish: HashMap<String, u8>,
@@ -1440,6 +1482,8 @@ pub struct Vm {
     /// triggers the scripts attached to a character (`SeqAct_AttachToActor`): actor ->
     /// (its spawner, where the character was when it was attached, once known)
     pub touch_follow: HashMap<u32, (u32, Option<Vec3>)>,
+    /// actors that are no characters the scripts moved (`SeqAct_Teleport`): where they are now
+    pub moved: HashMap<u32, Vec3>,
     /// volumes that start colliding with nothing (`bCollideActors` false), by actor
     starts_off: HashSet<u32>,
     /// conversations being played: (speaker actor, dialogue tree, conversation, next step,
@@ -1876,6 +1920,7 @@ impl Vm {
             touch: Vec::new(),
             touching: HashSet::new(),
             touch_follow: HashMap::new(),
+            moved: HashMap::new(),
             starts_off: HashSet::new(),
             convs: Vec::new(),
             tree_by_path: g.dialog_trees.iter().enumerate().map(|(i, t)| (t.path.clone(), i)).collect(),
@@ -2421,7 +2466,7 @@ impl Vm {
             Val::Player => self.player_pos,
             Val::Actor(a) => {
                 let ka = self.g.actors.get(*a as usize)?;
-                ka.spawner.and_then(|s| self.npc_pos.get(&s).copied()).or(Some(Vec3::from(ka.position)))
+                ka.spawner.and_then(|s| self.npc_pos.get(&s).copied()).or_else(|| self.moved.get(a).copied()).or(Some(Vec3::from(ka.position)))
             }
             Val::List(l) => l.iter().find_map(|x| self.pos_of(x)),
             _ => None,
@@ -4133,6 +4178,13 @@ impl Vm {
                 let dest = self.read(op, "Destination").into_iter().find_map(|v| if let Val::Actor(a) = v { g.actors.get(a as usize) } else { None });
                 if let Some(d) = dest {
                     for t in self.read(op, "Target") {
+                        // (an actor that is no character: a trigger moved where it is used, as
+                        // Brigmore's gallery painting's is once the lantern is taken)
+                        if let Val::Actor(a) = t {
+                            if g.actors.get(a as usize).is_some_and(|ka| ka.spawner.is_none()) {
+                                self.moved.insert(a, Vec3::from(d.position));
+                            }
+                        }
                         self.effects.push(Effect::Teleport(t, Vec3::from(d.position), d.yaw));
                     }
                 }
@@ -6331,6 +6383,7 @@ impl Vm {
             task_targets: self.task_targets.clone(),
             scripted_locked: Some(self.scripted_locked.iter().copied().collect()),
             usables_off: self.usables_off.iter().copied().collect(),
+            moved: self.moved.iter().map(|(a, p)| (*a, p.to_array())).collect(),
             task_vanish: self.task_vanish.clone(),
             switches: Some((self.switches.clone(), self.wheel_off, false)),
             music_box: self.music_box.clone(),
@@ -6381,6 +6434,7 @@ impl Vm {
             self.scripted_locked = l.into_iter().collect();
         }
         self.usables_off = s.usables_off.into_iter().collect();
+        self.moved = s.moved.into_iter().map(|(a, p)| (a, Vec3::from(p))).collect();
         self.task_vanish = s.task_vanish;
         self.travel = s.travel;
         self.convs = s.convs;
@@ -7802,7 +7856,7 @@ fn world_events(
             let Some(ka) = g.actors.get(*a as usize) else { continue };
             // (one attached to a character: where it is now, as far from it as when attached)
             let carried = vm.touch_follow.get(a).and_then(|(s, o)| Some(Vec3::from(ka.position) + vm.npc_pos.get(s)? - (*o)?));
-            let at = carried.or_else(|| ka.spawner.and_then(|s| vm.npc_pos.get(&s).copied())).unwrap_or(Vec3::from(ka.position));
+            let at = carried.or_else(|| ka.spawner.and_then(|s| vm.npc_pos.get(&s).copied())).or_else(|| vm.moved.get(a).copied()).unwrap_or(Vec3::from(ka.position));
             let to = at - eye;
             let d = to.length();
             let range = vm.pf(ev, "TriggerDistance").unwrap_or(0.0) * 0.01;
@@ -7899,8 +7953,9 @@ fn world_events(
             l.at = Some(head);
         }
     }
-    // touch volumes (those attached to a character move with it)
-    let mut moved: HashMap<u32, Vec3> = HashMap::new();
+    // touch volumes (those attached to a character move with it, those the scripts moved are
+    // where they were moved)
+    let mut moved: HashMap<u32, Vec3> = vm.moved.iter().filter_map(|(a, p)| Some((*a, *p - Vec3::from(vm.g.actors.get(*a as usize)?.position)))).collect();
     for (a, (spawner, origin)) in vm.touch_follow.iter_mut() {
         if let Some((_, _, _, t)) = npcs.iter().find(|(_, n, f, _)| f.0 == *spawner && !n.is_down()) {
             let o = *origin.get_or_insert(t.translation);
