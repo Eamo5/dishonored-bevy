@@ -487,6 +487,25 @@ mod flow_tests {
         assert_eq!(st(&vm, "Obj"), Some(TaskState::Completed));
     }
 
+    /// A key taken and given back at once stays on the ring.
+    #[test]
+    fn a_key_taken_then_given_stays() {
+        let mut g = Graph::default();
+        let key = |class: &str| KOp {
+            class: class.into(),
+            inputs: vec![KInput { desc: "In".into(), ..Default::default() }],
+            props: [("m_Name".to_string(), KVal::Str("Sewer Access Key".into()))].into_iter().collect(),
+            ..Default::default()
+        };
+        g.ops.push(key("DisSeqAct_RemoveKey"));
+        g.ops.push(key("DisSeqAct_AddKey"));
+        let mut vm = Vm::new(Arc::new(g), &[]);
+        vm.exec(0, 0);
+        vm.exec(1, 0);
+        assert!(vm.keys_taken.is_empty());
+        assert!(vm.effects.iter().any(|e| matches!(e, Effect::Key(k) if k == "Sewer Access Key")));
+    }
+
     /// An objective given registers its tasks: those starting under way raise their state's
     /// change ("Active"), those starting inactive don't; setting a task to the state it is in
     /// raises nothing.
@@ -3207,11 +3226,13 @@ impl Vm {
             "SeqAct_AttachToActor" => {
                 let detach = self.pb(op, "bDetach").unwrap_or(false);
                 let (targets, attachments) = (self.read(op, "Target"), self.read(op, "Attachment"));
-                // a trigger attached to a character moves with it
+                // a trigger attached to a character moves with it (a touch volume, a line of
+                // sight's: Edgar Wakefield's on the Undine, found by looking at him)
                 let spawner = targets.iter().find_map(|v| if let Val::Actor(a) = v { g.actors.get(*a as usize).and_then(|a| a.spawner) } else { None });
                 for at in &attachments {
                     if let Val::Actor(b) = at {
-                        if self.touch.iter().any(|(a, _)| a == b) {
+                        let los = g.ops.iter().any(|o| o.class == "SeqEvent_LOS" && o.props.get("Originator") == Some(&KVal::Actor(*b)));
+                        if los || self.touch.iter().any(|(a, _)| a == b) {
                             match (detach, spawner) {
                                 (false, Some(s)) => {
                                     self.touch_follow.insert(*b, (s, None));
@@ -3867,6 +3888,10 @@ impl Vm {
             "DisSeqAct_AddKey" => {
                 // onto Corvo's ring, by its name
                 if let Some(name) = self.ps(op, "m_Name").filter(|n| !n.is_empty()) {
+                    // (one taken just before is given back: the Draper's Ward mill's Geezer takes
+                    // the Sewer Access Key and hands it over again as his scene ends; before, the
+                    // taking was applied after the giving and the sewer door stayed locked)
+                    self.keys_taken.retain(|k| !k.eq_ignore_ascii_case(&name));
                     self.effects.push(Effect::Key(name));
                 }
                 self.fire(op, 0);
@@ -7715,7 +7740,9 @@ fn world_events(
             let ev = ev as u32;
             let Some(KVal::Actor(a)) = op.props.get("Originator") else { continue };
             let Some(ka) = g.actors.get(*a as usize) else { continue };
-            let at = ka.spawner.and_then(|s| vm.npc_pos.get(&s).copied()).unwrap_or(Vec3::from(ka.position));
+            // (one attached to a character: where it is now, as far from it as when attached)
+            let carried = vm.touch_follow.get(a).and_then(|(s, o)| Some(Vec3::from(ka.position) + vm.npc_pos.get(s)? - (*o)?));
+            let at = carried.or_else(|| ka.spawner.and_then(|s| vm.npc_pos.get(&s).copied())).unwrap_or(Vec3::from(ka.position));
             let to = at - eye;
             let d = to.length();
             let range = vm.pf(ev, "TriggerDistance").unwrap_or(0.0) * 0.01;
