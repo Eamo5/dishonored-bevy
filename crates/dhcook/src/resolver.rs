@@ -68,6 +68,11 @@ impl Assets {
         })
     }
 
+    /// Over packages wherever they are (by lower-case name): a set kept apart from the game.
+    pub fn of(files: HashMap<String, PathBuf>, dir: &Path) -> Self {
+        Self { cooked_dir: dir.to_path_buf(), files, loaded: Mutex::new(HashMap::new()), search: Mutex::new(Vec::new()), tfc: TfcCache::new(dir) }
+    }
+
     /// Where a package's file is.
     pub fn package_path(&self, name: &str) -> Option<&Path> {
         self.files.get(&name.to_ascii_lowercase()).map(|p| p.as_path())

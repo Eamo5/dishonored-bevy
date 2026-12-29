@@ -255,6 +255,197 @@ fn override_colors(r: &mut Reader) -> Option<Vec<[u8; 4]>> {
     Some(data.chunks(4).map(|c| [c[2], c[1], c[0], c[3]]).collect())
 }
 
+/// The effects gameplay spawns (the weapons' and powers' tweaks name these).
+const GAME_EFFECTS: &[(&str, &str)] = &[
+    ("grenade", "Vfx_Weapon.Effects.Grenade.ps_grenade"),
+    // (a blast under water: `DisTweaks_Explosion.m_pBelowWaterSurfaceEffect`)
+    ("grenade_water", "Vfx_Weapon.Effects.Grenade.Ps_Grenade_Surfwater_Expl"),
+    ("grenade_water", "Vfx_Weapon.Effects.Grenade.Ps_Grenade_Surfwater_Expl"),
+    ("grenade_trail", "Vfx_Weapon.Effects.Grenade.Ps_Grenade_Trail"),
+    // (a sword's swing: `DisMeleeExtentTweak.m_ParticleSystemComponent`, an AnimTrail)
+    ("sword_trail", "Vfx_Weapon.Effects.Trails.Sword_Trail"),
+    ("explosive_bullet", "Vfx_Weapon.Effects.pistol.ps_pistol_explosive"),
+    ("pistol_muzzle", "Vfx_Weapon.Effects.pistol.Ps_PlayerPistol_StdMuzzle_01"),
+    ("npc_pistol_muzzle", "Vfx_Weapon.Effects.Ps_PistolMuzzle"),
+    ("crossbow_muzzle", "Vfx_Weapon.Effects.Ps_CrossBowMuzzle"),
+    ("pistol_tracer", "Vfx_Weapon.Effects.Trails.Ps_Pistol_StdTracer_01"),
+    ("springrazor", "Vfx_Weapon.Effects.SpringRazor.Ps_SpringRazor"),
+    ("springrazor_blood", "Vfx_PhysMat.Blood.SpringRazor.Pfx_BloodSRazorBody"),
+    ("flare_trail", "Vfx_Weapon.Effects.FlareBolts.Flare_Bolt_Trail"),
+    ("immolation", "Vfx_GamePlay.SpittingFire.ps_immolation"),
+    ("shadow_kill", "Vfx_GamePlay.ShadowKill.ps_SK_Leg_Arms"),
+    ("electrified", "Vfx_GamePlay.WallLight.ps_electrified"),
+    // (a wall of light's dead: the lightning on their hands and feet,
+    // `DisTweaks_NPCPawn.m_ElectrocutedFXs`)
+    ("electrified_arm_l", "Vfx_GamePlay.WallLight.ps_electrified_ArmLeft"),
+    ("electrified_arm_r", "Vfx_GamePlay.WallLight.ps_electrified_ArmRight"),
+    ("electrified_leg_l", "Vfx_GamePlay.WallLight.ps_electrified_LegLeft"),
+    ("electrified_leg_r", "Vfx_GamePlay.WallLight.ps_electrified_LegRight"),
+    ("rat_gibs", "NPC_Body_Eaten.FX.ps_rat_gibs_body"),
+    // (a tallboy's stilt coming down: `Footfall_Tallboy` x `Environment`)
+    ("tallboy_step", "Vfx_PhysMat.FootSteps.fsteps_tallboy"),
+    // (a thug's whiskey: its thrown bottle's flame and burst, `Twk_Proj_WhiskeyBottle`'s
+    // `m_pTrailEffect` and its explosion's `m_pExplosionEffect`; its fire breath's smoke
+    // where it strikes, `DisTweaks_NPCWhiskeyFire.m_pSmokeEffect`)
+    ("whiskey_trail", "Vfx_GamePlay.SpittingFire.ps_bottle_fly"),
+    ("whiskey_burst", "Vfx_GamePlay.SpittingFire.ps_bottle_explosion"),
+    ("whiskey_smoke", "Vfx_GamePlay.SpittingFire.SpittingFire_Hit"),
+    // (Wind Blast's gust by its level, and under water: `DisTweaks_WindBlast
+    // .m_EffectTemplate`, `m_UnderwaterEffectTemplate`; where it meets the world:
+    // `Windblast_Wall` / `_Floor` / `_Ceil` x `Environment`, and under Corvo,
+    // `Windblast_Ground` x `Environment` / `Env_Water`)
+    ("windblast_1", "Vfx_GamePlay.Windblast.Windblast_lvl1"),
+    ("windblast_2", "Vfx_GamePlay.Windblast.Windblast_lvl2"),
+    ("windblast_underwater", "Vfx_GamePlay.Windblast.Windblast_UndWater_lvl1"),
+    ("windblast_impact", "Vfx_GamePlay.Windblast.Windblast_GroundImpact_01"),
+    // (the Heart's glow on its `Glow` socket while held: `DisTweaks_Heart.m_pGlowFX`)
+    ("heart_glow", "Vfx_Weapon.Effects.Heart.heart_glow"),
+    // (a character it strikes: `DisTweaks_NPCPawn_Combat.m_WindBlastEffectTemplate`)
+    ("windblast_npc", "vrosier_TestFX3.Windblast_2.Windblast_NPC_02"),
+    ("windblast_dirt", "Vfx_GamePlay.Windblast.Windblast_PLayerDirt_01"),
+    ("windblast_water", "Vfx_GamePlay.Windblast.Windblast_PLayerWater_01"),
+    ("blood_limb", "Vfx_PhysMat.Blood.SeveredLimbs.Pfx_BloodSLimbBody"),
+    ("blood_throat", "Vfx_PhysMat.Blood.Fatalities.Pfx_BloodThroat"),
+    ("blood_lunge", "Vfx_PhysMat.Blood.Fatalities.Pfx_BloodLunge"),
+    // (Possession's target, as the possessable marks it: `m_pTargetingHighlightEffect`,
+    // a person's and a rat's)
+    ("possess_target", "Vfx_GamePlay.Possession.PossesTarget_Human_01"),
+    ("possess_target_rat", "Vfx_GamePlay.Possession.PossesTarget_Rats_01"),
+    // (its glow on the left hand while aimed: `m_pHandCastParticle`)
+    ("possess_hand", "Vfx_GamePlay.Possession.Possession_HandCast_01"),
+    ("mana_empty", "Vfx_GamePlay.Powers.Ps_Mana_Empty"),
+    // Blink's target, as `Twk_Blink` marks it: on the ground (`m_pGroundPS`), a ledge
+    // it will climb (`m_pMantlePS`), the air it will fall from (`m_pLowFallPS`)
+    ("blink_ground", "Vfx_GamePlay.Blink.Blink_Ground_01"),
+    ("blink_mantle", "Vfx_GamePlay.Blink.Blink_Mantle_01"),
+    ("blink_fall", "Vfx_GamePlay.Blink.Blink_Fall_01"),
+    ("water_projectile", "Vfx_PhysMat.Water.water_projectile"),
+    ("krust_spew", "Vfx_GamePlay.RiverKrust.Ps_RiverKrust_Spew"),
+    ("krust_death", "Vfx_GamePlay.RiverKrust.Ps_RiverKrust_Death"),
+    ("krust_impact", "Vfx_GamePlay.RiverKrust.RK_Impact_Default"),
+    ("krust_sword", "Vfx_GamePlay.RiverKrust.RK_SwordImpact"),
+    ("krust_lens", "Vfx_GamePlay.RiverKrust.ps_camera_riverkrust"),
+    ("assassin_vanish", "Vfx_GamePlay.assassin.Assassins_Disap_Spine_01"),
+    ("assassin_appear", "Vfx_GamePlay.assassin.Assassins_Appear_Spine_01"),
+    // (and off its limbs: `DisTweaks_NPCTeleportSpell.m_BoneSpecific...FXs`)
+    ("assassin_vanish_limb", "Vfx_GamePlay.assassin.Assassins_Disap_LegArm_01"),
+    ("assassin_appear_limb", "Vfx_GamePlay.assassin.Assassins_Appear_LegArm_01"),
+    ("assassin_pull", "Vfx_GamePlay.assassin.Assassin_AssassinPull_01"),
+    ("assassin_pull_camera", "Vfx_GamePlay.assassin.Assassin_PlayerPull_01"),
+    // Dark Vision: the characters' sight (unaware, alerted) and the sounds they hear
+    ("dv_cone_blue", "Vfx_GamePlay.DarkVision.Ps_DVision_VCone_Blue_01"),
+    ("dv_cone_red", "Vfx_GamePlay.DarkVision.PS_DVision_VCone_Red_01"),
+    ("dv_sound", "Vfx_GamePlay.DarkVision.Ps_DVision_Sounds_Base01"),
+    // the Outsider's mark glowing on Corvo's hand as he casts
+    ("tattoo_glow_1", "Vfx_GamePlay.Powers.Ps_Tattoo_Glow_01"),
+    ("tattoo_glow_2", "Vfx_GamePlay.Powers.Ps_Tattoo_Glow_02"),
+    ("tattoo_glow_3", "Vfx_GamePlay.Powers.Ps_Tattoo_Glow_03"),
+    ("tattoo_glow_4", "Vfx_GamePlay.Powers.Ps_Tattoo_Glow_04"),
+    ("tattoo_glow_wb", "Vfx_GamePlay.Powers.Ps_Tattoo_Glow_WB"),
+    // Bend Time's specks about the eye (the pawn's `m_pBendTimeCameraEffect`)
+    ("bend_time_specs", "Screen_Effects.PostProcessParticleSystems.ps_outsider_floatingspecs"),
+];
+/// And on Daud's stories' maps.
+const DAUD_EFFECTS: &[(&str, &str)] = &[
+    ("arcmine_strike", "DLC06_VFX_Weapon.Effects.ArcMine.ArcMine_Strike"),
+    ("stunmine_strike", "DLC06_VFX_Weapon.Effects.ArcMine.ArcStunMine_Strike"),
+    ("arcmine_break", "DLC06_VFX_Weapon.Effects.ArcMine.ArcMine_Break"),
+    ("stunmine_break", "DLC06_VFX_Weapon.Effects.ArcMine.ArcStunMine_Break"),
+    ("arcmine_explosion", "DLC06_VFX_Weapon.Effects.ArcMine.ArcMine_Explosion"),
+    ("shock", "Vfx_GamePlay.WallLight.ps_shock_electrified"),
+    ("chokedust", "DLC06_VFX_Weapon.Effects.Chokedust.Chokedust_Explosion"),
+    ("chokedust_trail", "DLC06_VFX_Weapon.Effects.Chokedust.Chokedust_Trail"),
+    ("bolt_explosion", "vfx_characters.Effects.ps_TB_ArrowExplosion"),
+    // (the whale butchers' saws: running (`m_pSawEquippedPS` at `BladePivot`), sparking as
+    // they spray (`m_pFireLoopPS` at `Muzzle`) and the shrapnel's trail
+    // (`DLC06_Proj_SawProjectile.m_pTrailEffect`))
+    ("saw_running", "DLC06_VFX_Gameplay.Effects.Butcher.Butcher_Saw_Melee"),
+    ("saw_sparks", "DLC06_VFX_Gameplay.Effects.Butcher.Butcher_Projectile_Sparks"),
+    ("saw_shrapnel", "DLC06_VFX_Gameplay.Effects.Butcher.Butcher_Saw_Projectile_Trail"),
+    // (the witches': vanishing and coming back (`m_pDisappearanceEffect`,
+    // `m_pReappearanceEffect`), the scream, the magic's trail and where it strikes
+    // (`DLC07_Proj_WitchMagic.m_pTrailEffect`), a tentacle called up; the tentacles'
+    // coming and going, their burning ground and pull (`DisDLC07Tweaks_AISubState_
+    // TentacleAttack`))
+    ("witch_vanish", "DLC07_VFX_Gameplay.Effects.Witch.Witch_Teleport_Out"),
+    ("witch_appear", "DLC07_VFX_Gameplay.Effects.Witch.Witch_Teleport_In"),
+    ("witch_scream", "DLC07_VFX_Gameplay.Effects.Witch.Witch_Scream"),
+    ("witch_magic", "DLC06_VFX_Gameplay.Effects.WitchMissile.Witch_Missile_Trail"),
+    ("witch_magic_hit", "DLC07_VFX_Gameplay.Effects.WitchMissile.DLC07_Witch_Missile_Impact"),
+    ("witch_summon", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Witch_Summon_Tentacle"),
+    ("tentacle_in", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Tentacle_Spawn_In"),
+    ("tentacle_out", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Tentacle_Spawn_Out"),
+    ("tentacle_aoe", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Tentacle_AOE"),
+    ("tentacle_aoe_camera", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Tentacle_AOE_Camera"),
+    ("tentacle_pull", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Tentacle_Pull_Cast"),
+    ("tentacle_pull_player", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Tentacle_Pull_Player"),
+    ("tentacle_hit_sword", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Tentacle_Hit_Sword"),
+    ("tentacle_hit", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Tentacle_Hit_Projectile"),
+    // (the grave hounds': falling apart and coming back (`m_DeathEffects`,
+    // `m_RespawnEffects`: the body's, its limbs', its spine's), the smoke they trail
+    // (`m_AliveLoopingEffects`), their skull's (`m_SkullSpawnEffects`, its idle, its
+    // breaking: `DLC07_Twk_Gravehound_Skull_V2`), struck)
+    ("hound_death", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Death_Main"),
+    ("hound_death_limbs", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Death_Limbs"),
+    ("hound_death_spine", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Death_Spine"),
+    ("hound_respawn", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Respawn_Main"),
+    ("hound_respawn_limbs", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Respawn_Limbs"),
+    ("hound_respawn_spine", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Respawn_Spine"),
+    ("hound_smoke_a", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Idle_A"),
+    ("hound_smoke_b", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Idle_B"),
+    ("hound_smoke_c", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Idle_C"),
+    ("skull_spawn", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Skull_Spawn"),
+    ("skull_idle", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Skull_Idle"),
+    ("skull_destroy", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Skull_Destroy"),
+    ("hound_hit_sword", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Hit_Sword"),
+    ("hound_hit", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Hit_Projectile"),
+];
+
+/// The gameplay effects a cooked map hasn't, from its level packages: those whose materials and
+/// meshes it has already (none can be cooked anew without the game's textures). What was added, and
+/// what wasn't for want of what.
+pub fn add_effects(assets: &Assets, scene: Scene) -> (Scene, Vec<String>, Vec<String>) {
+    assets.load_globals();
+    for name in &scene.packages {
+        if let Some(p) = assets.package(name) {
+            assets.add_search(p);
+        }
+    }
+    let (n_mats, n_meshes) = (scene.materials.len(), scene.meshes.len());
+    let mut c = Cooker::over(assets, Path::new("cache"), CookOptions::default(), scene, &|_, _| {});
+    for (i, m) in c.scene.materials.iter().enumerate() {
+        c.mat_ids.entry(m.name.to_ascii_lowercase()).or_insert(i as u32);
+    }
+    for (i, m) in c.scene.meshes.iter().enumerate() {
+        c.mesh_ids.entry(m.name.to_ascii_lowercase()).or_insert(i as u32);
+    }
+    let (mut added, mut wanting) = (Vec::new(), Vec::new());
+    let daud = daud_pack(&c.scene.name).is_some();
+    for (name, path) in GAME_EFFECTS.iter().chain(if daud { DAUD_EFFECTS } else { &[] }) {
+        if c.scene.effects.iter().any(|(n, _)| n == name) {
+            continue;
+        }
+        let Some(obj) = assets.find(path) else { continue };
+        let was = c.scene.particle_systems.len();
+        let id = c.particle_system(&obj);
+        if c.scene.materials.len() > n_mats || c.scene.meshes.len() > n_meshes {
+            wanting.push(format!("{name} ({})", c.scene.materials[n_mats..].iter().map(|m| m.name.as_str()).chain(c.scene.meshes[n_meshes..].iter().map(|m| m.name.as_str())).collect::<Vec<_>>().join(", ")));
+            c.scene.materials.truncate(n_mats);
+            c.scene.meshes.truncate(n_meshes);
+            c.scene.particle_systems.truncate(was);
+            let (m, k) = (n_mats as u32, n_meshes as u32);
+            c.mat_ids.retain(|_, v| *v < m);
+            c.mesh_ids.retain(|_, v| *v < k);
+            continue;
+        }
+        if let Some(id) = id {
+            c.scene.effects.push((name.to_string(), id));
+            added.push(name.to_string());
+        }
+    }
+    (c.scene, added, wanting)
+}
+
 struct Cooker<'a> {
     assets: &'a Assets,
     root: PathBuf,
@@ -405,57 +596,7 @@ pub fn cook_map(assets: &Assets, map: &str, root: &Path, opts: CookOptions, prog
     if let Err(e) = cook_shader_library(assets, root, false) {
         log::warn!("shader library: {e:#}");
     }
-    let mut c = Cooker {
-        assets,
-        root: root.to_path_buf(),
-        opts,
-        scene: Scene { version: SCENE_VERSION, name: map.to_string(), kill_y: f32::MAX, ..Default::default() },
-        mesh_ids: HashMap::new(),
-        mat_ids: HashMap::new(),
-        tex_ids: HashMap::new(),
-        tex_jobs: Vec::new(),
-        props_cache: HashMap::new(),
-        failed_meshes: HashSet::new(),
-        mesh_section_mats: HashMap::new(),
-        keyhole_sockets: HashMap::new(),
-        usable_ids: HashMap::new(),
-        usable_remotes: Vec::new(),
-        skel_insts: HashMap::new(),
-        facefx: FaceFx::default(),
-        facefx_ids: HashMap::new(),
-        contacts: None,
-        lm_pairs: Vec::new(),
-        lm_pair_ids: HashMap::new(),
-        sun_guids: Vec::new(),
-        npc_type_ids: HashMap::new(),
-        weapon_meshes: Default::default(),
-        weapon_sets: HashMap::new(),
-        ragdoll_ids: HashMap::new(),
-        skeleton_ids: HashMap::new(),
-        anim_set_ids: HashMap::new(),
-        bark_ids: HashMap::new(),
-        pending_anims: Vec::new(),
-        shadow_texs: Vec::new(),
-        shadow_tex_ids: HashMap::new(),
-        light_guids: HashMap::new(),
-        pending_light_shadows: Vec::new(),
-        pending_irrelevant: Vec::new(),
-        progress,
-        warnings: 0,
-        spawner_keys: Vec::new(),
-        stealable_keys: Vec::new(),
-        tether_keys: Vec::new(),
-        flee_keys: Vec::new(),
-        joint_keys: Vec::new(),
-        audio_cell_keys: HashMap::new(),
-        portal_cell_keys: Vec::new(),
-        pending_soirees: Vec::new(),
-        pending_wall_sparks: Vec::new(),
-        fog_height: 0.0,
-        actor_refs: HashMap::new(),
-        actor_base: HashMap::new(),
-        particle_system_ids: HashMap::new(),
-    };
+    let mut c = Cooker::over(assets, root, opts, Scene { version: SCENE_VERSION, name: map.to_string(), kill_y: f32::MAX, ..Default::default() }, progress);
     // material 0: default
     c.scene.materials.push(MaterialDef {
         name: "default".into(),
@@ -1023,6 +1164,60 @@ fn flat_numbers(props: &[upk::props::Prop], prefix: &str, out: &mut std::collect
 }
 
 impl<'a> Cooker<'a> {
+    fn over(assets: &'a Assets, root: &Path, opts: CookOptions, scene: Scene, progress: Progress<'a>) -> Self {
+        Cooker {
+            assets,
+            root: root.to_path_buf(),
+            opts,
+            scene,
+            mesh_ids: HashMap::new(),
+            mat_ids: HashMap::new(),
+            tex_ids: HashMap::new(),
+            tex_jobs: Vec::new(),
+            props_cache: HashMap::new(),
+            failed_meshes: HashSet::new(),
+            mesh_section_mats: HashMap::new(),
+            keyhole_sockets: HashMap::new(),
+            usable_ids: HashMap::new(),
+            usable_remotes: Vec::new(),
+            skel_insts: HashMap::new(),
+            facefx: FaceFx::default(),
+            facefx_ids: HashMap::new(),
+            contacts: None,
+            lm_pairs: Vec::new(),
+            lm_pair_ids: HashMap::new(),
+            sun_guids: Vec::new(),
+            npc_type_ids: HashMap::new(),
+            weapon_meshes: Default::default(),
+            weapon_sets: HashMap::new(),
+            ragdoll_ids: HashMap::new(),
+            skeleton_ids: HashMap::new(),
+            anim_set_ids: HashMap::new(),
+            bark_ids: HashMap::new(),
+            pending_anims: Vec::new(),
+            shadow_texs: Vec::new(),
+            shadow_tex_ids: HashMap::new(),
+            light_guids: HashMap::new(),
+            pending_light_shadows: Vec::new(),
+            pending_irrelevant: Vec::new(),
+            progress,
+            warnings: 0,
+            spawner_keys: Vec::new(),
+            stealable_keys: Vec::new(),
+            tether_keys: Vec::new(),
+            flee_keys: Vec::new(),
+            joint_keys: Vec::new(),
+            audio_cell_keys: HashMap::new(),
+            portal_cell_keys: Vec::new(),
+            pending_soirees: Vec::new(),
+            pending_wall_sparks: Vec::new(),
+            fog_height: 0.0,
+            actor_refs: HashMap::new(),
+            actor_base: HashMap::new(),
+            particle_system_ids: HashMap::new(),
+        }
+    }
+
     fn chain(&mut self, obj: &Obj) -> Chain {
         let mut v = Vec::new();
         let mut cur = Some(obj.clone());
@@ -8169,151 +8364,10 @@ impl<'a> Cooker<'a> {
                 self.assets.add_search(pkg);
             }
         }
-        // the effects gameplay spawns (the weapons' and powers' tweaks name these)
-        const GAME_EFFECTS: &[(&str, &str)] = &[
-            ("grenade", "Vfx_Weapon.Effects.Grenade.ps_grenade"),
-            // (a blast under water: `DisTweaks_Explosion.m_pBelowWaterSurfaceEffect`)
-            ("grenade_water", "Vfx_Weapon.Effects.Grenade.Ps_Grenade_Surfwater_Expl"),
-            ("grenade_water", "Vfx_Weapon.Effects.Grenade.Ps_Grenade_Surfwater_Expl"),
-            ("grenade_trail", "Vfx_Weapon.Effects.Grenade.Ps_Grenade_Trail"),
-            // (a sword's swing: `DisMeleeExtentTweak.m_ParticleSystemComponent`, an AnimTrail)
-            ("sword_trail", "Vfx_Weapon.Effects.Trails.Sword_Trail"),
-            ("explosive_bullet", "Vfx_Weapon.Effects.pistol.ps_pistol_explosive"),
-            ("pistol_muzzle", "Vfx_Weapon.Effects.pistol.Ps_PlayerPistol_StdMuzzle_01"),
-            ("npc_pistol_muzzle", "Vfx_Weapon.Effects.Ps_PistolMuzzle"),
-            ("crossbow_muzzle", "Vfx_Weapon.Effects.Ps_CrossBowMuzzle"),
-            ("pistol_tracer", "Vfx_Weapon.Effects.Trails.Ps_Pistol_StdTracer_01"),
-            ("springrazor", "Vfx_Weapon.Effects.SpringRazor.Ps_SpringRazor"),
-            ("springrazor_blood", "Vfx_PhysMat.Blood.SpringRazor.Pfx_BloodSRazorBody"),
-            ("flare_trail", "Vfx_Weapon.Effects.FlareBolts.Flare_Bolt_Trail"),
-            ("immolation", "Vfx_GamePlay.SpittingFire.ps_immolation"),
-            ("shadow_kill", "Vfx_GamePlay.ShadowKill.ps_SK_Leg_Arms"),
-            ("electrified", "Vfx_GamePlay.WallLight.ps_electrified"),
-            // (a wall of light's dead: the lightning on their hands and feet,
-            // `DisTweaks_NPCPawn.m_ElectrocutedFXs`)
-            ("electrified_arm_l", "Vfx_GamePlay.WallLight.ps_electrified_ArmLeft"),
-            ("electrified_arm_r", "Vfx_GamePlay.WallLight.ps_electrified_ArmRight"),
-            ("electrified_leg_l", "Vfx_GamePlay.WallLight.ps_electrified_LegLeft"),
-            ("electrified_leg_r", "Vfx_GamePlay.WallLight.ps_electrified_LegRight"),
-            ("rat_gibs", "NPC_Body_Eaten.FX.ps_rat_gibs_body"),
-            // (a tallboy's stilt coming down: `Footfall_Tallboy` x `Environment`)
-            ("tallboy_step", "Vfx_PhysMat.FootSteps.fsteps_tallboy"),
-            // (a thug's whiskey: its thrown bottle's flame and burst, `Twk_Proj_WhiskeyBottle`'s
-            // `m_pTrailEffect` and its explosion's `m_pExplosionEffect`; its fire breath's smoke
-            // where it strikes, `DisTweaks_NPCWhiskeyFire.m_pSmokeEffect`)
-            ("whiskey_trail", "Vfx_GamePlay.SpittingFire.ps_bottle_fly"),
-            ("whiskey_burst", "Vfx_GamePlay.SpittingFire.ps_bottle_explosion"),
-            ("whiskey_smoke", "Vfx_GamePlay.SpittingFire.SpittingFire_Hit"),
-            // (Wind Blast's gust by its level, and under water: `DisTweaks_WindBlast
-            // .m_EffectTemplate`, `m_UnderwaterEffectTemplate`; where it meets the world:
-            // `Windblast_Wall` / `_Floor` / `_Ceil` x `Environment`, and under Corvo,
-            // `Windblast_Ground` x `Environment` / `Env_Water`)
-            ("windblast_1", "Vfx_GamePlay.Windblast.Windblast_lvl1"),
-            ("windblast_2", "Vfx_GamePlay.Windblast.Windblast_lvl2"),
-            ("windblast_underwater", "Vfx_GamePlay.Windblast.Windblast_UndWater_lvl1"),
-            ("windblast_impact", "Vfx_GamePlay.Windblast.Windblast_GroundImpact_01"),
-            // (the Heart's glow on its `Glow` socket while held: `DisTweaks_Heart.m_pGlowFX`)
-            ("heart_glow", "Vfx_Weapon.Effects.Heart.heart_glow"),
-            // (a character it strikes: `DisTweaks_NPCPawn_Combat.m_WindBlastEffectTemplate`)
-            ("windblast_npc", "vrosier_TestFX3.Windblast_2.Windblast_NPC_02"),
-            ("windblast_dirt", "Vfx_GamePlay.Windblast.Windblast_PLayerDirt_01"),
-            ("windblast_water", "Vfx_GamePlay.Windblast.Windblast_PLayerWater_01"),
-            ("blood_limb", "Vfx_PhysMat.Blood.SeveredLimbs.Pfx_BloodSLimbBody"),
-            ("blood_throat", "Vfx_PhysMat.Blood.Fatalities.Pfx_BloodThroat"),
-            ("blood_lunge", "Vfx_PhysMat.Blood.Fatalities.Pfx_BloodLunge"),
-            // (Possession's target, as the possessable marks it: `m_pTargetingHighlightEffect`,
-            // a person's and a rat's)
-            ("possess_target", "Vfx_GamePlay.Possession.PossesTarget_Human_01"),
-            ("possess_target_rat", "Vfx_GamePlay.Possession.PossesTarget_Rats_01"),
-            // (its glow on the left hand while aimed: `m_pHandCastParticle`)
-            ("possess_hand", "Vfx_GamePlay.Possession.Possession_HandCast_01"),
-            ("mana_empty", "Vfx_GamePlay.Powers.Ps_Mana_Empty"),
-            // Blink's target, as `Twk_Blink` marks it: on the ground (`m_pGroundPS`), a ledge
-            // it will climb (`m_pMantlePS`), the air it will fall from (`m_pLowFallPS`)
-            ("blink_ground", "Vfx_GamePlay.Blink.Blink_Ground_01"),
-            ("blink_mantle", "Vfx_GamePlay.Blink.Blink_Mantle_01"),
-            ("blink_fall", "Vfx_GamePlay.Blink.Blink_Fall_01"),
-            ("water_projectile", "Vfx_PhysMat.Water.water_projectile"),
-            ("krust_spew", "Vfx_GamePlay.RiverKrust.Ps_RiverKrust_Spew"),
-            ("krust_death", "Vfx_GamePlay.RiverKrust.Ps_RiverKrust_Death"),
-            ("krust_impact", "Vfx_GamePlay.RiverKrust.RK_Impact_Default"),
-            ("krust_sword", "Vfx_GamePlay.RiverKrust.RK_SwordImpact"),
-            ("krust_lens", "Vfx_GamePlay.RiverKrust.ps_camera_riverkrust"),
-            ("assassin_vanish", "Vfx_GamePlay.assassin.Assassins_Disap_Spine_01"),
-            ("assassin_appear", "Vfx_GamePlay.assassin.Assassins_Appear_Spine_01"),
-            ("assassin_pull", "Vfx_GamePlay.assassin.Assassin_AssassinPull_01"),
-            ("assassin_pull_camera", "Vfx_GamePlay.assassin.Assassin_PlayerPull_01"),
-            // Dark Vision: the characters' sight (unaware, alerted) and the sounds they hear
-            ("dv_cone_blue", "Vfx_GamePlay.DarkVision.Ps_DVision_VCone_Blue_01"),
-            ("dv_cone_red", "Vfx_GamePlay.DarkVision.PS_DVision_VCone_Red_01"),
-            ("dv_sound", "Vfx_GamePlay.DarkVision.Ps_DVision_Sounds_Base01"),
-            // the Outsider's mark glowing on Corvo's hand as he casts
-            ("tattoo_glow_1", "Vfx_GamePlay.Powers.Ps_Tattoo_Glow_01"),
-            ("tattoo_glow_2", "Vfx_GamePlay.Powers.Ps_Tattoo_Glow_02"),
-            ("tattoo_glow_3", "Vfx_GamePlay.Powers.Ps_Tattoo_Glow_03"),
-            ("tattoo_glow_4", "Vfx_GamePlay.Powers.Ps_Tattoo_Glow_04"),
-            ("tattoo_glow_wb", "Vfx_GamePlay.Powers.Ps_Tattoo_Glow_WB"),
-            // Bend Time's specks about the eye (the pawn's `m_pBendTimeCameraEffect`)
-            ("bend_time_specs", "Screen_Effects.PostProcessParticleSystems.ps_outsider_floatingspecs"),
-        ];
         // ... and Daud's gadgets': the arc mines' lightning (`m_pLightningParticleSystem`),
         // breaking (`m_pDestructionEffect`) and blast, rats shocked by them
         // (`m_pShockEffectForRats`), chokedust's cloud and trail, the explosive bolt's blast
         // (`DLC06_DaudArrowExplosion.m_pExplosionEffect`)
-        const DAUD_EFFECTS: &[(&str, &str)] = &[
-            ("arcmine_strike", "DLC06_VFX_Weapon.Effects.ArcMine.ArcMine_Strike"),
-            ("stunmine_strike", "DLC06_VFX_Weapon.Effects.ArcMine.ArcStunMine_Strike"),
-            ("arcmine_break", "DLC06_VFX_Weapon.Effects.ArcMine.ArcMine_Break"),
-            ("stunmine_break", "DLC06_VFX_Weapon.Effects.ArcMine.ArcStunMine_Break"),
-            ("arcmine_explosion", "DLC06_VFX_Weapon.Effects.ArcMine.ArcMine_Explosion"),
-            ("shock", "Vfx_GamePlay.WallLight.ps_shock_electrified"),
-            ("chokedust", "DLC06_VFX_Weapon.Effects.Chokedust.Chokedust_Explosion"),
-            ("chokedust_trail", "DLC06_VFX_Weapon.Effects.Chokedust.Chokedust_Trail"),
-            ("bolt_explosion", "vfx_characters.Effects.ps_TB_ArrowExplosion"),
-            // (the whale butchers' saws: running (`m_pSawEquippedPS` at `BladePivot`), sparking as
-            // they spray (`m_pFireLoopPS` at `Muzzle`) and the shrapnel's trail
-            // (`DLC06_Proj_SawProjectile.m_pTrailEffect`))
-            ("saw_running", "DLC06_VFX_Gameplay.Effects.Butcher.Butcher_Saw_Melee"),
-            ("saw_sparks", "DLC06_VFX_Gameplay.Effects.Butcher.Butcher_Projectile_Sparks"),
-            ("saw_shrapnel", "DLC06_VFX_Gameplay.Effects.Butcher.Butcher_Saw_Projectile_Trail"),
-            // (the witches': vanishing and coming back (`m_pDisappearanceEffect`,
-            // `m_pReappearanceEffect`), the scream, the magic's trail and where it strikes
-            // (`DLC07_Proj_WitchMagic.m_pTrailEffect`), a tentacle called up; the tentacles'
-            // coming and going, their burning ground and pull (`DisDLC07Tweaks_AISubState_
-            // TentacleAttack`))
-            ("witch_vanish", "DLC07_VFX_Gameplay.Effects.Witch.Witch_Teleport_Out"),
-            ("witch_appear", "DLC07_VFX_Gameplay.Effects.Witch.Witch_Teleport_In"),
-            ("witch_scream", "DLC07_VFX_Gameplay.Effects.Witch.Witch_Scream"),
-            ("witch_magic", "DLC06_VFX_Gameplay.Effects.WitchMissile.Witch_Missile_Trail"),
-            ("witch_magic_hit", "DLC07_VFX_Gameplay.Effects.WitchMissile.DLC07_Witch_Missile_Impact"),
-            ("witch_summon", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Witch_Summon_Tentacle"),
-            ("tentacle_in", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Tentacle_Spawn_In"),
-            ("tentacle_out", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Tentacle_Spawn_Out"),
-            ("tentacle_aoe", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Tentacle_AOE"),
-            ("tentacle_aoe_camera", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Tentacle_AOE_Camera"),
-            ("tentacle_pull", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Tentacle_Pull_Cast"),
-            ("tentacle_pull_player", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Tentacle_Pull_Player"),
-            ("tentacle_hit_sword", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Tentacle_Hit_Sword"),
-            ("tentacle_hit", "DLC07_VFX_Gameplay.Effects.WitchTentacle.DLC07_Tentacle_Hit_Projectile"),
-            // (the grave hounds': falling apart and coming back (`m_DeathEffects`,
-            // `m_RespawnEffects`: the body's, its limbs', its spine's), the smoke they trail
-            // (`m_AliveLoopingEffects`), their skull's (`m_SkullSpawnEffects`, its idle, its
-            // breaking: `DLC07_Twk_Gravehound_Skull_V2`), struck)
-            ("hound_death", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Death_Main"),
-            ("hound_death_limbs", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Death_Limbs"),
-            ("hound_death_spine", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Death_Spine"),
-            ("hound_respawn", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Respawn_Main"),
-            ("hound_respawn_limbs", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Respawn_Limbs"),
-            ("hound_respawn_spine", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Respawn_Spine"),
-            ("hound_smoke_a", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Idle_A"),
-            ("hound_smoke_b", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Idle_B"),
-            ("hound_smoke_c", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Idle_C"),
-            ("skull_spawn", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Skull_Spawn"),
-            ("skull_idle", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Skull_Idle"),
-            ("skull_destroy", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Skull_Destroy"),
-            ("hound_hit_sword", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Hit_Sword"),
-            ("hound_hit", "DLC07_VFX_Gameplay.Effects.Gravehound.DLC07_Gravehound_Hit_Projectile"),
-        ];
         // the textures gameplay effects sample (`DarkVision_PMAT`, `PPG_DarkVisionFinal_Mat`)
         const GAME_TEXTURES: &[(&str, &str)] = &[
             ("dv_cloud", "Screen_Effects.PostProcessTextures.Cloud_64_d"),

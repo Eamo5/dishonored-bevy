@@ -19,7 +19,7 @@ pub struct AssassinPlugin;
 
 impl Plugin for AssassinPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<Teleported>().add_systems(Update, (mark_whalers, whaler_powers).chain().in_set(WhalerSet).before(crate::player::PlayerMoveSet).run_if(in_state(GameState::InGame)));
+        app.add_systems(Update, (mark_whalers, whaler_powers).chain().in_set(WhalerSet).before(crate::player::PlayerMoveSet).run_if(in_state(GameState::InGame)));
     }
 }
 
@@ -30,14 +30,6 @@ pub struct WhalerSet;
 /// (min, max) seconds between teleports, and when Corvo is out of reach
 const TELEPORT_COOLDOWN: (f32, f32) = (15.0, 20.0);
 const TELEPORT_UNREACHABLE: (f32, f32) = (5.0, 10.0);
-/// A Whaler's Teleport Spell, for the level scripts (`DisSeqEvent_TeleportSpell`
-/// Disappearance / Reappearance).
-#[derive(Message, Clone, Copy)]
-pub struct Teleported {
-    pub spawner: u32,
-    pub from: Vec3,
-    pub to: Vec3,
-}
 
 /// how far from Corvo they reappear (`m_DistanceFromTarget` 300-800 uu)
 const TELEPORT_DISTANCE: (f32, f32) = (3.0, 8.0);
@@ -86,13 +78,13 @@ fn whaler_powers(
     time: Res<Time>,
     tc: Res<crate::gameplay::TimeControl>,
     rapier: ReadRapierContext,
-    mut whalers: Query<(&mut Whaler, &mut Npc, &mut Transform)>,
+    mut whalers: Query<(Entity, &mut Whaler, &mut Npc, &Transform)>,
+    mut commands: Commands,
     mut player: Query<(&Transform, &mut Player), Without<Npc>>,
     cam: Query<Entity, With<PlayerCamera>>,
     (stats, possession, powers): (Res<crate::gameplay::PlayerStats>, Res<crate::possession::Possession>, Res<crate::powers::Powers>),
     (mut sfx, mut stop, mut fx): (MessageWriter<PostEvent>, MessageWriter<StopEvent>, MessageWriter<SpawnEffect>),
     mut was_pulling: Local<bool>,
-    mut teleports: MessageWriter<Teleported>,
     mut post: ResMut<crate::postfx::PowerPost>,
 ) {
     let (dt_world, dt_own) = (time.delta_secs() * tc.world_scale(), time.delta_secs() * tc.own_scale());
@@ -108,13 +100,13 @@ fn whaler_powers(
     let mut pull = Vec3::ZERO;
     let mut any_pulling = false;
     let mut grade: Option<dhcook::format::NpcAttract> = None;
-    for (mut w, mut npc, mut t) in &mut whalers {
+    for (e, mut w, mut npc, t) in &mut whalers {
         let dt = if npc.out_of_bend { dt_own } else { dt_world };
         w.teleport_cd -= dt;
         w.pull_cd -= dt;
         let me = t.translation;
         // (against Corvo only: Daud's own assassins, of the whalers' faction too, fight his foes)
-        let fighting = npc.hostile() && npc.mode == Mode::Combat && !npc.is_down() && npc.stagger <= 0.0 && !stats.dead && possession.host.is_none();
+        let fighting = npc.hostile() && npc.mode == Mode::Combat && !npc.is_down() && !npc.blinking && npc.stagger <= 0.0 && !stats.dead && possession.host.is_none();
         // the spell holding Corvo
         if let Some((left, total)) = w.pulling {
             let to = me + Vec3::Y * 0.8 - eye;
@@ -204,17 +196,10 @@ fn whaler_powers(
                 if std::env::var("DH_WHALER_LOG").is_ok() {
                     info!("whaler {} teleports {:.1} m, to {:.1} m from Corvo", npc.name, me.distance(at), at.distance(pt.translation));
                 }
-                sfx.write(PostEvent::named("AI_Assassin_Pwr_Teleport_Start", Some(me)));
-                fx.write(SpawnEffect::at("assassin_vanish", me + Vec3::Y * 0.2));
-                t.translation = at;
-                npc.velocity = Vec3::ZERO;
-                npc.home = at;
                 let flat = (pt.translation - at).with_y(0.0);
-                npc.yaw = (-flat.x).atan2(-flat.z);
-                t.rotation = Quat::from_rotation_y(npc.yaw);
-                sfx.write(PostEvent::named("AI_Assassin_Pwr_Teleport_End", Some(at)));
-                teleports.write(Teleported { spawner: npc.spawner, from: me, to: at });
-                fx.write(SpawnEffect::at("assassin_appear", at + Vec3::Y * 0.2));
+                let to = crate::teleport::To::Spot(at, Some((-flat.x).atan2(-flat.z)));
+                npc.blinking = true;
+                commands.entity(e).try_insert(crate::teleport::Teleporting::new(to, 0.0, true, None));
             }
         }
     }

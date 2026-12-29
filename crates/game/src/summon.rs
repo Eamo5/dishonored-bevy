@@ -162,10 +162,14 @@ fn summoned(
         }
         // saluting as it goes, then gone
         if let Some(left) = s.leaving.as_mut() {
+            // (its salute done, it burns away: `teleport.rs`)
+            let was = *left;
             *left -= time.delta_secs();
-            if *left <= 0.0 {
-                sfx.write(crate::audio::PostEvent::named("AI_Assassin_Pwr_Teleport_Start", Some(t.translation)));
+            if was > 0.0 && *left <= 0.0 || was == 0.0 {
                 fx.write(crate::particles::SpawnEffect::at("summon_trigger", t.translation - Vec3::Y * NPC_CENTER));
+                commands.entity(e).try_insert(crate::teleport::Teleporting::new(crate::teleport::To::Nowhere, 0.0, false, None));
+            }
+            if *left < -1.0 {
                 commands.entity(e).try_despawn();
             }
             continue;

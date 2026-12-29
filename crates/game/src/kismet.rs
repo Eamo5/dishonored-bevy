@@ -2977,8 +2977,8 @@ impl Vm {
     /// run, not to be interrupted, turned its way once there, making it their home, after it if it
     /// moves.
     fn send(&mut self, op: u32, who: Vec<u32>) {
-        // (or shooting, `DisSeqAct_AIShoot`: a save taken as they were)
-        if self.g.ops[op as usize].class == "DisSeqAct_AIShoot" {
+        // (or shooting, `DisSeqAct_AIShoot`, or teleporting: a save taken as they were)
+        if matches!(self.g.ops[op as usize].class.as_str(), "DisSeqAct_AIShoot" | "DisSeqAct_NPCDoTeleportSpell") {
             // (its "Out" already told)
             self.reached = Some(Vec::new());
             self.exec(op, 0);
@@ -2987,11 +2987,7 @@ impl Vm {
         }
         let Some(to) = self.read(op, "Destination").into_iter().next().filter(|_| !who.is_empty()) else { return };
         let flag = |k: &str| self.read_b(op, k, k, true);
-        // (a spawner named itself is a spot; its character would come by a `DisSeqVar_SpawnerPawn`)
-        let spot = self.link_vars(op, "Destination").first().is_some_and(|v| {
-            let var = &self.g.vars[*v as usize];
-            var.class == "SeqVar_Object" && matches!((&to, var.props.get("ObjValue")), (Val::Actor(a), Some(KVal::Actor(b))) if a == b)
-        });
+        let spot = self.names_spot(op, &to);
         self.ai_fx.push(crate::script_world::AiFx::GoTo {
             op,
             who: who.clone(),
@@ -3005,6 +3001,15 @@ impl Vm {
             tries: 0,
         });
         self.go_tos.insert(op, who);
+    }
+
+    /// An op's `Destination` is a spot: a spawner named itself is one; its character would come by a
+    /// `DisSeqVar_SpawnerPawn`.
+    fn names_spot(&self, op: u32, to: &Val) -> bool {
+        self.link_vars(op, "Destination").first().is_some_and(|v| {
+            let var = &self.g.vars[*v as usize];
+            var.class == "SeqVar_Object" && matches!((to, var.props.get("ObjValue")), (Val::Actor(a), Some(KVal::Actor(b))) if a == b)
+        })
     }
 
     /// One the scripts sent somewhere has got there (1), found no way (2) or been kept from it (3):
@@ -4136,11 +4141,16 @@ impl Vm {
                 if input == 0 {
                     let (targets, to) = (self.read(op, "Target"), self.read(op, "Destination"));
                     let set_home = self.pb(op, "m_bSetNewHomeActor").unwrap_or(false);
-                    self.ai_fx.push(crate::script_world::AiFx::Teleport { targets, to, set_home });
+                    // (less than none: the spell's own, 0)
+                    let delay = self.pf(op, "m_fReappearanceDelay").unwrap_or(-1.0).max(0.0);
+                    let who = targets.iter().filter_map(|v| if let Val::Actor(a) = v { g.actors.get(*a as usize).and_then(|a| a.spawner) } else { None }).collect();
+                    let spot = to.first().is_some_and(|t| self.names_spot(op, t));
+                    let unbent = self.pb(op, "m_bAlwaysOutOfBendTime").unwrap_or(false);
+                    self.ai_fx.push(crate::script_world::AiFx::Teleport { op, targets, to, spot, delay, set_home, unbent });
+                    self.go_tos.insert(op, who);
                     self.fire(op, 0);
-                    self.fire(op, 1);
                 } else {
-                    self.fire(op, 2);
+                    self.ai_fx.push(crate::script_world::AiFx::StopTeleport { op });
                 }
             }
             "DisSeqAct_AIClearAttention" => {
@@ -9401,7 +9411,7 @@ fn more_events(
     stats: Res<crate::gameplay::PlayerStats>,
     (climb, climbables): (Res<crate::climb::Climb>, Res<crate::climb::Climbables>),
     (held, props, level): (Res<crate::props::Held>, Query<&crate::props::Prop>, Option<Res<LevelInfo>>),
-    (mut teleports, mut pfx, mut fled): (MessageReader<crate::assassin::Teleported>, MessageReader<crate::particles::ParticleEventFired>, MessageReader<crate::aiworld::FleePointReached>),
+    (mut teleports, mut pfx, mut fled): (MessageReader<crate::teleport::Teleported>, MessageReader<crate::particles::ParticleEventFired>, MessageReader<crate::aiworld::FleePointReached>),
     mut devices: ResMut<crate::security::Devices>,
 ) {
     let vm = &mut *vm;
@@ -9485,10 +9495,7 @@ fn more_events(
         let a = vm.spawner_actor.get(&t.spawner).copied();
         for ev in class_ops(&vm.g, "DisSeqEvent_TeleportSpell") {
             if event_for(vm, ev, a) {
-                if let Some(i) = vm.output_index(ev, "Disappearance") {
-                    vm.event(ev, i, a.map(Val::Actor));
-                }
-                if let Some(i) = vm.output_index(ev, "Reappearance") {
+                if let Some(i) = vm.output_index(ev, if t.there { "Reappearance" } else { "Disappearance" }) {
                     vm.event(ev, i, a.map(Val::Actor));
                 }
             }

@@ -70,8 +70,11 @@ pub enum AiFx {
     Search { targets: Vec<Val>, around: Vec<Val>, abort: bool },
     /// stand guard at a place (or go back to patrolling)
     Guard { targets: Vec<Val>, home: Vec<Val>, stop: bool },
-    /// a Whaler's teleport to a place (`DisSeqAct_NPCDoTeleportSpell`)
-    Teleport { targets: Vec<Val>, to: Vec<Val>, set_home: bool },
+    /// Whalers' Teleport Spell to a place (`DisSeqAct_NPCDoTeleportSpell`), nowhere for so long on
+    /// the way (`m_fReappearanceDelay`), and the op told how it went; called off
+    /// (`spot`: a spawner named is a place, not its character; `unbent`: whatever slows the world)
+    Teleport { op: u32, targets: Vec<Val>, to: Vec<Val>, spot: bool, delay: f32, set_home: bool, unbent: bool },
+    StopTeleport { op: u32 },
     /// the targets' attention to someone (nobody given: anyone) forgotten, and none paid to them
     /// for so long
     ClearAttention { targets: Vec<Val>, from: Vec<Val>, secs: f32 },
@@ -397,15 +400,16 @@ fn apply_ai_fx(
     mut commands: Commands,
     (mut devices, mut patrols): (ResMut<crate::security::Devices>, ResMut<crate::patrol::Patrols>),
     (mut stats, mut sfx, attrs): (ResMut<PlayerStats>, MessageWriter<crate::audio::PostEvent>, Res<crate::gamedata::Attrs>),
-    (mut noise, mut effects, mut plog): (MessageWriter<crate::gameplay::Noise>, MessageWriter<crate::particles::SpawnEffect>, ResMut<crate::pickuplog::PickupLog>),
+    (mut noise, mut plog): (MessageWriter<crate::gameplay::Noise>, ResMut<crate::pickuplog::PickupLog>),
     mut instances: Query<(Entity, &LevelInstance, &mut Transform, &mut Visibility), (Without<Npc>, Without<crate::player::Player>)>,
     mut spawned: Local<std::collections::HashSet<(u32, u32)>>,
     (mut cine, mut shots, mut swarms, mut overrides): (ResMut<Cinematic>, ResMut<ScriptedShots>, Query<&mut crate::swarm::Swarm>, ResMut<SpawnerOverrides>),
-    (mut emitters, npc_ents, inst_ents, mut sent): (
+    (mut emitters, npc_ents, inst_ents, mut sent, teleporting): (
         Query<&mut crate::particles::ParticleEmitter>,
         Query<(Entity, &FromSpawner, &GlobalTransform), With<Npc>>,
         Query<(Entity, &LevelInstance, &GlobalTransform), Without<Npc>>,
         ResMut<crate::distraction::ScriptDistractions>,
+        Query<(Entity, &FromSpawner, &crate::teleport::Teleporting)>,
     ),
 ) {
     let Some(mut vm) = vm else { return };
@@ -751,24 +755,39 @@ fn apply_ai_fx(
                     }
                 }
             }
-            AiFx::Teleport { targets, to, set_home } => {
+            // the Teleport Spell (`teleport.rs`), its destination's way turned; the dead are taken
+            // away by it (the assassins Corvo kills over the Empress), before left lying
+            AiFx::Teleport { op, targets, to, spot, delay, set_home, unbent } => {
+                use crate::teleport::{Teleporting, To};
                 let sp = spawners(&targets);
-                let Some(at) = to.iter().find_map(|v| place(v)) else { continue };
-                for (mut n, from, mut t) in &mut npcs {
-                    if !sp.contains(&from.0) || n.is_down() {
-                        continue;
+                let foot = Vec3::Y * crate::npc::NPC_CENTER;
+                let at = to.iter().find_map(|v| match actor(v) {
+                    Some(a) if spot || a.spawner.is_none() => Some(Vec3::from(a.position) + foot),
+                    _ => place(v),
+                });
+                let yaw = to.iter().find_map(|v| actor(v)).map(|a| a.yaw);
+                for s in sp {
+                    let e = npc_ents.iter().find(|x| x.1 .0 == s).map(|x| x.0);
+                    let down = npcs.iter().find(|x| x.1 .0 == s).is_some_and(|(n, _, _)| n.is_down());
+                    match (e, at) {
+                        (Some(e), Some(at)) => {
+                            let to = if down { To::Nowhere } else { To::Spot(at, yaw) };
+                            commands.entity(e).try_insert(Teleporting::new(to, delay, set_home, Some(op)).unbent(unbent));
+                        }
+                        (Some(_), None) => vm.went(op, s, 2),
+                        _ => vm.never_went(op, s),
                     }
-                    sfx.write(crate::audio::PostEvent::named("AI_Assassin_Pwr_Teleport_Start", Some(t.translation)));
-                    effects.write(crate::particles::SpawnEffect::at("assassin_vanish", t.translation + Vec3::Y * 0.2));
-                    let dest = at + Vec3::Y * crate::npc::NPC_CENTER;
-                    t.translation = dest;
-                    n.velocity = Vec3::ZERO;
-                    n.target = None;
-                    if set_home {
-                        n.home = dest;
+                }
+            }
+            AiFx::StopTeleport { op } => {
+                for (e, f, tp) in &teleporting {
+                    if tp.op() == Some(op) && tp.here() {
+                        commands.entity(e).try_remove::<crate::teleport::Teleporting>();
+                        if let Some((mut n, _, _)) = npcs.iter_mut().find(|x| x.1 .0 == f.0) {
+                            n.blinking = false;
+                        }
+                        vm.went(op, f.0, 2);
                     }
-                    sfx.write(crate::audio::PostEvent::named("AI_Assassin_Pwr_Teleport_End", Some(dest)));
-                    effects.write(crate::particles::SpawnEffect::at("assassin_appear", dest + Vec3::Y * 0.2));
                 }
             }
             AiFx::ClearAttention { targets, from: whom, secs } => {

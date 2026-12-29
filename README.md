@@ -44,6 +44,7 @@ cargo run --release -p dhtool -- patch-matinees DIR [map...] # the same for the 
 cargo run --release -p dhtool -- patch-anims DIR [map...]    # the same for clips on the wrong bones
 cargo run --release -p dhtool -- patch-npcs DIR [map...]     # the same for squads' caps and the story's people
 cargo run --release -p dhtool -- patch-ops DIR [map...]      # the same for the scripts' colours and linked pickups
+cargo run --release -p dhtool -- patch-effects DIR [map...]  # the same for gameplay effects a map hasn't, of materials it has
 cargo run --release -p dhtool -- patch-barks DIR [map...]    # and the characters' barks
 cargo run --release -p dhtool -- patch-objectives DIR [map...]  # and the objectives' tasks
 cargo run --release -p dhtool -- patch-music DIR [map...]       # and the characters' fight music
@@ -2529,6 +2530,21 @@ fields no longer show their stand-in "WW" behind the title.
   to is done before its neighbour's turn. A gate told to close as something comes in is closed first,
   and one given the same input again takes it once that is done. Before, all of one step ran before
   any of the next, each input by itself: Lord Shaw's duel was counted down twice over.
+- **The Whalers' Teleport Spell** (`DisTweaks_NPCTeleportSpell`, its workings as roshan's r614/blink
+  research decoded them; `teleport.rs`): the caster burns away where it stands over 0.45 s
+  (`m_fDisappearanceFadeOutTime`: its skin's `F_Firy_Amount`, `m_ScalarParameterName`, from 1 to 0,
+  its lights' passes with it), black ash flying up from its spine and limbs
+  (`m_BoneSpecificDisappearanceFXs`: nine bones, `Assassins_Disap_Spine_01` and `_LegArm_01`), and
+  comes together over 0.3 s where it goes (`m_fReappearanceFadeInTime`, `Assassins_Appear_...`),
+  doing nothing else meanwhile. So do the assassins in a fight, Daud's summoned one once it has
+  saluted, and those the scripts have do it (`DisSeqAct_NPCDoTeleportSpell`, 401 of them): turned as
+  their destination is, nowhere on the way for `m_fReappearanceDelay`, in their own time where told
+  to (`m_bAlwaysOutOfBendTime`), "Success" told once the last is there and "Interrupted" of one kept
+  from it, the dead taken away by it. `DisSeqEvent_TeleportSpell` hears of the going and the coming
+  apart. The assassins crossing the roofs to the Empress go from ledge to ledge at the pace the
+  scripts give them. Before, one was in the other place the next frame, a puff at its feet, and
+  "Success" came at once; the dead stayed. `dhtool patch-effects DIR` gives cooked maps the limbs'
+  ash. `DH_WHALER_LOG`.
 - **Characters sent somewhere** (`DisSeqAct_AIGoToActor`, `DisBehaviorGoTo`; 780 in the maps, its
   workings as roshan's r614/blink research decoded them, 0x00ae4de0, 0x00aedc00, 0x00b4abb0): they
   walk or run there (`m_DesiredMovementSpeed`), up to the spot itself, after it if it moves
@@ -5112,7 +5128,7 @@ Known outstanding gameplay gaps from source and original-data inspection:
 | --- | --- |
 | `crates/upk` | UE3 package reader: LZO/zlib chunks, name/import/export tables, tagged properties, static/skeletal meshes, textures (incl. `.tfc` bulk data) |
 | `crates/dhcook` | Cooker: levels and their streaming sublevels, materials and shaders, lightmaps, light volumes, NPC archetypes and factions, Kismet/Matinee, security devices, Wwise audio, Scaleform UI, game data |
-| `crates/dhtool` | CLI for cooking and inspecting packages (`cook`, `cook-all`, `cook-ui`, `cook-audio`, `cook-gamedata`, `patch-dialogs`, `patch-post`, `patch-barks`, `patch-objectives`, `patch-music`, `patch-locks`, `patch-gamedata`, `patch-usables`, `patch-pitch`, `patch-matinees`, `patch-ops`, `patch-anims`, `patch-npcs`, `animfit`, `propaudit` (every property the packages set, for finding what the cook never reads), `list`, `props`, `findprop`, `swfdump`, `mat`, `graph`, ...) |
+| `crates/dhtool` | CLI for cooking and inspecting packages (`cook`, `cook-all`, `cook-ui`, `cook-audio`, `cook-gamedata`, `patch-dialogs`, `patch-post`, `patch-barks`, `patch-objectives`, `patch-music`, `patch-locks`, `patch-gamedata`, `patch-usables`, `patch-pitch`, `patch-matinees`, `patch-ops`, `patch-effects`, `patch-anims`, `patch-npcs`, `animfit`, `propaudit` (every property the packages set, for finding what the cook never reads), `list`, `props`, `findprop`, `swfdump`, `mat`, `graph`, ...) |
 | `crates/game` | The Bevy game |
 
 ### Cache format (`./cache`)

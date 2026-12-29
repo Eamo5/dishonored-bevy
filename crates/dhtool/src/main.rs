@@ -1549,6 +1549,35 @@ fn main() -> Result<()> {
                 }
             }
         }
+        Some("patch-effects") => {
+            // dhtool patch-effects <dir> [map...]: the cooked maps given the gameplay effects they
+            // haven't (`GAME_EFFECTS`), from their level packages under <dir>, where they have the
+            // effects' materials and meshes
+            let dir = PathBuf::from(&args[2]);
+            let found = package_index(&dir)?;
+            let root = PathBuf::from("cache").join("maps");
+            for m in cooked_maps(&root, &args[3..])? {
+                let path = root.join(format!("{m}.json"));
+                let bytes = std::fs::read(&path)?;
+                let mut raw: serde_json::Value = serde_json::from_slice(&bytes)?;
+                let scene: dhcook::format::Scene = serde_json::from_slice(&bytes)?;
+                let had = scene.particle_systems.len();
+                let assets = dhcook::resolver::Assets::of(found.clone(), &dir);
+                let (scene, added, wanting) = dhcook::add_effects(&assets, scene);
+                println!("{m}: {} added {added:?}{}", added.len(), if wanting.is_empty() { String::new() } else { format!("; wanting {wanting:?}") });
+                if added.is_empty() {
+                    continue;
+                }
+                let systems = raw["particle_systems"].as_array_mut().ok_or_else(|| anyhow::anyhow!("no particle systems"))?;
+                for s in &scene.particle_systems[had..] {
+                    systems.push(serde_json::to_value(s)?);
+                }
+                raw["effects"] = serde_json::to_value(&scene.effects)?;
+                let tmp = path.with_extension("json.tmp");
+                std::fs::write(&tmp, serde_json::to_vec(&raw)?)?;
+                std::fs::rename(&tmp, &path)?;
+            }
+        }
         Some("patch-npcs") => {
             // dhtool patch-npcs <dir> [map...]: the cooked maps' characters given their part in the
             // story (`m_pPlotSettingsTweak`: whose death, anger or possession ends the game), the

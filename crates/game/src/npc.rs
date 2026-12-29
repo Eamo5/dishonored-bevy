@@ -248,6 +248,8 @@ pub struct Npc {
     pub bark_req: (u32, &'static str),
     /// its blade locked with Corvo's (`combat::Versus`): it holds
     pub versus: bool,
+    /// casting its Teleport Spell (`teleport.rs`): it does nothing else
+    pub blinking: bool,
     /// lying in wait for him round a corner (`DisTweaks_NPCAmbush`: how long), and till when
     /// it won't again
     pub ambush: Option<f32>,
@@ -2971,6 +2973,7 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
         track_pause: None,
         bark_req: (0, ""),
         versus: false,
+        blinking: false,
         ambush: None,
         ambush_cd: 0.0,
         mode,
@@ -5209,8 +5212,8 @@ pub(crate) fn npc_brain(
             npc.target = None;
             continue;
         }
-        // its blade locked with Corvo's: it holds
-        if npc.versus {
+        // its blade locked with Corvo's, or it between two places: it holds
+        if npc.versus || npc.blinking {
             continue;
         }
         // regeneration (`m_HealthRegen*`): a while after its last hurt, back up to its limit
@@ -6945,7 +6948,7 @@ pub(crate) fn npc_move(
         // a lunging blow carries it at Corvo until it lands (a step back, away)
         let lunge = npc.swing.as_ref().filter(|s| s.lunge != 0.0 && npc.attack_t.is_some_and(|t| t < s.hit)).map(|s| s.lunge);
         npc.aback = (npc.aback - dt).max(0.0);
-        let frozen = npc.stagger > 0.0 || npc.aback > 0.0 || (npc.attack_t.is_some() && lunge.is_none()) || npc.is_down() || npc.mode == Mode::Choked || npc.versus || npc.ambush.is_some();
+        let frozen = npc.stagger > 0.0 || npc.aback > 0.0 || (npc.attack_t.is_some() && lunge.is_none()) || npc.is_down() || npc.mode == Mode::Choked || npc.versus || npc.blinking || npc.ambush.is_some();
         if let (Some(v), Some(p), false) = (lunge, ppos, frozen) {
             wish = (p - pos).with_y(0.0).normalize_or_zero() * v;
         }
