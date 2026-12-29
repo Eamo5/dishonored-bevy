@@ -29,11 +29,21 @@ impl Plugin for KismetPlugin {
         app.add_systems(OnEnter(GameState::InGame), setup.after(LevelSpawnSet).after(crate::npc::spawn_npcs))
             .add_systems(
                 Update,
-                (world_events, more_events, (destroyed_events, fired_events, script_shakes, recipe_events), run, apply_effects, (update_ui, moved_usables), talk_prompts, speakers_look, conversing)
+                (world_events, more_events, (destroyed_events, fired_events, script_shakes, recipe_events), run, (drop_start_effects, apply_effects).chain(), (update_ui, moved_usables), talk_prompts, speakers_look, conversing)
                     .chain()
                     .after(crate::interact::use_focus)
                     .run_if(in_state(GameState::InGame).and_then(resource_exists::<Vm>)),
             );
+    }
+}
+
+/// A save (or a kept map's state) about to be put back: what the level's start-up scripts destroy,
+/// hide and move meanwhile is not done to the world. The save lists only what differs from the
+/// level as built, so a start-up that picks at random (which of Coldridge's four cells is the
+/// prisoner's) would leave its own pick's changes beside the save's.
+fn drop_start_effects(mut vm: ResMut<Vm>, pending: Option<Res<crate::save::PendingLoad>>) {
+    if pending.is_some() && !vm.restored {
+        vm.effects.retain(|e| !matches!(e, Effect::Destroy(_) | Effect::Hide(..) | Effect::Teleport(..)));
     }
 }
 
@@ -547,6 +557,34 @@ mod flow_tests {
         assert_eq!(vm.pos_of(&Val::Actor(0)), Some(Vec3::new(1.0, 2.0, 3.0)));
         vm.exec(0, 0);
         assert_eq!(vm.pos_of(&Val::Actor(0)), Some(Vec3::new(10.0, 0.0, -5.0)));
+    }
+
+    /// What the scripts destroyed is destroyed again as a save's state goes back, and only that:
+    /// not what this start-up destroyed.
+    #[test]
+    fn destroyed_actors_stay_gone_after_a_load() {
+        use dhcook::format::{KActor, KLink, KVar};
+        let mut g = Graph::default();
+        for a in 0..2 {
+            g.actors.push(KActor { class: "DishonoredUsableObject".into(), ..Default::default() });
+            g.vars.push(KVar { class: "SeqVar_Object".into(), props: [("ObjValue".to_string(), KVal::Actor(a))].into_iter().collect(), ..Default::default() });
+            g.ops.push(KOp {
+                class: "SeqAct_Destroy".into(),
+                inputs: vec![KInput { desc: "In".into(), ..Default::default() }],
+                vars: vec![KLink { desc: "Target".into(), vars: vec![a], write: false }],
+                ..Default::default()
+            });
+        }
+        let g = Arc::new(g);
+        let mut played = Vm::new(g.clone(), &[]);
+        played.exec(0, 0);
+        let save = played.save_state();
+        let mut vm = Vm::new(g, &[]);
+        vm.exec(1, 0);
+        assert!(vm.restore_state(save));
+        let gone: Vec<&Val> = vm.effects.iter().filter_map(|e| if let Effect::Destroy(v) = e { Some(v) } else { None }).collect();
+        assert_eq!(gone, [&Val::Actor(0)]);
+        assert!(vm.restored);
     }
 
     /// A key taken and given back at once stays on the ring.
@@ -1332,6 +1370,9 @@ pub struct VmSave {
     /// and the actors they moved
     #[serde(default)]
     moved: Vec<(u32, [f32; 3])>,
+    /// and those they destroyed
+    #[serde(default)]
+    gone: Vec<u32>,
     /// and their vanish presets
     #[serde(default)]
     task_vanish: HashMap<String, u8>,
@@ -1484,6 +1525,10 @@ pub struct Vm {
     pub touch_follow: HashMap<u32, (u32, Option<Vec3>)>,
     /// actors that are no characters the scripts moved (`SeqAct_Teleport`): where they are now
     pub moved: HashMap<u32, Vec3>,
+    /// actors that are no characters the scripts destroyed (`SeqAct_Destroy`), gone for good
+    gone: HashSet<u32>,
+    /// a save's state (or a kept map's) was put back since the level started
+    restored: bool,
     /// volumes that start colliding with nothing (`bCollideActors` false), by actor
     starts_off: HashSet<u32>,
     /// conversations being played: (speaker actor, dialogue tree, conversation, next step,
@@ -1921,6 +1966,8 @@ impl Vm {
             touching: HashSet::new(),
             touch_follow: HashMap::new(),
             moved: HashMap::new(),
+            gone: HashSet::new(),
+            restored: false,
             starts_off: HashSet::new(),
             convs: Vec::new(),
             tree_by_path: g.dialog_trees.iter().enumerate().map(|(i, t)| (t.path.clone(), i)).collect(),
@@ -4151,6 +4198,9 @@ impl Vm {
                     if let Some(ka) = if let Val::Actor(a) = t { g.actors.get(a as usize) } else { None } {
                         if ka.class.starts_with("RB_") {
                             self.joints_broken.insert(ka.name.clone());
+                        }
+                        if let (Val::Actor(a), None) = (&t, ka.spawner) {
+                            self.gone.insert(*a);
                         }
                         // (a volume gone collides with nothing more)
                         if ka.volume.is_some() {
@@ -6384,6 +6434,7 @@ impl Vm {
             scripted_locked: Some(self.scripted_locked.iter().copied().collect()),
             usables_off: self.usables_off.iter().copied().collect(),
             moved: self.moved.iter().map(|(a, p)| (*a, p.to_array())).collect(),
+            gone: self.gone.iter().copied().collect(),
             task_vanish: self.task_vanish.clone(),
             switches: Some((self.switches.clone(), self.wheel_off, false)),
             music_box: self.music_box.clone(),
@@ -6435,6 +6486,8 @@ impl Vm {
         }
         self.usables_off = s.usables_off.into_iter().collect();
         self.moved = s.moved.into_iter().map(|(a, p)| (a, Vec3::from(p))).collect();
+        self.gone = s.gone.into_iter().collect();
+        self.restored = true;
         self.task_vanish = s.task_vanish;
         self.travel = s.travel;
         self.convs = s.convs;
@@ -6469,6 +6522,9 @@ impl Vm {
         }
         self.convs.retain(|c| self.g.dialog_trees.get(c.1).is_some_and(|t| c.2 < t.conversations.len()));
         self.effects.clear();
+        // (what the scripts had destroyed is destroyed again)
+        let gone: Vec<u32> = self.gone.iter().copied().collect();
+        self.effects.extend(gone.into_iter().map(|a| Effect::Destroy(Val::Actor(a))));
         self.npc_seen.clear();
         true
     }
@@ -8083,7 +8139,13 @@ fn world_events(
         let Some(&a) = npcs.get(h.npc).ok().and_then(|(_, _, f, _)| vm.spawner_actor.get(&f.0)) else { continue };
         vm.actor_event(a, &["DisSeqEvent_Windblasted"], OutSel::Desc(if h.damage > 30.0 { "Thrown" } else { "Pushed" }), Some(Val::Player));
     }
-    // spawns
+    // spawns (what the scripts have under way is done first: the level's own start-up chains are
+    // over before its characters are there to be told of. Coldridge picks its prisoner's cell as
+    // the level loads and moves her to it as she spawns; before, the shorter chain ran first, her
+    // cell not yet picked, and she stayed at her spawner whichever it was)
+    if !spawned.is_empty() {
+        vm.pump();
+    }
     for s in spawned.read() {
         if let Some(&a) = vm.spawner_actor.get(&s.spawner) {
             vm.actor_event(a, &["DisSeqEvent_Spawned"], OutSel::Index(0), Some(Val::Actor(a)));

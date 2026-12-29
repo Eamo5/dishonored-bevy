@@ -3036,6 +3036,16 @@ fields no longer show their stand-in "WW" behind the title.
   last map. The Draper's Ward mill's Assassin sublevel turns the scene on as it loads, for the
   assassin's greeting that ends it. Before, coming back from the sewers with no greeting to come,
   Corvo stood frozen with the HUD gone, and saving was barred until Nurse Trimble spoke.
+- **A load keeps the save's random picks**: the map's start-up scripts still run before a save's
+  (or a kept map's) state goes back, but what they destroy, hide and teleport meanwhile is not done
+  to the world, and what the scripts had destroyed (`SeqAct_Destroy`, kept in saves) is destroyed
+  again. A save lists only what differs from the map as built. Coldridge picks one of four cells at
+  random (`SeqAct_RandomSwitch`) and destroys the other three release levers. Before, a load picked
+  again and destroyed its own three as well: the save's lever could be gone, and the mission could
+  not be finished.
+- **Spawns are told after the start-up**: the scripts' queued work is done before
+  `DisSeqEvent_Spawned` is raised. Before, the prisoner's `SeqAct_Teleport` ran before her cell was
+  picked, and she stayed at her spawner whichever cell it was.
 - **Level streaming**: sublevels the scripts stream (`LevelStreamingKismet`: the Hound Pits'
   scripts for each return from a mission, high-chaos variants, the ending's set dressing) stay
   out (scripts asleep, characters, props, pickups, water and blocking volumes absent) until
