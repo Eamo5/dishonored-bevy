@@ -67,9 +67,9 @@ Loading a cooked map takes about 0.1–0.6 s.
 | `--tex N` | Maximum texture size when cooking on demand (default 2048: the original PC textures' full size) |
 
 A map started directly gives Corvo what he would have by then: Blink after the Outsider's
-dream, the pistol, crossbow and Heart from the Hound Pits, some runes, and the story flags of
-the missions before it. The dream itself comes before them: no pistol, crossbow or Heart (the
-Heart is the Outsider's to give there). It counts as a game started properly
+dream, the pistol, crossbow and Heart from the Hound Pits, some runes, and the campaign's flag
+for the place, by which the Heart speaks of it (before, those of all the missions before it).
+The dream itself comes before them: no pistol, crossbow or Heart (the Heart is the Outsider's to give there). It counts as a game started properly
 (`Global_RealGameStarted`): the base game's flag, and now the packs' too, every flag their
 campaign scripts set as that event goes off (The Brigmore Witches' in `DLC07_SF_Global`).
 Before, a Brigmore Witches mission started from its missions page ended in a black screen:
@@ -230,7 +230,10 @@ are in the settings file, `pad_binding_set` 0-3):
   it was silent. Taken up and put away it has its own sounds (`m_pEquipSoundEvent`,
   `Heart_Gadget_Equipped`; `m_pUnequipSoundEvent`, `Heart_Gadget_Unequipped`, its beats fading).
   It whispers the original secrets about
-  the person targeted (by story group) or the place (by mission progress), or about the rats or
+  the person targeted (by story group) or the place Corvo is in (the flag the campaign sets as he
+  comes to a mission and clears as he leaves it: a chain of `DisConv_CheckStoryFlag`s, each unset
+  leading on to the next, past them all what it says anywhere; before, the checks were taken the
+  wrong way round, and it spoke of the Hound Pits' basements wherever he was), or about the rats or
   the River Krusts when one is aimed at (the targeted hook's first two ways, the heart's
   `m_ValidAmbientTargetTypes`; before, they had the place's lines), its murmur
   (`m_FlavorSoundEvents`: `Snd_UI_Heart_Whisper`, a loop hushing the world's sound by 25 dB)
@@ -3106,6 +3109,13 @@ fields no longer show their stand-in "WW" behind the title.
   from the dialogue actor's place with no one speaking them, and every guard of a shared tree spoke
   in its first voice. `dhtool patch-dialogs DIR --force` and `dhtool patch-barks DIR --force` bring
   cooked maps up to all of these.
+- **Someone sees Corvo help himself** (`DisConv_Hook_WitnessedInteraction`, five in four maps): who
+  sees him take or use one of the things its hook names (`m_AssociatedActors`) answers it. Granny
+  Rags seals her door and attacks as he takes her painting before her eyes in the sewers ("Oh no you
+  don't! I'll kill you and cook you and eat your heart for breakfast!"); Lady Boyle's guests have a
+  word for him ("Go ahead, help yourself! I take everything I can carry. They'll never miss it.",
+  "I'm watching you!"); the slaughterhouse's gate has its witness to the time card lifted. Before,
+  nobody minded.
 - **The scripts can't hurt the dead**: `SeqAct_ModifyHealth` tells a character's damage events only
   while it has health left (as UE3's `Pawn.TakeDamage`). Billie Lurk's end in high chaos is dealt by
   her own damage event, which before set itself off some ten thousand times in a frame.

@@ -755,6 +755,9 @@ pub enum KHookPoll {
     /// for a while (`DisConv_Hook_PlayerLookAt` `m_LookAtTargets`: the actor's name, the angle
     /// off the view in degrees, seconds): that target's output
     LookAt { radius: f32, targets: Vec<(String, f32, f32)> },
+    /// the player seen at one of these things (`DisConv_Hook_WitnessedInteraction`'s
+    /// `m_AssociatedActors`, by name): that thing's output, else the one past them
+    Witness(Vec<String>),
 }
 
 /// A conversation flattened along its first links.

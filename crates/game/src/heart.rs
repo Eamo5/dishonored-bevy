@@ -194,8 +194,11 @@ fn pick(g: &ConvGraph, node: i32, group: &str, flags: &dyn Fn(&str) -> bool, seq
             let i = n.groups.iter().position(|(gname, _)| !gname.is_empty() && gname.eq_ignore_ascii_case(group)).unwrap_or(n.outputs.len().saturating_sub(1));
             pick(g, *n.outputs.get(i)?, group, flags, seq, depth + 1)
         }
+        // (unset on to the next check, set this one's words: a chain through the places Corvo may
+        // be, ending in what the Heart says anywhere, as every tree's conditions give their
+        // negative way first)
         "CheckStoryFlag" => {
-            let i = if flags(&n.flag) { 0 } else { 1 };
+            let i = flags(&n.flag) as usize;
             pick(g, *n.outputs.get(i).or(n.outputs.first())?, group, flags, seq, depth + 1)
         }
         // hooks and anything else: the first output that leads somewhere
@@ -269,4 +272,23 @@ fn whisper(
     heart.cooldown = secs.min(4.0);
     heart.whisper_left = secs;
     heart.pulse = 1.0;
+}
+
+#[cfg(test)]
+mod whisper_tests {
+    use super::*;
+    use dhcook::format::{ConvGraph, ConvNode};
+
+    /// What it whispers of a place goes by the mission's flag: each check unset leads on to the
+    /// next, and past them all to what it says anywhere.
+    #[test]
+    fn the_heart_speaks_of_the_place_whose_flag_is_set() {
+        let blurb = |t: &str| ConvNode { class: "Blurb".into(), text: t.into(), ..Default::default() };
+        let check = |flag: &str, outputs: Vec<i32>| ConvNode { class: "CheckStoryFlag".into(), flag: flag.into(), outputs, ..Default::default() };
+        let g = ConvGraph { nodes: vec![check("distillery", vec![1, 2]), check("tower", vec![4, 3]), blurb("hound kills hound"), blurb("the Lord Regent resides here"), blurb("a great age ending")], ..Default::default() };
+        let said = |set: &str| pick(&g, 0, "", &|f: &str| f == set, &mut Default::default(), 0).map(|i| g.nodes[i as usize].text.clone()).unwrap();
+        assert_eq!(said("distillery"), "hound kills hound");
+        assert_eq!(said("tower"), "the Lord Regent resides here");
+        assert_eq!(said(""), "a great age ending");
+    }
 }

@@ -1052,6 +1052,27 @@ mod conversation_tests {
         assert!(vm.convs.is_empty());
     }
 
+    /// Seen at one of the things a tree's hook minds, the speaker takes that thing's way; at
+    /// another, the way past them; unseen, nothing.
+    #[test]
+    fn a_witness_minds_the_things_its_hook_names() {
+        use dhcook::format::KHookPoll;
+        let mut vm = speaker(None);
+        let g = Arc::get_mut(&mut vm.g).unwrap();
+        g.actors.push(KActor { name: "Painting".into(), ..Default::default() });
+        g.actors.push(KActor { name: "Apple".into(), ..Default::default() });
+        g.dialog_trees[0].nodes = vec![
+            KDialogNode { kind: KDialogNodeKind::Hook { hook: "DDH_WITNESSED_INTERACTION".into(), inputs: Vec::new(), poll: Some(KHookPoll::Witness(vec!["Painting".into()])) }, outs: vec![1, -1] },
+            KDialogNode { kind: KDialogNodeKind::Conversation(0), outs: Vec::new() },
+        ];
+        vm.speaker_tree.insert(0, 0);
+        vm.witnessed(1, &[]);
+        vm.witnessed(2, &[1]);
+        assert!(vm.convs.is_empty());
+        vm.witnessed(1, &[1]);
+        assert_eq!(vm.convs.len(), 1);
+    }
+
     /// A shared tree's output reaches the event on the tree (`m_pDialogTree`), whoever speaks it,
     /// that speaker its instigator.
     #[test]
@@ -2970,6 +2991,39 @@ impl Vm {
             }
         }
         false
+    }
+
+    /// The player seen at a thing (`thing`: taken, used) by the characters `seers` (spawners):
+    /// each one's trees in turn, the hook minding that thing (`DDH_WITNESSED_INTERACTION`)
+    /// takes its way. Granny Rags seals her door and attacks as Corvo takes her painting before
+    /// her eyes; Lady Boyle's guests have a word for him.
+    pub fn witnessed(&mut self, thing: u32, seers: &[u32]) {
+        use dhcook::format::{KDialogNodeKind, KHookPoll};
+        let g = self.g.clone();
+        let Some(name) = g.actors.get(thing as usize).map(|a| a.name.as_str()) else { return };
+        for s in seers {
+            let Some(pawn) = self.spawner_actor.get(s).copied() else { continue };
+            for (actor, tree) in self.talkers(pawn) {
+                let Some(t) = g.dialog_trees.get(tree) else { continue };
+                let found = t.nodes.iter().find_map(|n| match &n.kind {
+                    KDialogNodeKind::Hook { poll: Some(KHookPoll::Witness(things)), .. } => Some((n, things)),
+                    _ => None,
+                });
+                let Some((n, things)) = found else { continue };
+                let k = things.iter().position(|x| x == name).unwrap_or(things.len());
+                if self.trace {
+                    info!("kismet: {} sees the player at {name}: output {k} of {}", g.actors[pawn as usize].name, t.path);
+                }
+                self.walk_speaker = Some(actor);
+                self.walk_fallback = false;
+                if let Some(c) = self.walk_tree(tree, n.outs.get(k).copied().unwrap_or(-1), 0) {
+                    self.start_conversation(actor, tree, c);
+                }
+                if !self.walk_fallback {
+                    break;
+                }
+            }
+        }
     }
 
     /// Whether `actor` has a use event that can still fire (characters the player can talk to).
@@ -7478,6 +7532,25 @@ impl ScriptUi {
     }
 }
 
+/// The place a map is, as the Heart's lines are labelled (`Dlg_HeartGadget`'s story-flag checks).
+fn heart_place(map: &str, mission: usize) -> &'static str {
+    let map = map.to_ascii_lowercase();
+    match mission {
+        _ if map.contains("distillery") => "DISTILLERY",
+        _ if map.contains("dream") || map.contains("void") => "VOID",
+        2 => "HUB",
+        3 => "HIGH OVERSEER",
+        4 => "BROTHEL",
+        5 => "BRIDGE",
+        6 => "BOYLE",
+        7 => "TOWER RETURN",
+        8 => "FLOODED",
+        9 => "HUB ATTACK",
+        10 => "LIGHTHOUSE",
+        _ => "",
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn setup(
     mut commands: Commands,
@@ -7575,22 +7648,11 @@ fn setup(
                 }
             }
         }
-        // and the missions before it are done (the flags the Heart's lines are labelled with)
-        let idx = crate::save::mission_index(&level.scene.name);
-        for n in data.0.heart.nodes.iter().filter(|n| n.class == "CheckStoryFlag" && !n.flag.is_empty()) {
-            let m = match n.label.trim().to_ascii_uppercase().as_str() {
-                "HUB" => 2,
-                "HIGH OVERSEER" | "OVERSEER RETURN" => 3,
-                "BROTHEL" => 4,
-                "BRIDGE" => 5,
-                "BOYLE" => 6,
-                "TOWER RETURN" => 7,
-                "FLOODED" => 8,
-                "HUB ATTACK" => 9,
-                "LIGHTHOUSE" => 10,
-                _ => continue,
-            };
-            if m < idx {
+        // and where Corvo is (the campaign's flag for the place, by which the Heart speaks of it:
+        // set as a mission is come to, the last one's cleared)
+        let place = heart_place(&level.scene.name, crate::save::mission_index(&level.scene.name));
+        for n in data.0.heart.nodes.iter().filter(|n| n.class == "CheckStoryFlag" && !n.flag.is_empty() && !place.is_empty()) {
+            if n.label.trim().eq_ignore_ascii_case(place) {
                 vm.flags.insert(n.flag.clone(), true);
             }
         }
@@ -8653,6 +8715,8 @@ fn world_events(
                 if let Some(a) = made.or_else(|| vm.pickup_actor.get(p).copied()) {
                     vm.actor_event(a, &["DisSeqEvent_PickupPickedUp"], OutSel::Index(0), Some(Val::Player));
                     vm.interacted(a);
+                    let seers: Vec<u32> = npcs.iter().filter(|(_, n, _, _)| !n.is_down() && n.sees_player).map(|(_, _, f, _)| f.0).collect();
+                    vm.witnessed(a, &seers);
                 }
             }
             Interaction::Door { instance, opened, cw } => {
@@ -8725,6 +8789,8 @@ fn world_events(
                         vm.write(ev, "InteractingPawn", Val::Player);
                         vm.event(ev, 0, Some(Val::Player));
                     }
+                    let seers: Vec<u32> = npcs.iter().filter(|(_, n, _, _)| !n.is_down() && n.sees_player).map(|(_, _, f, _)| f.0).collect();
+                    vm.witnessed(*a, &seers);
                 }
                 // characters answer from their dialogue
                 vm.talk(*a);

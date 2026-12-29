@@ -883,6 +883,7 @@ fn dialog_tree(pkg: &Package, t: i32, voices: &HashMap<[u32; 4], Vec<String>>) -
                                 })
                                 .collect(),
                         }),
+                        "DisConv_Hook_WitnessedInteraction" => Some(crate::format::KHookPoll::Witness(obj_list(pkg, &p, "m_AssociatedActors").into_iter().map(|o| if o != 0 { pkg.obj_name(o).to_string() } else { String::new() }).collect())),
                         _ => None,
                     };
                     KDialogNodeKind::Hook { hook, inputs, poll }
