@@ -1996,6 +1996,15 @@ fields no longer show their stand-in "WW" behind the title.
   gives mana (`DropAssassinationManaBonus`). Down on the body, Corvo is held as his clip plays until
   it unlocks him (its `DisNotify_AnimStateUnlock`: 1.84 s front, 1.79 back, 1.77 left, 1.59 right),
   neither moving nor striking meanwhile; before, he could walk off and swing again as it played.
+  The six clips that bring the view to a pitch of their own (`DishonoredNotify_CameraPitchTarget`:
+  these four, the hard landing `Generic_JumpLandBig` and the knocked down's finisher
+  `Sword_Ready_Fatality_KnockDown_Master`) take the look there from wherever it was, from the clip's
+  start to the notify (0.1 s and -23° to -36° for these, 0.39 s and -67° for the landing, 0.27 s and
+  +13° for the finisher), and then leave it to the player. The targets are the camera bone's own
+  pitch as the notify fires, within a few degrees; the even blend up to it is our reading. Before,
+  the clip's turn was laid over the look as it was: falling with the eyes on the victim turned the
+  view past Corvo's feet. `dhtool patch-pitch <dir>` gives cooked maps the notifies;
+  `DH_PITCH_LOG=1` logs the look as it is brought.
 - **Chains**: the levels' hanging chains (`DisClimbable`) can be climbed: walk or jump into
   one, forward and back climb it, jump lets go (or mantles onto a ledge), crouch drops; the
   chain rattles as Corvo climbs, a step's sound once more than `m_fClimbingSoundMinDelay` + (`Max` -

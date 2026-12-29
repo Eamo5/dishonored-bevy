@@ -306,14 +306,16 @@ fn main() -> Result<()> {
                         let v0 = glam::Vec3::from(k.values[i]);
                         tr[j] = if a > 0.0 { v0.lerp(glam::Vec3::from(k.values[i + 1]), a) } else { v0 };
                     }
-                    let (mut p, mut i) = (glam::Vec3::ZERO, target as i32);
+                    let (mut p, mut i, mut q) = (glam::Vec3::ZERO, target as i32, glam::Quat::IDENTITY);
                     while i >= 0 && (i as usize) < n {
                         p = rot[i as usize] * p + tr[i as usize];
+                        q = rot[i as usize] * q;
                         let parent = sk.bones[i as usize].parent;
                         if parent == i { break; }
                         i = parent;
                     }
-                    println!("{t:.3} {:>8.3?}", p.to_array());
+                    // (and where its own axes point)
+                    println!("{t:.3} {:>8.3?} x {:.3?} y {:.3?} z {:.3?}", p.to_array(), (q * glam::Vec3::X).to_array(), (q * glam::Vec3::Y).to_array(), (q * glam::Vec3::Z).to_array());
                 }
                 println!("root motion {:?}", c.root_motion);
                 break;
@@ -1287,6 +1289,61 @@ fn main() -> Result<()> {
                     }
                 }
                 println!("{m}: {} locked usables in its packages, {set} of its scripts' given their lock", locks.len());
+                if set > 0 {
+                    let tmp = path.with_extension("json.tmp");
+                    std::fs::write(&tmp, serde_json::to_vec(&scene)?)?;
+                    std::fs::rename(&tmp, &path)?;
+                }
+            }
+        }
+        Some("patch-pitch") => {
+            // dhtool patch-pitch <dir> [map...]: the cooked maps' player clips given where their view
+            // is to be brought (`DishonoredNotify_CameraPitchTarget`), from Startup under <dir>
+            init_classes();
+            let found = package_index(&PathBuf::from(&args[2]))?;
+            let p = found.get("startup").ok_or_else(|| anyhow::anyhow!("no Startup package"))?;
+            let pkg = upk::Package::from_bytes("Startup".into(), p.clone(), std::fs::read(p)?)?;
+            // (each one: its set, its clip, when, the start and the target)
+            let mut marks: Vec<(String, String, (f32, f32, f32))> = Vec::new();
+            for i in 1..=pkg.exports.len() as i32 {
+                if pkg.class_name(i) != "DishonoredNotify_CameraPitchTarget" {
+                    continue;
+                }
+                let seq = pkg.exports[i as usize - 1].outer;
+                let (Ok(np), Ok(sp)) = (upk::read_object(&pkg, i), upk::read_object(&pkg, seq)) else { continue };
+                let Some((c, o, sz)) = sp.props.array("Notifies") else { continue };
+                let at = upk::props::parse_struct_array(&pkg, o, sz, c).unwrap_or_default().iter().find(|n| n.object("Notify") == Some(i)).and_then(|n| n.float("Time"));
+                let (Some(at), Some(clip)) = (at, sp.props.name("SequenceName")) else { continue };
+                let v = |k: &str| np.props.float(k).unwrap_or(0.0);
+                let set = pkg.obj_path(seq).rsplit_once('.').map(|x| x.0.to_string()).unwrap_or_default();
+                marks.push((set, clip.to_string(), (at, v("m_fCamera_StartPitch"), v("m_fCamera_TargetPitch"))));
+            }
+            println!("{} clips: {marks:?}", marks.len());
+            let root = PathBuf::from("cache").join("maps");
+            for m in cooked_maps(&root, &args[3..])? {
+                let path = root.join(format!("{m}.json"));
+                let mut scene: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+                let Some(all) = scene["clip_marks"].as_array_mut() else { continue };
+                let mut set = 0;
+                for (s, clip, at) in &marks {
+                    // (only the sets the map has)
+                    if !all.iter().any(|c| c["set"] == s.as_str()) {
+                        continue;
+                    }
+                    let v = serde_json::to_value(at)?;
+                    match all.iter_mut().find(|c| c["set"] == s.as_str() && c["clip"] == clip.as_str()) {
+                        Some(c) if c["pitch"] == v => {}
+                        Some(c) => {
+                            c["pitch"] = v;
+                            set += 1;
+                        }
+                        None => {
+                            all.push(serde_json::to_value(dhcook::format::ClipMarks { set: s.clone(), clip: clip.clone(), pitch: Some(*at), ..Default::default() })?);
+                            set += 1;
+                        }
+                    }
+                }
+                println!("{m}: {set} clips given their pitch");
                 if set > 0 {
                     let tmp = path.with_extension("json.tmp");
                     std::fs::write(&tmp, serde_json::to_vec(&scene)?)?;

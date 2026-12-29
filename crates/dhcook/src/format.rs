@@ -1260,6 +1260,10 @@ pub struct ClipMarks {
     /// the bone it strikes
     #[serde(default)]
     pub lightning: Vec<(u8, String)>,
+    /// where the view is to be brought (`DishonoredNotify_CameraPitchTarget`: when, the camera
+    /// bone's pitch as the clip starts, and its pitch then; degrees, up positive)
+    #[serde(default)]
+    pub pitch: Option<(f32, f32, f32)>,
     /// when a mantle gives its player back his control (`DishonoredNotify_AllowMantleEnd`)
     #[serde(default)]
     pub mantle_end: Option<f32>,

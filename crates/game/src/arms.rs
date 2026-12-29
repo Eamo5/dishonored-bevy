@@ -28,7 +28,7 @@ impl Plugin for ArmsPlugin {
         app.init_resource::<DeathFall>()
             .init_resource::<ArmSteps>().init_resource::<ParryZone>().init_resource::<SwingMarks>().init_resource::<MantleEnds>()
             .add_systems(OnEnter(GameState::InGame), spawn_arms.after(spawn_view_model))
-            .add_systems(Update, (animate_arms.in_set(ArmsAnimSet), arm_steps.after(ArmsAnimSet), arm_effects.after(ArmsAnimSet), possess_hand.after(ArmsAnimSet), heart_glow.after(ArmsAnimSet), (animate_held, animate_sword, show_bolts).after(ArmsAnimSet), show_upgrades, pose_arms_ik, mark_skin, swap_arms).after(animate_view_model).run_if(in_state(GameState::InGame)))
+            .add_systems(Update, (animate_arms.in_set(ArmsAnimSet), arm_steps.after(ArmsAnimSet), arm_effects.after(ArmsAnimSet), possess_hand.after(ArmsAnimSet), (heart_glow, clip_pitch).after(ArmsAnimSet), (animate_held, animate_sword, show_bolts).after(ArmsAnimSet), show_upgrades, pose_arms_ik, mark_skin, swap_arms).after(animate_view_model).run_if(in_state(GameState::InGame)))
             .add_systems(PostUpdate, (align_arms.in_set(ArmsAlign), arm_pitch).after(AnimPose).before(TransformSystems::Propagate))
             .add_systems(Last, scene_align_log.run_if(|| std::env::var_os("DH_SCENE_ALIGN").is_some()));
     }
@@ -2280,6 +2280,70 @@ fn align_arms(
     }
 }
 
+/// The view's own pitch at `t` into a clip that brings it to `target` by `at` (radians; it was
+/// `from` as the clip began); none once it is there, the look the player's again. The view takes
+/// `ROLL_AMOUNT` of the camera bone's turn, which is at the target by then, so his own pitch goes
+/// to the rest of it.
+fn pitch_brought(from: f32, target: f32, t: f32, at: f32) -> Option<f32> {
+    let to = target * (1.0 - ROLL_AMOUNT);
+    (t < at).then(|| from + (to - from) * (t / at.max(1e-3)).clamp(0.0, 1.0))
+}
+
+/// The clips that bring the view to a pitch of theirs (`DishonoredNotify_CameraPitchTarget`: the
+/// hard landing, the four drop assassinations, the knocked down's finisher): from the clip's
+/// start to the notify the player's look is taken from where it was. (The blend itself is our
+/// reading: the notify's start is the camera bone's pitch on the clip's first frame, its target
+/// the bone's as it fires.) Before, the clip's turn was laid over whatever the look was: a drop
+/// assassination looking steeply down turned the view past his feet.
+#[allow(clippy::type_complexity)]
+fn clip_pitch(
+    arms: Query<&Animator, With<ArmsRoot>>,
+    mut player: Query<&mut Player>,
+    level: Option<Res<crate::level::LevelInfo>>,
+    mut marks: Local<Option<(String, Vec<(ClipId, f32, f32)>)>>,
+    mut under: Local<Option<(ClipId, f32, f32)>>,
+) {
+    let (Some(anim), Ok(mut p), Some(level)) = (arms.iter().next(), player.single_mut(), level) else { return };
+    if marks.as_ref().is_none_or(|(map, _)| *map != level.scene.name) {
+        let found = anim.lib.marks(&level.scene).into_iter().filter_map(|(c, m)| m.pitch.map(|(at, _, to)| (c, at, to.to_radians()))).collect();
+        *marks = Some((level.scene.name.clone(), found));
+    }
+    let playing = anim.current().and_then(|c| marks.as_ref()?.1.iter().find(|m| m.0 == c.clip).map(|m| (c.clip, c.t, m.1, m.2)));
+    let Some((clip, t, at, target)) = playing else {
+        *under = None;
+        return;
+    };
+    // (begun, or begun again: from where he looks now)
+    let (from, last) = match *under {
+        Some((c, last, from)) if c == clip && t >= last => (from, last),
+        _ => (p.pitch, 0.0),
+    };
+    *under = Some((clip, t, from));
+    // (the frame that passes the notify brings it all the way)
+    let there = (last < at && t >= at).then_some(target * (1.0 - ROLL_AMOUNT));
+    if let Some(pitch) = pitch_brought(from, target, t, at).or(there) {
+        p.pitch = pitch;
+        if std::env::var_os("DH_PITCH_LOG").is_some() {
+            info!("pitch: {} at {t:.3} of {at:.3} s: {:.1} from {:.1} deg", anim.lib.clip(clip).name, pitch.to_degrees(), from.to_degrees());
+        }
+    }
+}
+
+#[cfg(test)]
+mod pitch_tests {
+    use super::*;
+
+    /// The look goes from where it was to what, with the camera bone's share, makes the clip's
+    /// own pitch as its notify fires; then it is the player's.
+    #[test]
+    fn a_clip_brings_the_view_to_its_pitch() {
+        let (from, target) = (-1.2f32, -0.5f32);
+        assert_eq!(pitch_brought(from, target, 0.0, 0.1), Some(from));
+        let near = pitch_brought(from, target, 0.0999, 0.1).unwrap();
+        assert!((near + target * ROLL_AMOUNT - target).abs() < 2e-3, "{near}");
+        assert_eq!(pitch_brought(from, target, 0.1, 0.1), None);
+    }
+}
 /// The arms turned against the view as the original's look controls turn them (as roshan's
 /// r614/blink research decoded them): each collarbone by its hand's item's pitch offset for the
 /// view's pitch (`m_ArmPitch_OffsetKeys`, eased between the keys by a cosine): the sword's and
