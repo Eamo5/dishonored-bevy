@@ -1057,7 +1057,7 @@ fn npc_finishers(
     mut hits: MessageWriter<NpcHit>,
 ) {
     for m in msgs.read() {
-        let Ok([(_, kt, ka), (mut vn, mut vt, va)]) = npcs.get_many_mut([m.killer, m.victim]) else { continue };
+        let Ok([(kn, kt, ka), (mut vn, mut vt, va)]) = npcs.get_many_mut([m.killer, m.victim]) else { continue };
         let pair = if m.stomp { NPC_STOMP } else { NPC_FINISHER };
         let damage = if m.stomp { m.damage } else { 9999.0 };
         let (Some(_), Some(slave)) = (ka.lib.find(pair.0), va.lib.find(pair.1)) else {
@@ -1085,7 +1085,7 @@ fn npc_finishers(
             commands.entity(m.victim).try_insert(AssassinClip(pair.1.to_string()));
         }
         hits.write(NpcHit { npc: m.victim, damage, kind: HitKind::ByOthers, from: at });
-        info!("npc finisher: {} on {}", pair.0, vn.name);
+        info!("npc finisher: {} ({}) {} on {} ({})", kn.name, kn.faction, pair.0, vn.name, vn.pawn);
     }
 }
 
@@ -5020,23 +5020,31 @@ pub(crate) fn npc_brain(
         // feuds: an enemy faction's NPC in sight gets fought (Corvo comes first)
         if npc.mode != Mode::Combat && npc.kind != Kind::Story {
             npc.feud_scan -= dt;
+            let no_enemies = Vec::new();
+            let enemies = factions.and_then(|f| f.get(&npc.faction)).unwrap_or(&no_enemies);
+            // (the scripts' stances first: `DisSeqAct_SetDisposition`)
+            let foe_of = |me: u32, faction: &str, o: &(Entity, Vec3, String, bool, u32, f32)| {
+                let them = [crate::script_world::Party::Npc(o.4), crate::script_world::Party::faction(&o.2)];
+                stances.hostile(me, faction, &them, enemies.contains(&o.2))
+            };
             let foe_alive = npc.foe.and_then(|f| others.iter().find(|o| o.0 == f)).filter(|o| !o.3 && o.1.distance(pos) < 25.0);
-            if foe_alive.is_none() {
+            // (at peace with its foe since, by the scripts: the fight is over. Overseers spawned a
+            // few frames before the scripts make them neutral to Billie Lurk had taken her for a
+            // foe by then, and fought on till she was dead, the slaughterhouse's mission with her)
+            let made_peace = foe_alive.is_some_and(|o| !foe_of(npc.spawner, &npc.faction, o));
+            if made_peace {
+                npc.attack_t = None;
+                npc.target = None;
+            }
+            if foe_alive.is_none() || made_peace {
                 npc.foe = None;
             }
             if npc.foe.is_none() && npc.feud_scan <= 0.0 {
                 npc.feud_scan = 0.6;
-                let no_enemies = Vec::new();
-                let enemies = factions.and_then(|f| f.get(&npc.faction)).unwrap_or(&no_enemies);
-                // (the scripts' stances first: `DisSeqAct_SetDisposition`)
                 let (me, my_faction) = (npc.spawner, npc.faction.clone());
-                let foe_of = |o: &(Entity, Vec3, String, bool, u32, f32)| {
-                    let them = [crate::script_world::Party::Npc(o.4), crate::script_world::Party::faction(&o.2)];
-                    stances.hostile(me, &my_faction, &them, enemies.contains(&o.2))
-                };
                 npc.foe = others
                     .iter()
-                    .filter(|o| o.0 != e && !o.3 && o.1.distance(pos) < 12.0 && foe_of(o))
+                    .filter(|o| o.0 != e && !o.3 && o.1.distance(pos) < 12.0 && foe_of(me, &my_faction, o))
                     .filter(|o| {
                         let to = o.1 - pos;
                         let d = to.length();

@@ -587,8 +587,28 @@ mod flow_tests {
         assert!(vm.restored);
     }
 
-    /// A key taken and given back at once stays on the ring.
+    /// A disposition's side named on the op itself, not linked, counts; a linked one comes first.
     #[test]
+    fn dispositions_take_the_sides_set_on_the_op() {
+        use dhcook::format::{KActor, KLink, KVar};
+        let mut g = Graph::default();
+        g.actors.push(KActor { spawner: Some(0), ..Default::default() });
+        g.vars.push(KVar { class: "SeqVar_Object".into(), props: [("ObjValue".to_string(), KVal::Actor(0))].into_iter().collect(), ..Default::default() });
+        let own = |k: &str| (k.to_string(), KVal::List(vec![KVal::Str("Factions.Guards".into())]));
+        g.ops.push(KOp {
+            class: "DisSeqAct_SetDisposition".into(),
+            props: [own("Targets"), own("m_Recipients")].into_iter().collect(),
+            vars: vec![KLink { desc: "Recipients".into(), vars: vec![0], write: false }],
+            ..Default::default()
+        });
+        let mut vm = Vm::new(Arc::new(g), &[]);
+        vm.exec(0, 0);
+        let Some(crate::script_world::AiFx::Disposition { targets, recipients, .. }) = vm.ai_fx.last() else { panic!("no disposition set") };
+        assert_eq!(*targets, [Val::Str("Factions.Guards".into())]);
+        assert_eq!(*recipients, [Val::Actor(0)]);
+    }
+
+    /// A key taken and given back at once stays on the ring.    #[test]
     fn a_key_taken_then_given_stays() {
         let mut g = Graph::default();
         let key = |class: &str| KOp {
@@ -2382,6 +2402,24 @@ impl Vm {
     fn read(&self, op: u32, desc: &str) -> Vec<Val> {
         self.link_vars(op, desc).into_iter().flat_map(|v| self.value(v).items()).collect()
     }
+    /// An op's variable link's values, or, nothing linked, those set on the op itself (the
+    /// property the link writes to: a faction named in `Targets`, `m_Recipients`).
+    fn read_or_own(&self, op: u32, desc: &str, prop: &str) -> Vec<Val> {
+        if !self.link_vars(op, desc).is_empty() {
+            return self.read(op, desc);
+        }
+        match self.prop(op, prop) {
+            Some(KVal::List(l)) => l
+                .iter()
+                .filter_map(|v| match v {
+                    KVal::Str(s) => Some(Val::Str(s.clone())),
+                    KVal::Actor(a) => Some(Val::Actor(*a)),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
     /// Something given, for the next unlock shown (the last few kept).
     fn grant(&mut self, g: crate::challenge::Grant) {
         if self.grants.len() >= 16 {
@@ -3303,7 +3341,10 @@ impl Vm {
             "DisSeqAct_SetDisposition" => {
                 // set, clear, clear all (the class defaults: `Relationship_Enemy`, reciprocated)
                 let disp = self.ps(op, "m_Disposition").unwrap_or_else(|| "Relationship_Enemy".into());
-                let (targets, recipients) = (self.read(op, "Target"), self.read(op, "Recipients"));
+                // (a side not linked is the op's own list: 60 of the maps' 380 name a faction so, and
+                // before did nothing: the slaughterhouse's Overseers were never at peace with Billie
+                // Lurk, and killed her)
+                let (targets, recipients) = (self.read_or_own(op, "Target", "Targets"), self.read_or_own(op, "Recipients", "m_Recipients"));
                 let reciprocate = self.pb(op, "m_bReciprocate").unwrap_or(true);
                 self.ai_fx.push(crate::script_world::AiFx::Disposition { targets, recipients, input: input.min(2) as u8, hostile: disp.contains("Enemy"), reciprocate });
                 self.fire(op, 0);
@@ -3311,7 +3352,7 @@ impl Vm {
             // (The Brigmore Witches: the sides' own feelings forgotten, back to their factions'
             // standing: the Dead Eels' with Daud's and Edgar Wakefield's)
             "DisDLC07SeqAct_ClearPersonalRelationship" => {
-                let (targets, recipients) = (self.read(op, "Target"), self.read(op, "Recipients"));
+                let (targets, recipients) = (self.read_or_own(op, "Target", "Targets"), self.read_or_own(op, "Recipients", "m_Recipients"));
                 self.ai_fx.push(crate::script_world::AiFx::Disposition { targets, recipients, input: 1, hostile: false, reciprocate: true });
                 self.fire(op, 0);
             }
