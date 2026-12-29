@@ -2003,7 +2003,7 @@ fields no longer show their stand-in "WW" behind the title.
   r614/blink research decoded the climb state); before, every 0.55 s.
 - **Objective markers** (Options > Objective Markers, `markers.rs`): the HUD movie's
   `objectiveMarker_primary` (a downward chevron) over the target the level scripts give each
-  visible active task (`DisSeqAct_UpdateTaskTarget`; a character is followed), as the HUD
+  visible active task (`DisSeqAct_UpdateTaskTarget`; a character is followed, one who is down too, a standing one of the same spawner first: before, the marker of someone to be carried went back to their spawner as they passed out, in Coldridge two floors up), as the HUD
   tweak's `m_TaskMarkerSettings` place it — 10 units above, 90% far off growing to 150% near,
   fading out within 10 m — with its target's name (`m_TargetName`: "Havelock", "Sewer Hatch",
   set once as the exe's marker does; it shows no distance) on the description's brushed

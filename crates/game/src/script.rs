@@ -466,7 +466,10 @@ fn run_script(
             let pick = f(1) as usize;
             let secs = if cmd.len() > 2 { f(2) } else { 90.0 };
             commands.queue(move |w: &mut World| {
-                let npcs: Vec<(u32, Vec3)> = w.query::<(&crate::npc::FromSpawner, &Transform, &crate::npc::Npc)>().iter(w).filter(|(_, _, n)| !n.is_down()).map(|(f, t, _)| (f.0, t.translation)).collect();
+                let mut found: Vec<(bool, u32, Vec3)> = w.query::<(&crate::npc::FromSpawner, &Transform, &crate::npc::Npc)>().iter(w).map(|(f, t, n)| (n.is_down(), f.0, t.translation)).collect();
+                // (as the marker has it: one standing first, else one who is down)
+                found.sort_by_key(|x| x.0);
+                let npcs: Vec<(u32, Vec3)> = found.into_iter().map(|(_, s, p)| (s, p)).collect();
                 let items: Vec<(u32, Vec3)> = w.query::<(&crate::interact::Pickup, &Transform)>().iter(w).map(|(p, t)| (p.index, t.translation)).collect();
                 let pts = w
                     .get_resource::<crate::kismet::Vm>()
@@ -499,7 +502,10 @@ fn run_script(
             let mut pick = if main { 0 } else { f(1) as usize };
             let here = t.translation;
             commands.queue(move |w: &mut World| {
-                let npcs: Vec<(u32, Vec3)> = w.query::<(&crate::npc::FromSpawner, &Transform, &crate::npc::Npc)>().iter(w).filter(|(_, _, n)| !n.is_down()).map(|(f, t, _)| (f.0, t.translation)).collect();
+                let mut found: Vec<(bool, u32, Vec3)> = w.query::<(&crate::npc::FromSpawner, &Transform, &crate::npc::Npc)>().iter(w).map(|(f, t, n)| (n.is_down(), f.0, t.translation)).collect();
+                // (as the marker has it: one standing first, else one who is down)
+                found.sort_by_key(|x| x.0);
+                let npcs: Vec<(u32, Vec3)> = found.into_iter().map(|(_, s, p)| (s, p)).collect();
                 let items: Vec<(u32, Vec3)> = w.query::<(&crate::interact::Pickup, &Transform)>().iter(w).map(|(p, t)| (p.index, t.translation)).collect();
                 let pts = w
                     .get_resource::<crate::kismet::Vm>()

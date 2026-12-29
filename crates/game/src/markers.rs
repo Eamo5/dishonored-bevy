@@ -186,7 +186,9 @@ fn update_markers(
         return;
     }
     let mut points = if settings.markers && !paused.0 {
-        task_targets(&vm, |s| npcs.iter().find(|(f, _, n)| f.0 == s && !n.is_down()).map(|(_, t, _)| t.translation), |i| pickups.iter().find(|(p, _)| p.index == i).map(|(_, t)| t.translation))
+        // (one who is down is followed too, a standing one of the same spawner first: before, the
+        // marker of someone to be carried went back to their spawner as they passed out)
+        task_targets(&vm, |s| npcs.iter().filter(|(f, _, _)| f.0 == s).min_by_key(|(_, _, n)| n.is_down()).map(|(_, t, _)| t.translation), |i| pickups.iter().find(|(p, _)| p.index == i).map(|(_, t)| t.translation))
     } else {
         Vec::new()
     };
