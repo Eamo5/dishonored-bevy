@@ -70,6 +70,8 @@ pub struct MatineeState {
     prop_keys: HashMap<Entity, (u32, usize)>,
     /// NPCs a scene animates: the key each one plays (matinee, key index)
     npc_keys: HashMap<Entity, (u32, usize)>,
+    /// and how far their clips' roots have walked them
+    walks: HashMap<Entity, RootWalk>,
     /// (matinee, clip) a character was keyed but lacks (logged once)
     missing: HashSet<(u32, String)>,
     /// (matinee op, NPC) already put on their stage mark
@@ -140,6 +142,38 @@ impl SceneLook {
 #[cfg(test)]
 mod look_tests {
     use super::*;
+
+    /// A clip whose root steps up and turns about (`Empty_Distraction_Railing_Back_In`) takes its
+    /// character there, whole though its next key comes before its last frame was played.
+    #[test]
+    fn a_scenes_clip_walks_its_character_by_its_root() {
+        use dhcook::format::{AnimClip, AnimFile, BoneDef, KeyTrack, SkeletonDef};
+        let clip = |name: &str, x: f32, turn: f32| AnimClip {
+            name: name.into(),
+            duration: 1.0,
+            rate: 30.0,
+            frames: 31,
+            root_translation: KeyTrack { bone: 0, frames: vec![0, 30], values: vec![[0.0, -0.9, 0.0], [x, -0.9, 0.0]] },
+            root_rotation: KeyTrack { bone: 0, frames: vec![0, 15, 30], values: [0.0, turn * 0.5, turn].map(|a| Quat::from_rotation_y(a).to_array()).to_vec() },
+            ..Default::default()
+        };
+        let skeleton = SkeletonDef { bones: vec![BoneDef { name: "root0_jnt".into(), parent: -1, rotation: [0.0, 0.0, 0.0, 1.0], translation: [0.0; 3] }], ..Default::default() };
+        let lib = crate::anim::CharAnims::new(&skeleton, vec![std::sync::Arc::new(AnimFile { bones: vec!["root0_jnt".into()], clips: vec![clip("In", 0.6, std::f32::consts::PI), clip("Loop", 0.0, 0.0), clip("Out", 0.5, 0.0)] })]);
+        let key = |t: f32, n: &str| (t, n.to_string(), 0.0, 1.0, false);
+        let group = dhcook::format::KInterpGroup { tracks: vec![KTrack::Anim(vec![key(0.0, "In"), key(1.0, "Loop"), key(2.0, "Out")]), KTrack::AnimRoot(vec![1, 0, 1])], ..Default::default() };
+        let (mut walk, mut at, mut yaw) = (RootWalk::default(), Vec3::ZERO, 0.0f32);
+        for i in 0..90 {
+            let (go, turn) = walk.step(&group, i as f32 * 0.035, &lib, yaw);
+            at += go;
+            yaw += turn;
+            if i == 40 {
+                // (up to the rail, 0.6 m ahead, and about)
+                assert!((at - Vec3::new(0.0, 0.0, -0.6)).length() < 1e-3 && (yaw - std::f32::consts::PI).abs() < 1e-3, "{at} {yaw}");
+            }
+        }
+        // (then half a metre off it, the way he now faces)
+        assert!((at - Vec3::new(0.0, 0.0, -0.1)).length() < 1e-3, "{at}");
+    }
 
     /// A scene's tracks each show as their weights have them, in their order: a posture coming
     /// up, a gesture over it once it is there, and neither past its going down.
@@ -402,6 +436,8 @@ struct Playing<'a> {
     weight: f32,
     /// it came up to that rather than starting so
     rising: bool,
+    /// its root bone's moving moves the character (`m_MatineeRootMotionMode`), not the mesh
+    walks: bool,
 }
 
 /// What a group's animation tracks play `t` into their scene, in the tracks' order: each with
@@ -411,11 +447,12 @@ fn playing(group: &dhcook::format::KInterpGroup, t: f32) -> Vec<Playing<'_>> {
     let mut out = Vec::new();
     for (i, tr) in group.tracks.iter().enumerate() {
         let KTrack::Anim(keys) = tr else { continue };
-        let (mut stretch, mut curve) = (None, None);
+        let (mut stretch, mut curve, mut modes) = (None, None, None);
         for tr in &group.tracks[i + 1..] {
             match tr {
                 KTrack::AnimStretch(s) if s.len() == keys.len() => stretch = Some(s),
                 KTrack::AnimWeight(p) => curve = Some(p),
+                KTrack::AnimRoot(m) => modes = Some(m),
                 _ => break,
             }
         }
@@ -425,7 +462,7 @@ fn playing(group: &dhcook::format::KInterpGroup, t: f32) -> Vec<Playing<'_>> {
         let Some(at) = key_time(&keys[k], laid, t) else { continue };
         let w = weight(t);
         if w > 1e-3 {
-            out.push(Playing { id: i * 10_000 + k, key: &keys[k], laid, at, weight: w, rising: weight(t - 0.1) < WHOLE });
+            out.push(Playing { id: i * 10_000 + k, key: &keys[k], laid, at, weight: w, rising: weight(t - 0.1) < WHOLE, walks: modes.is_some_and(|m| m.get(k).is_some_and(|m| *m > 0)) });
         }
     }
     out
@@ -452,12 +489,13 @@ pub(crate) fn play_group(group: &dhcook::format::KInterpGroup, t: f32, animator:
     };
     let on: Vec<(Playing, crate::anim::ClipId)> = playing(group, t).into_iter().filter_map(|p| lib.find(&p.key.1).map(|c| (p, c))).collect();
     let base = on.iter().rposition(|(p, c)| p.weight >= WHOLE && !lib.partial(*c));
-    animator.stack = on[base.map_or(0, |b| b + 1)..].iter().map(|(p, c)| (*c, time(*c, p.at), p.weight)).collect();
+    animator.stack = on[base.map_or(0, |b| b + 1)..].iter().map(|(p, c)| crate::anim::Stacked { clip: *c, t: time(*c, p.at), weight: p.weight, rooted: !p.walks }).collect();
     if let Some((p, clip)) = base.map(|b| &on[b]) {
         let (s, pace, looping) = p.at;
         if was != Some(p.id) {
             animator.restart(*clip, looping, pace, if p.rising { 0.0 } else { 0.2 });
             animator.seek(s);
+            animator.root_shown(!p.walks);
         } else if p.laid.is_some() {
             // (stretched: kept to the key's place along its sequence, a loop starting over, a
             // stretch at its pace)
@@ -495,6 +533,58 @@ pub(crate) fn play_group(group: &dhcook::format::KInterpGroup, t: f32, animator:
             }
             Some(last.0)
         }
+    }
+}
+
+/// A scene's clips moving their character by their root bones (`MRMM_Translate`): the key that
+/// does, how it faced as that began, and where the root was last (`CharAnims::root_at`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RootWalk {
+    key: Option<usize>,
+    yaw: f32,
+    at: (Vec3, f32),
+}
+
+impl RootWalk {
+    /// How far the character goes and turns now, `t` into its scene, facing `yaw`: up to the
+    /// railing he leans on, to the wall, round and back against it. (A key's last step is taken as
+    /// the next takes over; one started over takes none.)
+    pub fn step(&mut self, group: &dhcook::format::KInterpGroup, t: f32, lib: &crate::anim::CharAnims, yaw: f32) -> (Vec3, f32) {
+        let on = playing(group, t);
+        let root = |p: &Playing| lib.find(&p.key.1).and_then(|c| lib.root_at(c, p.at.0));
+        // (from one place of the root's to another, faced so as its key began: how far in the
+        // world, how much turned)
+        let step = |yaw: f32, from: (Vec3, f32), to: (Vec3, f32)| {
+            let d = to.0 - from.0;
+            (Quat::from_rotation_y(yaw) * Vec3::new(d.z, 0.0, -d.x), (to.1 - from.1 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI)
+        };
+        let (mut go, mut turn) = (Vec3::ZERO, 0.0);
+        let now = on.iter().rev().find(|p| p.walks && p.weight > 0.5).and_then(|p| Some((p, root(p)?)));
+        // the last one's end, if it has come to it
+        if let Some(k) = self.key.filter(|k| now.as_ref().is_none_or(|(p, _)| p.id != *k)) {
+            let (i, k) = (k / 10_000, k % 10_000);
+            if let Some(KTrack::Anim(keys)) = group.tracks.get(i) {
+                if let (Some(key), Some(c)) = (keys.get(k), keys.get(k).and_then(|k| lib.find(&k.1))) {
+                    if let Some(end) = lib.root_at(c, lib.duration(c)).filter(|_| t > key.0) {
+                        (go, turn) = step(self.yaw, self.at, end);
+                    }
+                }
+            }
+            self.key = None;
+        }
+        if let Some((p, at)) = now {
+            if self.key != Some(p.id) {
+                *self = RootWalk { key: Some(p.id), yaw: yaw + turn, at: root(&Playing { at: (p.key.2.max(0.0), 0.0, false), key: p.key, ..*p }).unwrap_or_default() };
+            }
+            // (gone back in its key: started over)
+            if at.0.x.abs() + 0.05 < self.at.0.x.abs() && p.at.0 < 0.2 {
+                self.at = at;
+            }
+            let more = step(self.yaw, self.at, at);
+            self.at = at;
+            (go, turn) = (go + more.0, turn + more.1);
+        }
+        (go, turn)
     }
 }
 
@@ -915,8 +1005,16 @@ fn play_matinees(
                                     info!("matinee #{mi}: {} plays {} at t={t:.1}", ka.name, animator.current().map(|c| lib.clip(c.clip).name.clone()).unwrap_or_default());
                                 }
                                 if !animator.stack.is_empty() && (t * 2.0).fract() < 0.02 {
-                                    info!("matinee #{mi}: {} stacks {:?}", ka.name, animator.stack.iter().map(|(c, ct, w)| format!("{} {ct:.1} x{w:.2}", lib.clip(*c).name)).collect::<Vec<_>>());
+                                    info!("matinee #{mi}: {} stacks {:?}", ka.name, animator.stack.iter().map(|s| format!("{} {:.1} x{:.2}", lib.clip(s.clip).name, s.t, s.weight)).collect::<Vec<_>>());
                                 }
+                            }
+                            // (its clips' roots walk it: "Morgan_SC_Brothel_SteamAttack" 3.4 m)
+                            let lib = animator.lib.clone();
+                            let (go, turn) = st.walks.entry(e).or_default().step(group, t, &lib, npc.yaw);
+                            if go != Vec3::ZERO || turn != 0.0 {
+                                ntf.translation += go;
+                                npc.yaw += turn;
+                                ntf.rotation = Quat::from_rotation_y(npc.yaw);
                             }
                             if was == Some(k) {
                                 continue;
@@ -1286,6 +1384,7 @@ fn play_matinees(
     let ended: Vec<Entity> = st.npc_keys.keys().chain(st.scene_npcs.iter()).filter(|e| !scripted.contains(e)).copied().collect();
     for e in ended {
         st.npc_keys.remove(&e);
+        st.walks.remove(&e);
         st.scene_npcs.remove(&e);
         st.npc_walk.remove(&e);
         st.ride_base.remove(&e);

@@ -63,11 +63,13 @@ pub enum CampaignFx {
     /// `SeqAct_CommitMapChange`: load the map, arriving at the travel destination; the
     /// commit op's output fires there
     ChangeMap { map: String, tag: Option<String>, op: u32, levels: Vec<String> },
-    MissionBegin(String),
-    MissionEnd(String),
+    /// a mission's statistics begun or ended (its tweak), and the chaos level they call high from
+    MissionBegin(String, i32),
+    MissionEnd(String, i32),
     ShowStats { tweak: String, op: u32 },
     Loadout(String),
-    AbstractItem(String),
+    /// an abstract item, and how many
+    AbstractItem(String, u32),
     Chapter(String),
     IncrementStat(String),
     /// `DisSeqAct_AddDarkness`: points onto the chaos score
@@ -184,8 +186,14 @@ pub fn lineage(level: Option<&crate::level::LevelInfo>, pawn: &str) -> Vec<Strin
     level.and_then(|l| l.scene.npc_types.iter().find(|t| t.name == pawn)).map(|t| if t.lineage.is_empty() { own() } else { t.lineage.clone() }).unwrap_or_else(own)
 }
 
-/// Is the campaign high chaos now (the threshold of the mission being played)?
+/// Is the campaign high chaos now? From the level the scripts' `DisSeqAct_MissionStatsTracking`
+/// names for the mission's end (the one its successor's high-chaos version starts from; before,
+/// the statistics said "High" by the threshold of the mission just played), else the mission's
+/// own (`m_MissionChaosThreshold`).
 pub fn chaos_high(data: &Data, s: &PlayerStats, mission: i32) -> bool {
+    if s.chaos_threshold > 0 {
+        return s.chaos_level >= s.chaos_threshold;
+    }
     let t = data.0.chaos_thresholds.get(mission.max(0) as usize).copied().unwrap_or(i32::MAX);
     s.chaos_level >= t.max(1)
 }
@@ -384,7 +392,8 @@ fn apply_campaign(
                 campaign.levels = Some(levels);
                 travel.write(crate::mission::TravelRequest { map: name, start });
             }
-            CampaignFx::MissionBegin(tweak) => {
+            CampaignFx::MissionBegin(tweak, high) => {
+                stats.chaos_threshold = high;
                 info!("campaign: mission {tweak} begins");
                 stats.past_kills += stats.kills;
                 stats.past_knockouts += stats.knockouts;
@@ -402,7 +411,9 @@ fn apply_campaign(
                 stats.counters.clear();
             }
             // (the deeds' counters start again; the score stays)
-            CampaignFx::MissionEnd(tweak) => {
+            CampaignFx::MissionEnd(tweak, high) => {
+                stats.chaos_threshold = high;
+                stats.chaos_high = chaos_high(&data, &stats, mission_number(&data, map));
                 info!("campaign: mission {tweak} ends, chaos score {} (level {})", stats.chaos_score, stats.chaos_level);
                 stats.deed_counters.clear();
             }
@@ -419,7 +430,7 @@ fn apply_campaign(
                     warn!("campaign: loadout {name} unknown");
                 }
             }
-            CampaignFx::AbstractItem(item) => {
+            CampaignFx::AbstractItem(item, n) => {
                 let lower = item.to_ascii_lowercase();
                 // (a mission clue: the HUD tweak's `m_PressKeyToReadChapterNoteMessage`, in the
                 // tutorial window with the note)
@@ -438,8 +449,11 @@ fn apply_campaign(
                         }
                         stats.notes.push(item);
                     }
-                } else if item.to_ascii_lowercase().starts_with("rune") {
-                    stats.runes += 1;
+                } else if lower.contains("coins_absitm") {
+                    stats.coins += n;
+                    stats.coins_found += n;
+                } else if lower.contains("rune_absitm") || lower.starts_with("rune") {
+                    stats.runes += n;
                 } else if !stats.upgrades.contains(&item) {
                     stats.upgrades.push(item);
                 }
@@ -461,6 +475,10 @@ fn apply_campaign(
 pub fn initial_levels(scene: &dhcook::format::Scene, campaign: &crate::gameplay::Campaign, script: &CampaignScript) -> std::collections::HashSet<String> {
     if let Some(l) = &campaign.levels {
         return l.iter().map(|s| s.to_ascii_lowercase()).collect();
+    }
+    // (DH_SUBLEVELS=NAME[,NAME], tests: these)
+    if let Ok(l) = std::env::var("DH_SUBLEVELS") {
+        return l.split(',').map(|s| s.to_ascii_lowercase()).collect();
     }
     let Some(g) = script.0.as_ref() else { return Default::default() };
     let have = |n: &str| scene.levels.iter().any(|l| l.streamed && l.name.eq_ignore_ascii_case(n));

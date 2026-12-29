@@ -1533,15 +1533,17 @@ fn run_script(
             });
         }
         "distract" => {
-            // (tests) distract GROUP [NAME]: the nearest distractor whose scene has a group of
-            // this name (`cigarette`) takes the nearest calm character (whose name or pawn holds
-            // NAME), stood beside it, and Corvo two metres off, watching
+            // (tests) distract WHAT [NAME|-] [side]: the nearest distractor whose scene has a group
+            // (`cigarette`) or a clip (`Railing_Back`) of this name takes the nearest calm
+            // character (whose name or pawn holds NAME), stood beside it, and Corvo two metres off
+            // before it, or to its side, watching
             let at = t.translation;
             let group = cmd.get(1).cloned().unwrap_or_default().to_ascii_lowercase();
-            let named = cmd.get(2).cloned().unwrap_or_default();
+            let named = cmd.get(2).cloned().filter(|n| n != "-").unwrap_or_default();
+            let side = cmd.get(3).is_some_and(|s| s == "side");
             commands.queue(move |w: &mut World| {
                 let Some(scene) = w.get_resource::<crate::level::LevelInfo>().map(|l| l.scene.clone()) else { return };
-                let holds = |d: &dhcook::format::Distractor| d.matinee.and_then(|m| scene.kismet.matinees.get(m as usize)).is_some_and(|m| m.groups.iter().any(|g| g.name.to_ascii_lowercase().contains(&group)));
+                let holds = |d: &dhcook::format::Distractor| d.matinee.and_then(|m| scene.kismet.matinees.get(m as usize)).is_some_and(|m| m.groups.iter().any(|g| g.name.to_ascii_lowercase().contains(&group) || g.tracks.iter().any(|t| matches!(t, dhcook::format::KTrack::Anim(k) if k.iter().any(|k| k.1.to_ascii_lowercase().contains(&group))))));
                 let near = |p: [f32; 3]| Vec3::from(p).distance(at);
                 let Some((di, d)) = scene.distractors.iter().enumerate().filter(|(_, d)| holds(d)).min_by(|a, b| near(a.1.position).total_cmp(&near(b.1.position))) else {
                     info!("script: no distractor with a {group}");
@@ -1554,11 +1556,12 @@ fn run_script(
                 let (spawner, name) = (n.spawner, n.name.clone());
                 info!("script: {name} to {} at {spot:.1}, yaw {:.2}", d.name, d.yaw);
                 w.resource_mut::<crate::distraction::ScriptDistractions>().0.push((spawner, di));
-                let ahead = Quat::from_rotation_y(d.yaw) * Vec3::NEG_Z;
+                let yaw = d.yaw - if side { std::f32::consts::FRAC_PI_2 } else { 0.0 };
+                let ahead = Quat::from_rotation_y(yaw) * Vec3::NEG_Z;
                 let mut q = w.query::<(&mut Player, &mut Transform)>();
                 for (mut p, mut pt) in q.iter_mut(w) {
-                    pt.translation = spot + ahead * 2.0 + Vec3::Y * 1.0;
-                    p.yaw = d.yaw + std::f32::consts::PI;
+                    pt.translation = spot + ahead * 2.4 + Vec3::Y * 1.0;
+                    p.yaw = yaw + std::f32::consts::PI;
                     p.pitch = 0.0;
                     p.velocity = Vec3::ZERO;
                 }

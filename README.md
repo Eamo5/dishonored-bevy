@@ -43,6 +43,7 @@ cargo run --release -p dhtool -- patch-post DIR [map...]     # the same for the 
 cargo run --release -p dhtool -- patch-matinees DIR [map...] # the same for the scenes' tracks
 cargo run --release -p dhtool -- patch-anims DIR [map...]    # the same for clips on the wrong bones
 cargo run --release -p dhtool -- patch-npcs DIR [map...]     # the same for squads' caps and the story's people
+cargo run --release -p dhtool -- patch-ops DIR [map...]      # the same for the scripts' colours and linked pickups
 cargo run --release -p dhtool -- patch-barks DIR [map...]    # and the characters' barks
 cargo run --release -p dhtool -- patch-objectives DIR [map...]  # and the objectives' tasks
 cargo run --release -p dhtool -- patch-music DIR [map...]       # and the characters' fight music
@@ -2449,6 +2450,43 @@ fields no longer show their stand-in "WW" behind the title.
   (`m_fDelayBetweenSpawnsOverride`, 10 to 35 s: Timsh's estate, the Golden Cat) is waited out, and
   its bodies may be only out cold (`m_bTreatAsKnockedOut`: at the Hound Pits after the Flooded District).
   How many ever came is kept in saves. `dhtool patch-npcs DIR` gives cooked maps all of this.
+- **What the scripts' ops are told, and by whom**: an op's inputs come by the variables linked to
+  it or, where none is, from the op itself (`Vm::read_or_own`), older ops' links going by the
+  property's own name. An audit of every link and property in the 71 maps against what the ops read
+  (2,846 kinds) found these unread:
+  - `DisSeqAct_DialogInputs`' one-shot dialogue set on the op (`m_pDialogOneShot`) or by an old link:
+    21 ops were silent. Lord Shaw's duel in the Boyles' street is explained, counted down and
+    judged; the Boyles' doorman says "Quite a costume" and lets Corvo in on his invitation; Captain
+    Curnow tells of the High Overseer's death and fights his way out, Campbell shouts for his
+    guards, and Overseer Martin thanks Corvo for the pillory.
+  - `SeqCond_IsAlive`'s `Players`: whoever they were, they were alive. An Overseer's partner no
+    longer goes on following a dead man after a possession ends, and the kennels' and Campbell's
+    office's scripts tell who is left.
+  - `DisSeqAct_AIRingAlarm` sends its characters, whoever they are, to suspect, and run to the bell
+    nearest them and ring it (`ForceRingAlarm`, 0x00b3faf0, as roshan's r614/blink research decoded
+    it), their attention where its enemy was last. Before, they fought Corvo from where they stood,
+    knowing where he was.
+  - `DisSeqAct_AIPsychicAttention`'s and `DisSeqAct_AIClearAttention`'s `Attention Target`: another
+    than Corvo. Slackjaw, out of Granny Rags' pot, knows where she is and goes for her, as others do
+    on Kaldwin's Bridge and in Daud's base. Before, they all knew where Corvo was instead. Attention
+    cleared stays away for `m_fForHowLong` (9,999 s in Dunwall Tower).
+  - `DisSeqAct_UberPostProcess`'s `m_fWeight`, a grade at part of its strength: Corvo's sickness at
+    the Hound Pits comes on in fifteen steps from 0.4 of it to the whole. Before, the first wave was
+    already the worst.
+  - `SeqAct_CameraFade`'s `FadeColor` and `bPersistFade`: 82 fades are white, pale or blue, not
+    black. The rats' tunnels under the Abbey, the Outsider's dream and Kingsparrow Island's scripts
+    go by white, his shrines fade back from grey, and a fade not kept is gone at its end.
+  - `DisSeqAct_MissionStatsTracking`'s "Chaos Level Threshold (End)": a mission's statistics call
+    its chaos high from the level the next mission's high-chaos version starts at. Before, from the
+    one the mission just played had started at, so a first bad mission was told "High" where its
+    successor was the calm one.
+  - `DisSeqAct_ActivateUsable` on a bell (Captain Curnow's, the Lord Regent's alarm rung by his own
+    hand) or a tap (whoever washes there runs the water), `DisSeqAct_AIDoSimpleBehaviors`'
+    `BehaviorTarget` (begging before Corvo or the one who has them), the old `Targets` links of
+    `DisSeqAct_Lock` and `DisSeqAct_StartSpawn` (the refinery's Assassins), `DisSeqAct_AISetPatrol`'s
+    `m_pStartActor`, `DisSeqAct_UpdateTaskTarget`'s `m_pTargetActor`, a message or a fade's time by
+    variable, an abstract item's `m_Quantity`, and what Griff drops when struck in the Back Alley
+    Brawl (a linked `m_pPickup`: elixirs, bullets, bolts, a spring razor; before, nothing).
 - **Level-script world actions**: patrols (`DisSeqAct_AISetPatrol`, from a route's nav point; see Patrols), routes switched on and off (`SeqAct_Toggle`), senses (`DisSeqAct_AISetSenses`: blind, deaf), dispositions (`DisSeqAct_SetDisposition`: ally / neutral / enemy, reciprocated or one way, set, cleared or all cleared, between Corvo, factions and characters; kept in saves; a side not linked is the op's own list, `Targets` or `m_Recipients`: 60 of the maps' 380 name one so, 20 of them in the Tower's return, and before did nothing; characters already fighting stop once the scripts make peace between them, where before a foe once picked was fought to the death: the slaughterhouse's Overseers killed Billie Lurk so, and the mission stood still), `DisSeqAct_LimitPawnMinHealth` (an unset `m_MinimumHealth`, the class's 0, lifts the limit, as the scripts do after wounding someone to 1: before, it kept them at 1 for good; an assassination, a finisher or fire takes the one it holds down to its minimum, not past it: Brigmore's dream Corvo, held at 10, gives way to the real one once an assassination or a blow brings him to it; before, such a blow went nowhere and the dream never ended), `SeqAct_ChangeCollision`, the security devices (`DisSeqAct_WallofLightControl` off/on/toggle/polarity, `DisSeqAct_AlarmBell`, `DisSeqAct_PlugWhaleOilBattery`), `DisSeqAct_GivePickup` (its tweak's ammunition, coins, runes, charms, items and tutorial notes, cooked onto the op) and `DisSeqAct_GameOver` (the original's "Game Over" with the script's reason). Also object lists (`SeqAct_ModifyObjectList`, `SeqAct_IsInObjectList`), `SeqAct_Timer`, `DisSeqAct_GetAbstractItemQuantity` (how many rat viscera Corvo carries), `DisSeqAct_BendTime` (the scripts' own stopped time), `DisSeqAct_CancelPlayerActivePower`, `DisSeqAct_NPCMarkForVanish` (characters gone once out of sight), matinee fog tracks (`DisFogComponent.Opacity`, planes, height), `SeqAct_SetMaterial` (the new material cooked onto the op and made for each target surface at load, with that surface's lighting), `SeqAct_SetMatInstScalarParam` (the material instance's parameter slot, by its cooked name, in every material made from it: the Outsider's shrines fade in, Corvo's mark glows), `DisSeqAct_ToggleHUDElement` (the HUD's health, mana, equipment and crosshair: the Tower's opening shows none), `DisSeqAct_NPCTrackTarget` (heads follow Corvo), `SeqAct_GetDistance`, `DisSeqAct_Add/RemoveInventoryItem` (characters' swords and guns; Corvo starts the Tower unarmed and is handed a sword when the assassins strike), `DisSeqAct_Lock` on usable objects (and their keys), `DisSeqAct_SetIgnoreDeath` (the targets' deaths go unnoticed, by everyone or by its "Optional Ignorer"s, and are kept in saves: Lord Shaw's in the duel the party allows, the guards' in the Flooded District's gatehouse, the weepers' at the Hound Pits; before, it kept them from dying, so Shaw's duel could not be won and the Hatters holding Thalia in The Knife of Dunwall could not all be put down), `DisSeqAct_AIRingAlarm`, `DisSeqAct_RemoveAbstractItem`, `DisSeqAct_PlayerTrackTarget` (Corvo's view turned and held on someone), `DisSeqAct_EquipItemType` (empty hands in the Hound Pits: attacking or blocking draws the sword with its equip clip; a pistol, crossbow or the Heart selected), `DisSeqAct_AttachPickup` (a key hung on someone's belt, pickpocketable), `DisSeqAct_ToggleTutorial` (see the game's own tutorials), `DisSeqAct_SpawnCameraLensEffect` (the effect tweak's particle system cooked onto the op, held before the eye and turning with it at a third of UE3's 90-unit distance, nearer or further for the view's field of view as `EmitterCameraLensEffectBase` does (made for 80 degrees): rain on the lens, the Hound Pits sickness, water after a dive; looping ones run until "Stop Looping" or their life span, then "Finished"), `DisSeqAct_SetRainEmitter` (see Rain), matinee light `Brightness` tracks (the light's passes, its characters' passes and its Bevy light; the dominant sun's colour for the Lighthouse's lightning); events for line of sight (`SeqEvent_LOS`), patrol points reached ("From Patrol Behavior" on a character's rounds, "From Guard Behavior" for one keeping its post there: Streets1's posted guards start their idle scenes by it; older points' lone "Out" only from patrols and passers-by), possession started / finished, props picked up, broken and knocked about (`SeqEvent_RigidBodyCollision`, over its `MinCollisionVelocity`), characters' behaviours starting (`DisSeqEvent_BehaviorStarted`: the class in the highest of the brain's slots taken, matched exactly, each time one becomes the current behaviour, a patrol resumed after each fright, a search after a fight, as the original's behaviour selection does, 0x00B17100: escaping a blast or a plague cloud, panic, Corvo's magic, an alarm run, the type's own combat class, rats, a remark (`DisBehaviorReact`), a scene (`DisBehaviorSoiree`: the Flooded District's gang have their lines' gestures switched off in one and on again as their rounds resume), search (the people's in place), noticing, the scripts' search (`DisBehaviorPatrolSearch`) and patrol), whale oil receptacles plugged / unplugged, and characters' attention stepping up or down (`DisSeqEvent_AttentionIncreasedTo` / `DecreasedTo`: one event per level passed, head track and turn to face too, as the original's level stepper fires them, 0x00B26B30. The trials' scripts, Mystery Man's and Thief's, watch for being noticed). Named variables resolve within their own sequence first (each prefab's). Events take their
   class's trigger limit when the level leaves it unset (`MaxTriggerCount`, cooked from the
   class default: remote events and dialogue outputs are unlimited; at UE3's base of 1 a
@@ -2937,6 +2975,20 @@ fields no longer show their stand-in "WW" behind the title.
   postures lack `root0_jnt`, `Posture_Crouch` `Torso_jnt` too, the packs' guards' 84 face clips
   their root, Corvo's bare-handed walk, run, sprint, jump and crouch his two `sleeve` bones.
   (Checked against the characters' standing clips: 0 degrees apart so, 10 to 12 a bone before.)
+  A scene's clip whose root bone moves takes its character with it, as its track's
+  `m_MatineeRootMotionMode` says (`MRMM_Translate`; `KTrack::AnimRoot`): up to the railing to lean
+  on it and back off it (`Empty_Distraction_Railing_In` 0.5 m), to the wall
+  (`Empty_Distraction_Piss_In` 0.76 m), about and against the rail
+  (`Empty_Distraction_Railing_Back_In` 0.59 m and 180 degrees), Morgan Pendleton 3.4 m and a quarter
+  turn from his steam bath at Corvo (`Morgan_SC_Brothel_SteamAttack`). Elsewhere the root's path
+  moves his body about where he stands (`Posture_WallBack` leans 0.18 m back to the wall,
+  `SC_boat_Out` steps 2.2 m out of the boat). Before, the root bone kept still in every scene: they
+  leaned on railings half a metre short of them, and turned about by a snap as the next clip began.
+  A clip's sounds are as loud and as high as its notifies have them (`AnimNotify_AkEvent`'s
+  `VolumeMultiplier` and `PitchMultiplier`: the event's own game parameters `<event>v` and
+  `<event>p`, which the banks' curves turn into volume and pitch), Corvo's too: a sleeve's rustle at
+  0.3 as he shifts his grip, a blade's whoosh at 0.14. Before, all played full and at one pitch; 54
+  of the clips' 456 events have such curves. (`dhtool patch-anims` gives both to cooked clips.)
   Before, the missing bones were taken for the skeleton's last ones, so each bone after the
   first missing one played its neighbour's keys: a smoking thug's head hung upside down with
   his legs in the air (`head_jnt` turned as the left thigh), and Corvo's left arm and fingers
@@ -4011,7 +4063,8 @@ against the install's own data where it carries them, then implemented independe
     once he has rewired them. (The Distillery District's opening, where the tower shoots the
     weepers at the checkpoint, had counted eight kills against him and raised his chaos.)
   - The level is the last of `m_DarknessLevels` the score reaches (0, 12, 48, 72, 96...). A mission
-    is high chaos at its `m_MissionChaosThreshold` level. The scripts' `DisSeqAct_AddDarkness` adds
+    is high chaos at its `m_MissionChaosThreshold` level, its statistics at the scripts' own (see "What the
+    scripts' ops are told"). The scripts' `DisSeqAct_AddDarkness` adds
     points, never below 0. Mission end clears the deed counters and keeps the score.
   - `DisSeqVar_Darkness` reads the score, `DisSeqVar_DarknessLevel` the level.
   - Dialogue's `DisConv_CompareDarknessLevel` now branches (same / lower / higher), inside
@@ -5007,7 +5060,7 @@ Known outstanding gameplay gaps from source and original-data inspection:
 | --- | --- |
 | `crates/upk` | UE3 package reader: LZO/zlib chunks, name/import/export tables, tagged properties, static/skeletal meshes, textures (incl. `.tfc` bulk data) |
 | `crates/dhcook` | Cooker: levels and their streaming sublevels, materials and shaders, lightmaps, light volumes, NPC archetypes and factions, Kismet/Matinee, security devices, Wwise audio, Scaleform UI, game data |
-| `crates/dhtool` | CLI for cooking and inspecting packages (`cook`, `cook-all`, `cook-ui`, `cook-audio`, `cook-gamedata`, `patch-dialogs`, `patch-post`, `patch-barks`, `patch-objectives`, `patch-music`, `patch-locks`, `patch-gamedata`, `patch-usables`, `patch-pitch`, `patch-matinees`, `patch-anims`, `patch-npcs`, `animfit`, `propaudit` (every property the packages set, for finding what the cook never reads), `list`, `props`, `findprop`, `swfdump`, `mat`, `graph`, ...) |
+| `crates/dhtool` | CLI for cooking and inspecting packages (`cook`, `cook-all`, `cook-ui`, `cook-audio`, `cook-gamedata`, `patch-dialogs`, `patch-post`, `patch-barks`, `patch-objectives`, `patch-music`, `patch-locks`, `patch-gamedata`, `patch-usables`, `patch-pitch`, `patch-matinees`, `patch-ops`, `patch-anims`, `patch-npcs`, `animfit`, `propaudit` (every property the packages set, for finding what the cook never reads), `list`, `props`, `findprop`, `swfdump`, `mat`, `graph`, ...) |
 | `crates/game` | The Bevy game |
 
 ### Cache format (`./cache`)

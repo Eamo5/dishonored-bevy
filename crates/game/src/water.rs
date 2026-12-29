@@ -16,7 +16,7 @@ pub struct WaterPlugin;
 impl Plugin for WaterPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(OnEnter(GameState::InGame), spawn_taps.after(crate::level::LevelSpawnSet))
-            .add_systems(Update, tap_focus.after(crate::interact::FocusSet).before(crate::interact::use_focus).run_if(in_state(GameState::InGame)));
+            .add_systems(Update, (tap_focus.after(crate::interact::FocusSet).before(crate::interact::use_focus), scripted_taps.after(crate::kismet::apply_effects)).run_if(in_state(GameState::InGame)));
     }
 }
 
@@ -37,6 +37,36 @@ fn spawn_taps(mut commands: Commands, level: Option<Res<LevelInfo>>) {
     }
     if !level.scene.water_sources.is_empty() {
         info!("{} taps and fountains", level.scene.water_sources.len());
+    }
+}
+
+/// A tap run: its valve's sounds, its water, for its time.
+fn run_tap(tap: &mut Tap, w: &dhcook::format::WaterSource, at: Vec3, timed: &mut crate::audio::TimedSounds, fx: &mut MessageWriter<SpawnEffect>) {
+    tap.busy = w.duration.max(0.5);
+    timed.schedule(&w.sounds, Some(at));
+    if let Some((_, ps, at)) = w.stream {
+        fx.write(SpawnEffect { system: Some(ps), secs: (w.duration - 0.6).max(0.6), ..SpawnEffect::at("", Vec3::from(at)) });
+    }
+}
+
+/// Taps the scripts have run (`DisSeqAct_ActivateUsable`: whoever washes at one).
+fn scripted_taps(
+    level: Option<Res<LevelInfo>>,
+    vm: Option<ResMut<crate::kismet::Vm>>,
+    mut taps: Query<(&mut Tap, &Transform)>,
+    mut timed: ResMut<crate::audio::TimedSounds>,
+    mut fx: MessageWriter<SpawnEffect>,
+) {
+    let (Some(level), Some(mut vm)) = (level, vm) else { return };
+    if vm.taps.is_empty() {
+        return;
+    }
+    for a in std::mem::take(&mut vm.taps) {
+        let Some(at) = vm.position_of(&crate::kismet::Val::Actor(a)) else { continue };
+        let Some((mut tap, t)) = taps.iter_mut().filter(|(_, t)| t.translation.distance(at) < 1.0).min_by(|a, b| a.1.translation.distance(at).total_cmp(&b.1.translation.distance(at))) else { continue };
+        if let Some(w) = level.scene.water_sources.get(tap.index).filter(|_| tap.busy <= 0.0) {
+            run_tap(&mut tap, w, t.translation, &mut timed, &mut fx);
+        }
     }
 }
 
@@ -80,11 +110,7 @@ fn tap_focus(
     if !bind.just_pressed(Act::Use) || tap.busy > 0.0 {
         return;
     }
-    tap.busy = w.duration.max(0.5);
-    timed.schedule(&w.sounds, Some(tt.translation));
-    if let Some((_, ps, at)) = w.stream {
-        fx.write(SpawnEffect { system: Some(ps), secs: (w.duration - 0.6).max(0.6), ..SpawnEffect::at("", Vec3::from(at)) });
-    }
+    run_tap(&mut tap, w, tt.translation, &mut timed, &mut fx);
     // a drink: the charms' bonuses
     let d = settings.difficulty;
     let (powers, charms) = (stats.powers.clone(), stats.charms.clone());

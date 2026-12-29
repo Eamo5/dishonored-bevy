@@ -448,6 +448,33 @@ impl Default for PostProcess {
 }
 
 impl PostProcess {
+    /// These settings blended towards others' by a weight (the scripts' `m_fWeight`).
+    pub fn toward(&self, to: &PostProcess, w: f32) -> PostProcess {
+        let f = |a: f32, b: f32| a + (b - a) * w;
+        let v = |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|i| f(a[i], b[i]));
+        PostProcess {
+            shadows: v(self.shadows, to.shadows),
+            midtones: v(self.midtones, to.midtones),
+            highlights: v(self.highlights, to.highlights),
+            balance_opacity: f(self.balance_opacity, to.balance_opacity),
+            pre_desaturation: f(self.pre_desaturation, to.pre_desaturation),
+            post_desaturation: f(self.post_desaturation, to.post_desaturation),
+            exposure: f(self.exposure, to.exposure),
+            gamma: f(self.gamma, to.gamma),
+            film_grain: f(self.film_grain, to.film_grain),
+            brightness: f(self.brightness, to.brightness),
+            contrast: f(self.contrast, to.contrast),
+            bloom: if w > 0.0 { to.bloom } else { self.bloom },
+            bloom_tint: v(self.bloom_tint, to.bloom_tint),
+            bloom_threshold: f(self.bloom_threshold, to.bloom_threshold),
+            bloom_scale: f(self.bloom_scale, to.bloom_scale),
+            focus_distance: f(self.focus_distance, to.focus_distance),
+            in_focus_radius: f(self.in_focus_radius, to.in_focus_radius),
+            far_blur: f(self.far_blur, to.far_blur),
+            flags_read: to.flags_read,
+        }
+    }
+
     /// A cache cooked before the override flags were read: the fields whose flags are off by
     /// `ArkUberPpParameters`' defaults dropped where the settings hold no sensible value (the
     /// post-desaturation; a depth of field focused nowhere, all blurred: Eminent Domain's estate,
@@ -648,6 +675,10 @@ pub enum KTrack {
     /// the stretched keys of the `Anim` track before it, one for each (`None`: its sequence
     /// wasn't found to lay it out)
     AnimStretch(Vec<Option<KStretch>>),
+    /// how each key of the `Anim` track before it has its root bone's moving move the character
+    /// (`m_MatineeRootMotionMode`): not (the mesh moves about it), its place, its speed; only
+    /// where a key has one
+    AnimRoot(Vec<u8>),
     /// how much of the `Anim` track before it shows over what lies beneath (its `FloatTrack`:
     /// the channel's weight on the original's `MatineeStackNode`; none: all of it)
     AnimWeight(Vec<KCurvePoint>),
@@ -1036,6 +1067,16 @@ pub enum KVal {
     Op(u32),
     Var(u32),
     List(Vec<KVal>),
+}
+
+impl Kismet {
+    /// The tweak of the pickup a `DisSeqAct_GivePickup` gives: its own, or, none, the one a
+    /// variable links to it (what Griff drops in the Back Alley Brawl).
+    pub fn given_pickup(&self, op: usize) -> Option<String> {
+        let o = self.ops.get(op)?;
+        let path = |v: Option<&KVal>| if let Some(KVal::Str(p)) = v { Some(p.clone()) } else { None };
+        path(o.props.get("m_pPickup")).or_else(|| o.vars.iter().filter(|l| l.desc == "m_pPickup").flat_map(|l| &l.vars).find_map(|v| path(self.vars.get(*v as usize)?.props.get("ObjValue"))))
+    }
 }
 
 /// A rat swarm spawner and its swarm's tweak (`DisTweaks_RatSwarm`: detection and escape
@@ -3882,6 +3923,13 @@ pub struct AnimClip {
     pub translations: Vec<KeyTrack<[f32; 3]>>,
     /// sound notifies: (time in seconds, Wwise event name)
     pub sounds: Vec<(f32, String)>,
+    /// each one's volume and pitch (`VolumeMultiplier`, `PitchMultiplier`: what the engine sets
+    /// the event's game parameters `<event>v` and `<event>p` to); empty: all 1
+    pub sound_mults: Vec<[f32; 2]>,
+    /// the root bone's own path, which `rotations` and `translations` leave out: as theirs, in
+    /// its parent's space (the mesh's), empty where it doesn't move
+    pub root_rotation: KeyTrack<[f32; 4]>,
+    pub root_translation: KeyTrack<[f32; 3]>,
 }
 
 /// The sequences of one AnimSet, bound to bone names.
@@ -3891,7 +3939,9 @@ pub struct AnimFile {
     pub clips: Vec<AnimClip>,
 }
 
-const ANIM_MAGIC: &[u8; 4] = b"DHA2";
+const ANIM_MAGIC: &[u8; 4] = b"DHA3";
+/// (before the sounds' multipliers and the roots' paths)
+const ANIM_MAGIC_2: &[u8; 4] = b"DHA2";
 
 fn put_str(out: &mut Vec<u8>, s: &str) {
     let b = s.as_bytes();
@@ -3948,19 +3998,29 @@ impl AnimFile {
                 out.extend_from_slice(bytemuck::cast_slice(&t.values));
             }
             out.extend_from_slice(&(c.sounds.len() as u16).to_le_bytes());
-            for (t, e) in &c.sounds {
+            for (i, (t, e)) in c.sounds.iter().enumerate() {
                 out.extend_from_slice(&t.to_le_bytes());
                 put_str(&mut out, e);
+                for v in c.sound_mults.get(i).copied().unwrap_or([1.0; 2]) {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
             }
+            out.extend_from_slice(&(c.root_rotation.frames.len() as u16).to_le_bytes());
+            out.extend_from_slice(bytemuck::cast_slice(&c.root_rotation.frames));
+            out.extend_from_slice(bytemuck::cast_slice(&c.root_rotation.values));
+            out.extend_from_slice(&(c.root_translation.frames.len() as u16).to_le_bytes());
+            out.extend_from_slice(bytemuck::cast_slice(&c.root_translation.frames));
+            out.extend_from_slice(bytemuck::cast_slice(&c.root_translation.values));
         }
         write_atomic(path, &out)
     }
 
     pub fn read(path: &Path) -> Result<AnimFile> {
         let d = std::fs::read(path)?;
-        if d.len() < 4 || &d[..4] != ANIM_MAGIC {
+        if d.len() < 4 || (&d[..4] != ANIM_MAGIC && &d[..4] != ANIM_MAGIC_2) {
             bail!("bad anim file {}", path.display());
         }
+        let full = &d[..4] == ANIM_MAGIC;
         let mut p = 4;
         let nb = get_pod::<u16>(&d, &mut p)? as usize;
         let mut bones = Vec::with_capacity(nb);
@@ -4008,6 +4068,17 @@ impl AnimFile {
             for _ in 0..ns {
                 let t: f32 = get_pod(&d, &mut p)?;
                 c.sounds.push((t, get_str(&d, &mut p)?));
+                if full {
+                    c.sound_mults.push(get_pod(&d, &mut p)?);
+                }
+            }
+            if full {
+                let n = get_pod::<u16>(&d, &mut p)? as usize;
+                c.root_rotation.frames = (0..n).map(|_| get_pod(&d, &mut p)).collect::<Result<_>>()?;
+                c.root_rotation.values = (0..n).map(|_| get_pod(&d, &mut p)).collect::<Result<_>>()?;
+                let n = get_pod::<u16>(&d, &mut p)? as usize;
+                c.root_translation.frames = (0..n).map(|_| get_pod(&d, &mut p)).collect::<Result<_>>()?;
+                c.root_translation.values = (0..n).map(|_| get_pod(&d, &mut p)).collect::<Result<_>>()?;
             }
             clips.push(c);
         }

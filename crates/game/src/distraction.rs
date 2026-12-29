@@ -11,7 +11,7 @@ use crate::anim::Animator;
 use crate::audio::PostEvent;
 use crate::interact::Interaction;
 use crate::level::LevelInfo;
-use crate::matinee::play_group;
+use crate::matinee::{play_group, RootWalk};
 use crate::npc::{Alert, Kind, Mode, Npc, NpcAnim, SceneLook, ScriptedAnim};
 use crate::player::Player;
 use crate::GameState;
@@ -70,6 +70,11 @@ pub struct Distracted {
     sent: bool,
     /// the scripts play its scene too: its sounds are theirs
     scripted: bool,
+    /// its clips' roots walking it from the spot (to the railing, to the wall), so far: how far, and
+    /// turned how much
+    walk: RootWalk,
+    gone: Vec3,
+    turned: f32,
 }
 
 /// The character group of a scene (its `DistractedPawn`; else the first with animations).
@@ -131,7 +136,7 @@ fn distract(
             // (from anywhere: the spot on the distractor's own floor)
             npc.home = Vec3::from(d.position);
             npc.set_mode(Mode::Idle);
-            commands.entity(e).try_insert(Distracted { d: di, t: 0.0, key: None, repeats, from: pos, settle: 0.0, walking: Some(0.0), home_was, sent: true, scripted: false });
+            commands.entity(e).try_insert(Distracted { d: di, t: 0.0, key: None, repeats, from: pos, settle: 0.0, walking: Some(0.0), home_was, sent: true, scripted: false, walk: default(), gone: Vec3::ZERO, turned: 0.0 });
             just_sent.insert(e);
             if std::env::var("DH_DISTRACT_LOG").is_ok() {
                 info!("distraction: {} sent to {} from {pos:.2}", npc.name, d.name);
@@ -215,7 +220,7 @@ fn distract(
             // onto the spot, facing the way the scene wants
             dz.settle = (dz.settle + dt / 0.4).min(1.0);
             let spot = Vec3::new(d.position[0], tf.translation.y, d.position[2]);
-            tf.translation = dz.from.lerp(spot, dz.settle);
+            tf.translation = dz.from.lerp(spot, dz.settle) + dz.gone;
             let mut face = d.yaw;
             let target = |to: &str| if to.eq_ignore_ascii_case("Player") { ppos } else { d.marks.iter().find(|mk| mk.0.eq_ignore_ascii_case(to)).map(|mk| Vec3::from(mk.1)) };
             let (stand, looking) = looks.get(e).map_or((None, false), |(a, l)| (a.stand_clip(&animator), l));
@@ -250,9 +255,20 @@ fn distract(
                     _ => {}
                 }
             }
+            // (its clips' roots walk it from there, the way it is to face)
+            let ahead = face + dz.turned;
+            let (go, turn) = dz.walk.step(group, t, &animator.lib.clone(), ahead);
+            dz.gone += go;
+            dz.turned += turn;
+            tf.translation += go;
+            npc.yaw += turn;
+            let face = face + dz.turned;
             let diff = (face - npc.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
             npc.yaw += diff * (dt * 6.0).min(1.0);
             tf.rotation = Quat::from_rotation_y(npc.yaw);
+            if t.fract() < dt && std::env::var("DH_DISTRACT_LOG").is_ok() {
+                info!("distraction: {} {t:.1} s into {}, {:.2} m and {:.0} degrees by its roots, at {:.2}", npc.name, d.name, dz.gone.length(), dz.turned.to_degrees(), tf.translation);
+            }
             continue;
         }
         // ---- passing by
@@ -319,7 +335,7 @@ fn distract(
             let home_was = npc.home;
             npc.home = Vec3::new(at.x, pos.y, at.z);
             npc.set_mode(Mode::Idle);
-            commands.entity(e).try_insert(Distracted { d: di, t: 0.0, key: None, repeats, from: pos, settle: 0.0, walking: Some(0.0), home_was, sent: false, scripted: false });
+            commands.entity(e).try_insert(Distracted { d: di, t: 0.0, key: None, repeats, from: pos, settle: 0.0, walking: Some(0.0), home_was, sent: false, scripted: false, walk: default(), gone: Vec3::ZERO, turned: 0.0 });
             if std::env::var("DH_DISTRACT_LOG").is_ok() {
                 info!("distraction: {} stops at {} ({:.1} m) from {pos:.2}, the spot {at:.2}", npc.name, d.name, flat);
             }

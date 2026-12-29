@@ -6,6 +6,7 @@
 //! one. The upper-body and overlay layers only affect the bones their clips animate, within
 //! their masks if they have one (a character's upper body, the arms' left arm casting a power).
 
+use crate::audio::SoundParams;
 use bevy::prelude::*;
 use dhcook::format::{AnimClip, AnimFile, SkeletonDef};
 use std::collections::HashMap;
@@ -195,6 +196,38 @@ impl CharAnims {
         }
     }
 
+    /// Where the clip's root bone is at `t` from where it is at rest: its place and its turn (about
+    /// the vertical), ahead, up and to the right of the character. (None: it keeps still there.)
+    pub fn root_at(&self, id: ClipId, t: f32) -> Option<(Vec3, f32)> {
+        let c = self.clip(id);
+        let f = (t * c.rate).clamp(0.0, (c.frames.max(1) - 1) as f32);
+        let (rt, rr) = (&c.root_translation, &c.root_rotation);
+        if rt.frames.is_empty() && rr.frames.is_empty() {
+            return None;
+        }
+        let place = if rt.frames.is_empty() { Vec3::ZERO } else { key_vec(rt, f) - Vec3::from(rt.values[0]).with_x(0.0).with_z(0.0) };
+        // (its turn from the clip's own start, whose heading is the character's)
+        let turn = if rr.frames.is_empty() { 0.0 } else { yaw_of(key_quat(rr, f) * Quat::from_array(rr.values[0]).normalize().inverse()) };
+        Some((place, turn))
+    }
+
+    /// The pose at `t`, with the root bone's own place and turn too: a scene's clip whose
+    /// root moves the mesh about its character.
+    fn sample_rooted(&self, id: ClipId, t: f32, rooted: bool, rot: &mut [Quat], trans: &mut [Vec3]) {
+        self.sample(id, t, rot, trans);
+        let c = self.clip(id);
+        if !rooted || rot.is_empty() {
+            return;
+        }
+        let f = (t * c.rate).clamp(0.0, (c.frames.max(1) - 1) as f32);
+        if !c.root_rotation.frames.is_empty() {
+            rot[0] = key_quat(&c.root_rotation, f);
+        }
+        if !c.root_translation.frames.is_empty() {
+            trans[0] = key_vec(&c.root_translation, f);
+        }
+    }
+
     /// Write the clip's pose at time `t` into the joints it animates.
     fn sample(&self, id: ClipId, t: f32, rot: &mut [Quat], trans: &mut [Vec3]) {
         let c = self.clip(id);
@@ -225,6 +258,31 @@ impl CharAnims {
     }
 }
 
+/// A channel's value at frame `f`.
+fn key_quat(tr: &dhcook::format::KeyTrack<[f32; 4]>, f: f32) -> Quat {
+    let (k, a) = key_at(&tr.frames, f);
+    let q0 = Quat::from_array(tr.values[k]);
+    if a <= 0.0 {
+        return q0.normalize();
+    }
+    let mut q1 = Quat::from_array(tr.values[k + 1]);
+    if q0.dot(q1) < 0.0 {
+        q1 = -q1;
+    }
+    (q0 * (1.0 - a) + q1 * a).normalize()
+}
+
+fn key_vec(tr: &dhcook::format::KeyTrack<[f32; 3]>, f: f32) -> Vec3 {
+    let (k, a) = key_at(&tr.frames, f);
+    let v0 = Vec3::from(tr.values[k]);
+    if a > 0.0 { v0.lerp(Vec3::from(tr.values[k + 1]), a) } else { v0 }
+}
+
+/// How far a rotation turns about the vertical.
+fn yaw_of(q: Quat) -> f32 {
+    q.to_euler(EulerRot::YXZ).0
+}
+
 /// Key index at or before frame `f`, and the blend towards the next key.
 fn key_at(frames: &[u16], f: f32) -> (usize, f32) {
     let n = frames.len();
@@ -249,6 +307,8 @@ pub struct Playing {
     fresh: bool,
     /// loops weighted together with it at its phase (`clip` the heaviest, the group's master)
     pub mix: Option<LocoMix>,
+    /// its root bone's own place and turn shown (a scene's clip)
+    pub rooted: bool,
 }
 
 /// Loops played together at one phase, weighted (`ArkAnimNodeLocomotion`'s sync group): each
@@ -263,6 +323,11 @@ pub struct LocoMix {
 const RUMBLE_MARK: char = '\u{1}';
 
 /// One clip at a time, crossfading from the previous one.
+/// How loud and high a clip's sound `i` is.
+fn sound_params(clip: &AnimClip, i: usize) -> SoundParams {
+    clip.sound_mults.get(i).map_or_else(default, |&[volume, pitch]| SoundParams { volume, pitch })
+}
+
 #[derive(Default)]
 pub struct Layer {
     pub cur: Option<Playing>,
@@ -278,7 +343,7 @@ pub struct Layer {
 }
 
 impl Layer {
-    fn advance(&mut self, lib: &CharAnims, dt: f32, sounds: &mut Vec<String>) {
+    fn advance(&mut self, lib: &CharAnims, dt: f32, sounds: &mut Vec<(String, SoundParams)>) {
         let step = |p: &mut Playing| {
             let d = lib.duration(p.clip);
             p.t += dt * p.speed;
@@ -292,10 +357,10 @@ impl Layer {
             let clip = lib.clip(c.clip);
             if !clip.sounds.is_empty() && c.speed > 0.0 && dt > 0.0 {
                 let t1 = c.t;
-                for (t, ev) in &clip.sounds {
+                for (i, (t, ev)) in clip.sounds.iter().enumerate() {
                     let hit = if t1 >= t0 { *t > t0 && *t <= t1 } else { *t > t0 || *t <= t1 };
                     if hit {
-                        sounds.push(ev.clone());
+                        sounds.push((ev.clone(), sound_params(clip, i)));
                     }
                 }
             }
@@ -304,7 +369,7 @@ impl Layer {
                 let t1 = c.t;
                 for (t, i) in marks {
                     if if t1 >= t0 { *t > t0 && *t <= t1 } else { *t > t0 || *t <= t1 } {
-                        sounds.push(format!("{RUMBLE_MARK}{i}"));
+                        sounds.push((format!("{RUMBLE_MARK}{i}"), default()));
                     }
                 }
             }
@@ -378,7 +443,7 @@ impl Layer {
         self.prev = if blend > 0.0 { self.cur } else { None };
         self.fade_len = blend;
         self.fade = blend;
-        self.cur = Some(Playing { clip, t: 0.0, speed, looping, fresh: true, mix: None });
+        self.cur = Some(Playing { clip, t: 0.0, speed, looping, fresh: true, mix: None, rooted: false });
     }
 
     fn finished(&self, lib: &CharAnims) -> bool {
@@ -387,6 +452,16 @@ impl Layer {
             None => true,
         }
     }
+}
+
+/// A clip stacked over the base (`Animator::stack`): where it is, how much it shows, and whether
+/// its root bone's own place and turn show.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stacked {
+    pub clip: ClipId,
+    pub t: f32,
+    pub weight: f32,
+    pub rooted: bool,
 }
 
 /// Plays clips on a rig (`joints` are the skeleton's joint entities).
@@ -419,7 +494,7 @@ pub struct Animator {
     trans_c: Vec<Vec3>,
     /// play animation sound notifies (off for silent rigs)
     pub sounds: bool,
-    pending: Vec<String>,
+    pending: Vec<(String, SoundParams)>,
     /// additive clips laid over the pose each frame (an aim offset): clip, time, weight
     pub additive: Vec<(ClipId, f32, f32)>,
     /// a clip's pose laid on some joints alone (a hand's grip on its fingers): clip, time,
@@ -427,11 +502,11 @@ pub struct Animator {
     pub masked: Option<(ClipId, f32, Arc<Vec<usize>>)>,
     /// clips stacked over the base, in order, each on the joints it keys and as strongly as its
     /// weight has it (a scene's tracks on the original's `MatineeStackNode`: the Outsider's
-    /// gestures and head bobs over his float): clip, time, weight. Set for a frame (whoever sets
-    /// it does so each frame).
-    pub stack: Vec<(ClipId, f32, f32)>,
+    /// gestures and head bobs over his float). Set for a frame (whoever sets it does so each
+    /// frame).
+    pub stack: Vec<Stacked>,
     /// the last frame's, for the sounds their notifies make
-    stacked: Vec<(ClipId, f32, f32)>,
+    stacked: Vec<Stacked>,
     /// the joints the overlay layer may move (a branch's filter: the arms' left arm), else
     /// all its clip keys
     pub overlay_mask: Option<Arc<Vec<bool>>>,
@@ -517,6 +592,13 @@ impl Animator {
             c.t = t;
             // (what its notifies sound before there isn't heard)
             c.fresh &= t < 0.05;
+        }
+    }
+
+    /// The current clip's root bone moves the mesh about the character (a scene's clip).
+    pub fn root_shown(&mut self, on: bool) {
+        if let Some(c) = &mut self.base.cur {
+            c.rooted = on;
         }
     }
 
@@ -715,11 +797,12 @@ impl Animator {
     /// The sounds the stacked clips' notifies make as they are passed (one that shows more than
     /// half), as the base's.
     fn stack_sounds(&mut self) {
-        for &(clip, t, _) in self.stack.iter().filter(|s| s.2 > 0.5) {
-            let was = self.stacked.iter().find(|s| s.0 == clip).map_or(if t < 0.1 { -1.0 } else { t }, |s| s.1);
-            for (at, ev) in &self.lib.clip(clip).sounds {
+        for &Stacked { clip, t, .. } in self.stack.iter().filter(|s| s.weight > 0.5) {
+            let was = self.stacked.iter().find(|s| s.clip == clip).map_or(if t < 0.1 { -1.0 } else { t }, |s| s.t);
+            let clip = self.lib.clip(clip);
+            for (i, (at, ev)) in clip.sounds.iter().enumerate() {
                 if if t >= was { *at > was && *at <= t } else { *at <= t } {
-                    self.pending.push(ev.clone());
+                    self.pending.push((ev.clone(), sound_params(clip, i)));
                 }
             }
         }
@@ -739,13 +822,13 @@ impl Animator {
         for li in 0..4 {
             // (the scene's stacked clips over the base, beneath the upper body's)
             if li == 1 {
-                for &(clip, t, w) in &self.stack {
+                for &Stacked { clip, t, weight: w, rooted } in &self.stack {
                     if w >= 0.999 {
-                        self.lib.sample(clip, t, &mut self.rot, &mut self.trans);
+                        self.lib.sample_rooted(clip, t, rooted, &mut self.rot, &mut self.trans);
                     } else {
                         self.rot_a.copy_from_slice(&self.rot);
                         self.trans_a.copy_from_slice(&self.trans);
-                        self.lib.sample(clip, t, &mut self.rot_a, &mut self.trans_a);
+                        self.lib.sample_rooted(clip, t, rooted, &mut self.rot_a, &mut self.trans_a);
                         let (ra, ta) = (std::mem::take(&mut self.rot_a), std::mem::take(&mut self.trans_a));
                         mix(&mut self.rot, &mut self.trans, &ra, &ta, w);
                         self.rot_a = ra;
@@ -806,7 +889,7 @@ fn sample_playing(lib: &CharAnims, p: &Playing, base: (&[Quat], &[Vec3]), out: (
     rot.copy_from_slice(base.0);
     trans.copy_from_slice(base.1);
     let Some(m) = p.mix else {
-        lib.sample(p.clip, p.t, rot, trans);
+        lib.sample_rooted(p.clip, p.t, p.rooted, rot, trans);
         return;
     };
     let phase = (p.t / lib.duration(p.clip)).clamp(0.0, 1.0);
@@ -865,12 +948,12 @@ fn pose_animators(
         a.advance(dt * scale);
         a.stack_sounds();
         if a.sounds {
-            for ev in &a.pending {
+            for (ev, params) in &a.pending {
                 if let Some(i) = ev.strip_prefix(RUMBLE_MARK) {
                     crate::rumble::play_anim(i.parse().unwrap_or(usize::MAX));
                     continue;
                 }
-                sounds.write(crate::audio::PostEvent::named(ev, Some(gt.translation())).from_object(e));
+                sounds.write(crate::audio::PostEvent::named(ev, Some(gt.translation())).from_object(e).at(*params));
             }
         }
         if a.frozen {

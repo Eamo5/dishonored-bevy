@@ -208,7 +208,7 @@ pub enum Effect {
     Movie(Option<String>),
     /// the scripts' post-processing on (its op) or off, over seconds
     /// (`DisSeqAct_UberPostProcess`)
-    Post(Option<u32>, f32),
+    Post(Option<(u32, f32)>, f32),
     /// hide (true) / show (false) / toggle (None)
     Hide(Val, Option<bool>),
     Destroy(Val),
@@ -236,8 +236,8 @@ pub enum Effect {
     /// a choice for the player (`DisSeqAct_DialogScriptedChoice`): the op, its options
     Choice(u32, Vec<(usize, String)>),
     Location(String),
-    /// fade the screen to this opacity
-    Fade { to: f32, time: f32 },
+    /// fade the screen to this opacity of a colour (sRGB), kept so once there or gone
+    Fade { to: f32, time: f32, color: [f32; 3], keep: bool },
     GoTo(Val, Vec3),
     Travel(String),
     /// the dead taken away (`DisSeqAct_CleanupBodies`)
@@ -525,6 +525,50 @@ mod flow_tests {
         assert_eq!(st(&vm, "Obj"), Some(TaskState::Active), "one task left");
         vm.exec(5, 0);
         assert_eq!(st(&vm, "Obj"), Some(TaskState::Completed));
+    }
+
+    /// A one-shot dialogue set on the op alone speaks as one linked to it does, and so does one
+    /// whose link goes by the property's name (Lord Shaw's duel, Captain Curnow's warning).
+    #[test]
+    fn a_one_shot_set_on_the_op_itself_is_the_one_spoken() {
+        use dhcook::format::{KActor, KLink, KVar};
+        let mut g = Graph::default();
+        g.actors = vec![KActor::default(), KActor::default(), KActor::default()];
+        let var = |a: u32| KVar { class: "SeqVar_Object".into(), props: [("ObjValue".to_string(), KVal::Actor(a))].into_iter().collect(), ..Default::default() };
+        g.vars = vec![var(1), var(2)];
+        let op = |own: Option<u32>, link: Option<(&str, u32)>| KOp {
+            class: "DisSeqAct_DialogInputs".into(),
+            props: own.map(|a| ("m_pDialogOneShot".to_string(), KVal::Actor(a))).into_iter().collect(),
+            vars: link.map(|(d, v)| KLink { desc: d.into(), vars: vec![v], write: false }).into_iter().collect(),
+            ..Default::default()
+        };
+        g.ops = vec![op(Some(0), None), op(None, Some(("m_pDialogOneShot", 0))), op(Some(0), Some(("DialogOneShot", 1)))];
+        let vm = Vm::new(Arc::new(g), &[]);
+        let who = |op: u32| vm.read_or_own(op, "DialogOneShot", "m_pDialogOneShot");
+        assert_eq!((who(0), who(1), who(2)), (vec![Val::Actor(0)], vec![Val::Actor(1)], vec![Val::Actor(2)]));
+    }
+
+    /// Whether someone is alive: hurt or out cold he is, dead or gone he isn't.
+    #[test]
+    fn the_dead_and_the_gone_are_not_alive() {
+        use dhcook::format::{KActor, KLink, KVar};
+        let mut g = Graph::default();
+        g.actors.push(KActor { spawner: Some(3), ..Default::default() });
+        g.vars.push(KVar { class: "SeqVar_Object".into(), props: [("ObjValue".to_string(), KVal::Actor(0))].into_iter().collect(), ..Default::default() });
+        let out = |d: &str, to: u32| KOutput { desc: d.into(), links: vec![(to, 0, 0.0)], ..Default::default() };
+        g.ops.push(KOp { class: "SeqCond_IsAlive".into(), vars: vec![KLink { desc: "Players".into(), vars: vec![0], write: false }], outputs: vec![out("True", 1), out("False", 2)], ..Default::default() });
+        for _ in 0..2 {
+            g.ops.push(KOp { class: "DisSeqAct_SetStoryFlag".into(), props: [("m_StoryFlag".to_string(), KVal::Str("x".into()))].into_iter().collect(), ..Default::default() });
+        }
+        g.ops[2].props.insert("m_StoryFlag".into(), KVal::Str("dead".into()));
+        let alive = |h: Option<f32>| {
+            let mut vm = Vm::new(Arc::new(g.clone()), &[]);
+            h.map(|h| vm.npc_health.insert(3, h));
+            vm.exec(0, 0);
+            vm.pump();
+            (vm.flag("x"), vm.flag("dead"))
+        };
+        assert_eq!((alive(Some(1.0)), alive(Some(0.0)), alive(None)), ((true, false), (false, true), (false, true)));
     }
 
     /// A usable object toggled off can't be used till toggled on again.
@@ -1801,6 +1845,8 @@ pub struct Vm {
     /// usable objects the scripts move (`DisSeqAct_ActivateUsable`): actor, the stage it is to be
     /// left at (else the next), and whether it goes round to it when there already
     pub usable_stages: Vec<(u32, Option<i32>, bool)>,
+    /// taps to run (`water`), by actor
+    pub taps: Vec<u32>,
     /// river krusts told to spit at something (`DisSeqAct_RiverKrustSpitAtTarget`): krust, where
     pub krust_spits: Vec<(u32, Vec3)>,
     /// Bend Time's desaturation as the trials set it (`DisSeqAct_DLC05_SetBendTimeDesaturation`:
@@ -2201,6 +2247,7 @@ impl Vm {
             ai_fx: Vec::new(),
             possessed: None,
             usable_stages: Vec::new(),
+            taps: Vec::new(),
             krust_spits: Vec::new(),
             post_effects: Vec::new(),
             bend_desaturation: None,
@@ -2549,8 +2596,10 @@ impl Vm {
 
     fn link_vars(&self, op: u32, desc: &str) -> Vec<u32> {
         let mut out = Vec::new();
+        // (a few of the packages' older ops call their targets' link "Targets")
+        let older = |d: &str| desc == "Target" && d == "Targets";
         for l in &self.g.ops[op as usize].vars {
-            if l.desc.eq_ignore_ascii_case(desc) {
+            if l.desc.eq_ignore_ascii_case(desc) || older(&l.desc) {
                 for &v in &l.vars {
                     self.storage(v, 0, &mut out);
                 }
@@ -2564,21 +2613,21 @@ impl Vm {
         self.link_vars(op, desc).into_iter().flat_map(|v| self.value(v).items()).collect()
     }
     /// An op's variable link's values, or, nothing linked, those set on the op itself (the
-    /// property the link writes to: a faction named in `Targets`, `m_Recipients`).
+    /// property the link writes to: a faction named in `Targets`, `m_Recipients`; the one-shot
+    /// dialogue in `m_pDialogOneShot`). An older link goes by the property's own name.
     fn read_or_own(&self, op: u32, desc: &str, prop: &str) -> Vec<Val> {
-        if !self.link_vars(op, desc).is_empty() {
-            return self.read(op, desc);
+        if let Some(d) = [desc, prop].into_iter().find(|d| !self.link_vars(op, d).is_empty()) {
+            return self.read(op, d);
         }
+        let own = |v: &KVal| match v {
+            KVal::Str(s) => Some(Val::Str(s.clone())),
+            KVal::Actor(a) => Some(Val::Actor(*a)),
+            _ => None,
+        };
         match self.prop(op, prop) {
-            Some(KVal::List(l)) => l
-                .iter()
-                .filter_map(|v| match v {
-                    KVal::Str(s) => Some(Val::Str(s.clone())),
-                    KVal::Actor(a) => Some(Val::Actor(*a)),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
+            Some(KVal::List(l)) => l.iter().filter_map(own).collect(),
+            Some(v) => own(v).into_iter().collect(),
+            None => Vec::new(),
         }
     }
     /// Something given, for the next unlock shown (the last few kept).
@@ -3601,7 +3650,18 @@ impl Vm {
                 let eq = a.iter().all(|x| b.iter().all(|y| x == y));
                 self.fire_desc(op, if eq { "A == B" } else { "A != B" });
             }
-            "SeqCond_IsAlive" => self.fire(op, 0),
+            "SeqCond_IsAlive" => {
+                // the character lives (one out cold does), or is dead or gone: whom his partner
+                // follows on, or walks his round without
+                let who = self.read(op, "Players");
+                let alive = |v: &Val| match v {
+                    Val::Player => true,
+                    Val::Actor(a) => g.actors.get(*a as usize).and_then(|a| a.spawner).and_then(|s| self.npc_health.get(&s)).is_some_and(|h| *h > 0.0),
+                    _ => false,
+                };
+                let live = who.iter().any(alive);
+                self.fire(op, if live { 0 } else { 1 });
+            }
             "DisSeqCond_CheckStoryFlag" => {
                 let f = self.ps(op, "m_StoryFlag").unwrap_or_default();
                 let v = *self.flags.get(&f).unwrap_or(&false);
@@ -3626,7 +3686,7 @@ impl Vm {
                 self.fire(op, if yes { 0 } else { 1 });
             }
             "DisSeqAct_AISetPatrol" => {
-                let start = self.read(op, "StartActor").into_iter().find_map(|v| if let Val::Actor(a) = v { Some(a) } else { None });
+                let start = self.read_or_own(op, "StartActor", "m_pStartActor").into_iter().find_map(|v| if let Val::Actor(a) = v { Some(a) } else { None });
                 let targets = self.read(op, "Target");
                 self.ai_fx.push(crate::script_world::AiFx::Patrol { targets, start, stop: input == 1 });
                 self.fire(op, 0);
@@ -3703,8 +3763,13 @@ impl Vm {
                 let stage = self.pi(op, "m_TargetStageIndex").filter(|s| *s >= 0);
                 let force = self.pb(op, "m_bForceAdvance").unwrap_or(false);
                 for t in self.read(op, "Target") {
-                    if let Val::Actor(a) = t {
-                        self.usable_stages.push((a, stage, force));
+                    let Val::Actor(a) = t else { continue };
+                    match g.actors.get(a as usize).map(|a| a.class.as_str()) {
+                        // (an alarm bell rung: Captain Curnow's, the Lord Regent's own)
+                        Some("DisAlarmBell") => self.ai_fx.push(crate::script_world::AiFx::Bell { targets: vec![t], on: true }),
+                        // (a tap run by whoever washes at it)
+                        Some("DisWaterSource") => self.taps.push(a),
+                        _ => self.usable_stages.push((a, stage, force)),
                     }
                 }
                 self.fire(op, 0);
@@ -3881,13 +3946,13 @@ impl Vm {
                 }
             }
             "DisSeqAct_AIClearAttention" => {
-                let targets = self.read(op, "Target");
-                self.ai_fx.push(crate::script_world::AiFx::ClearAttention { targets });
+                let (targets, from) = (self.read(op, "Target"), self.read(op, "Attention Target"));
+                self.ai_fx.push(crate::script_world::AiFx::ClearAttention { targets, from, secs: self.pf(op, "m_fForHowLong").unwrap_or(0.0) });
                 self.fire(op, 0);
             }
             "DisSeqAct_AIPsychicAttention" => {
-                let targets = self.read(op, "Target");
-                self.ai_fx.push(crate::script_world::AiFx::Psychic { targets, on: input == 0 });
+                let (targets, at) = (self.read(op, "Target"), self.read(op, "Attention Target"));
+                self.ai_fx.push(crate::script_world::AiFx::Psychic { targets, at, on: input == 0 });
                 self.fire(op, 0);
             }
             "DisSeqAct_SetRatSwarmCustomBehavior" => {
@@ -4030,7 +4095,7 @@ impl Vm {
             "DisSeqAct_AIDoSimpleBehaviors" => {
                 // start (0) / abort (1) a simple behaviour: beg (the default) or panic
                 let panic = self.ps(op, "m_eSimpleBehaviorToRun").is_some_and(|b| b.ends_with("Panic"));
-                self.ai_fx.push(crate::script_world::AiFx::Simple { targets: self.read(op, "Target"), panic, start: input == 0 });
+                self.ai_fx.push(crate::script_world::AiFx::Simple { targets: self.read(op, "Target"), to: self.read(op, "BehaviorTarget"), panic, start: input == 0 });
                 self.fire(op, if input == 0 { 0 } else { 1 });
             }
             "DisSeqAct_WatchTowerShootAtTarget" => {
@@ -4099,7 +4164,9 @@ impl Vm {
             "DisSeqAct_UberPostProcess" => {
                 // start (0) / stop (1), fading in or out
                 if input == 0 {
-                    self.effects.push(Effect::Post(Some(op), self.read_f(op, "m_fFadeInTime", "m_fFadeInTime", 0.0)));
+                    // (at its weight over the level's own: Corvo's sickness, 0.4 of it at first)
+                    let weight = self.read_f(op, "m_fWeight", "m_fWeight", 1.0).clamp(0.0, 1.0);
+                    self.effects.push(Effect::Post(Some((op, weight)), self.read_f(op, "m_fFadeInTime", "m_fFadeInTime", 0.0)));
                 } else {
                     self.effects.push(Effect::Post(None, self.read_f(op, "m_fFadeOutTime", "m_fFadeOutTime", 0.0)));
                 }
@@ -4463,7 +4530,7 @@ impl Vm {
             }
             "DisSeqAct_NPCTrackTarget" => {
                 // start (0), stop (1), reset (2): the character's head follows the target
-                let (npcs, target) = (self.read(op, "NPC"), self.read(op, "TrackedTarget"));
+                let (npcs, target) = (self.read_or_own(op, "NPC", "m_pNPC"), self.read_or_own(op, "TrackedTarget", "m_pTrackedTarget"));
                 self.ai_fx.push(crate::script_world::AiFx::Track { npcs, target, on: input == 0 });
                 self.fire(op, 0);
             }
@@ -4477,8 +4544,8 @@ impl Vm {
                 self.fire(op, 0);
             }
             "DisSeqAct_AIRingAlarm" => {
-                let targets = self.read(op, "Target");
-                self.ai_fx.push(crate::script_world::AiFx::RingAlarm { targets });
+                let at = [self.read(op, "Optional Enemy Loc"), self.read(op, "Enemy")].concat();
+                self.ai_fx.push(crate::script_world::AiFx::RingAlarm { targets: self.read(op, "Target"), at });
                 self.fire(op, 0);
             }
             "DisSeqAct_RemoveAbstractItem" => {
@@ -4800,7 +4867,7 @@ impl Vm {
                     show_possible: self.pb(op, "m_bShowPossibleKills").unwrap_or(true),
                     bonus_next: self.read(op, "Bonus Phase Next").iter().any(|v| matches!(v, Val::Bool(true)) || matches!(v, Val::Int(i) if *i != 0)),
                     possible: n(self, "Possible Kills"),
-                    required: n(self, "Required Kills"),
+                    required: n(self, "Required Kills").max(n(self, "m_RequiredKills")),
                     effective: n(self, "Effective Kills"),
                 };
                 self.challenge_fx.push(fx);
@@ -5106,7 +5173,7 @@ impl Vm {
                 // then "Movie Completed" (the Tower's title card, then the Prison)
                 if input == 0 {
                     let secs = self.pf(op, "movie_secs").unwrap_or(2.0).min(600.0);
-                    self.effects.push(Effect::Fade { to: 1.0, time: 0.2 });
+                    self.effects.push(Effect::Fade { to: 1.0, time: 0.2, color: [0.0; 3], keep: true });
                     self.effects.push(Effect::Movie(self.ps(op, "MovieName")));
                     self.latent.push(Latent::After { op, out: 1, left: secs });
                 } else {
@@ -5123,8 +5190,15 @@ impl Vm {
                     },
                     _ => self.pf(op, "FadeOpacity").unwrap_or(1.0),
                 };
-                let time = self.pf(op, "FadeTime").unwrap_or(1.0);
-                self.effects.push(Effect::Fade { to, time });
+                // (its time linked, as the Mystery Man's rat holes have it, or its own)
+                let time = self.read_f(op, "FadeTime", "FadeTime", 1.0);
+                // (`FadeColor`: white into the Void, pale back from a shrine's; gone at its end,
+                // unless it's to stay, `bPersistFade`)
+                let color = match self.prop(op, "FadeColor") {
+                    Some(KVal::List(l)) => [0, 1, 2].map(|i| if let Some(KVal::Float(x)) = l.get(i) { *x } else { 0.0 }),
+                    _ => [0.0; 3],
+                };
+                self.effects.push(Effect::Fade { to, time, color, keep: self.pb(op, "bPersistFade").unwrap_or(true) });
                 self.fire(op, 0);
                 self.latent.push(Latent::After { op, out: 1, left: time });
             }
@@ -5199,7 +5273,9 @@ impl Vm {
                     KVal::Str(s) if k.contains("Message") || k.contains("Text") => Some(clean_text(s)),
                     _ => None,
                 });
-                if let Some(t) = text {
+                // (or a string linked to it)
+                let linked = ["m_TutorialMessage", "m_Message"].into_iter().flat_map(|d| self.read(op, d)).find_map(|v| if let Val::Str(s) = v { Some(clean_text(&s)).filter(|s| !s.is_empty()) } else { None });
+                if let Some(t) = linked.or(text) {
                     if class == "DisSeqAct_SetTutorialMessage" {
                         // shown (0) for its `m_fDuration` on screen, unset: until hidden (1), as
                         // the HUD's tutorial stack keeps it (by the op's `m_TutorialID`)
@@ -5276,7 +5352,7 @@ impl Vm {
                 self.fire(op, 0);
             }
             "DisSeqAct_UpdateTaskTarget" => {
-                let target = self.read(op, "Target").into_iter().find_map(|v| if let Val::Actor(a) = v { Some(a) } else { None });
+                let target = self.read_or_own(op, "Target", "m_pTargetActor").into_iter().find_map(|v| if let Val::Actor(a) = v { Some(a) } else { None });
                 let label = self.ps(op, "m_TargetName").unwrap_or_default();
                 // (a task can have several: the three walkway keys; the others are `path#index`)
                 let index = self.pi(op, "m_TargetIndex").unwrap_or(0);
@@ -5736,11 +5812,10 @@ impl Vm {
             "DisSeqAct_MissionStatsTracking" => {
                 let tweak = self.ps(op, "m_pMissionStatsTweaks").unwrap_or_default();
                 let tweak = tweak.rsplit('.').next().unwrap_or(&tweak).to_string();
-                if input == 0 {
-                    self.campaign_fx.push(crate::campaign::CampaignFx::MissionBegin(tweak));
-                } else {
-                    self.campaign_fx.push(crate::campaign::CampaignFx::MissionEnd(tweak));
-                }
+                // (the chaos level its statistics call high from: the next mission's high-chaos
+                // version's own)
+                let high = self.read_f(op, "Chaos Level Threshold (End)", "m_ChaosLevelThreshold", 0.0) as i32;
+                self.campaign_fx.push(if input == 0 { crate::campaign::CampaignFx::MissionBegin(tweak, high) } else { crate::campaign::CampaignFx::MissionEnd(tweak, high) });
                 self.fire(op, 0);
             }
             "DisSeqAct_ShowMissionStats" => {
@@ -5756,7 +5831,8 @@ impl Vm {
             "DisSeqAct_AddAbstractItem" => {
                 if let Some(i) = self.ps(op, "m_pItemToAdd") {
                     // `ChapterNotes_twk.HUB.ChapterLog_Hub_02` -> `HUB.ChapterLog_Hub_02`
-                    self.campaign_fx.push(crate::campaign::CampaignFx::AbstractItem(i.split_once('.').map(|x| x.1.to_string()).unwrap_or(i)));
+                    let n = self.read_f(op, "m_Quantity", "m_Quantity", 1.0).max(1.0) as u32;
+                    self.campaign_fx.push(crate::campaign::CampaignFx::AbstractItem(i.split_once('.').map(|x| x.1.to_string()).unwrap_or(i), n));
                 }
                 self.fire(op, 0);
             }
@@ -5795,7 +5871,9 @@ impl Vm {
                     _ => None,
                 };
                 let mut speakers: Vec<(u32, Option<usize>)> = Vec::new();
-                for v in self.read(op, "DialogOneShot") {
+                // (its one-shot linked, or set on the op alone: Lord Shaw's duel, the Boyles'
+                // doorman's "Come in", Campbell's shout for the guards; before, silent)
+                for v in self.read_or_own(op, "DialogOneShot", "m_pDialogOneShot") {
                     if let Val::Actor(a) = v {
                         speakers.push((a, g.dialogs.iter().find(|d| d.actor == a).map(|d| d.tree as usize)));
                         // (its character answers for it)
@@ -7606,6 +7684,9 @@ pub struct ScriptUi {
     /// `DHE_Mana`, `DHE_Equipment`, `DHE_Crosshair`, `DHE_StealthGem`...)
     pub hud_hidden: HashSet<String>,
     fade: Option<(f32, f32, f32, f32)>,
+    /// its colour, and whether it goes once done
+    fade_color: [f32; 3],
+    fade_gone: bool,
     alpha: f32,
     /// a location to announce (`location` shows it)
     pub location: Option<String>,
@@ -9316,7 +9397,7 @@ pub fn apply_effects(
             }
             Effect::Post(op, secs) => {
                 // the level's settings with the op's fields
-                let post = op.and_then(|op| {
+                let post = op.and_then(|(op, weight)| {
                     let level = level.as_ref()?;
                     let mut p = level.scene.post;
                     if let Some(KVal::List(fields)) = g.ops.get(op as usize).and_then(|o| o.props.get("pp_fields")) {
@@ -9330,7 +9411,7 @@ pub fn apply_effects(
                             .collect();
                         crate::postfx::apply_fields(&mut p, fields.iter().map(|(n, v)| (n.as_str(), v.as_slice())));
                     }
-                    Some((1000 + op, p))
+                    Some(((1000 + op) | ((weight * 255.0) as u32) << 20, level.scene.post.toward(&p, weight)))
                 });
                 commands.queue(move |w: &mut World| {
                     let mut sp = w.resource_mut::<crate::postfx::ScriptPost>();
@@ -9681,7 +9762,10 @@ pub fn apply_effects(
                     ui.fade = Some((ui.alpha, 0.0, time, 0.0));
                 }
             }
-            Effect::Fade { to, time } => ui.fade = Some((ui.alpha, to, time.max(0.01), 0.0)),
+            Effect::Fade { to, time, color, keep } => {
+                ui.fade = Some((ui.alpha, to, time.max(0.01), 0.0));
+                (ui.fade_color, ui.fade_gone) = (color, !keep);
+            }
             Effect::GoTo(v, pos) => {
                 let Some(s) = actor(&v).and_then(|a| a.spawner) else { continue };
                 for (_, mut npc, from, _) in &mut npcs {
@@ -10071,7 +10155,7 @@ fn update_ui(
         ui.alpha = a;
         if finished {
             ui.fade = None;
-            ui.alpha = to_v;
+            ui.alpha = if ui.fade_gone { 0.0 } else { to_v };
         }
     }
     // never leave the player blind for long (fade-ins we can't reproduce)
@@ -10084,7 +10168,9 @@ fn update_ui(
         ui.black = 0.0;
     }
     if let Ok(mut bg) = fade.single_mut() {
-        let want = Color::srgba(0.0, 0.0, 0.0, ui.alpha.clamp(0.0, 1.0));
+        // (the scenes' own fades are black)
+        let [r, g, b] = if cinematic_fade.0.is_some() { [0.0; 3] } else { ui.fade_color };
+        let want = Color::srgba(r, g, b, ui.alpha.clamp(0.0, 1.0));
         if bg.0 != want {
             bg.0 = want;
         }

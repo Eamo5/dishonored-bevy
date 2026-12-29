@@ -383,6 +383,9 @@ pub struct PlayerStats {
     pub chaos_level: i32,
     /// at or past the current mission's high-chaos threshold
     pub chaos_high: bool,
+    /// the chaos level its end calls high from, as the scripts have it (0: the mission's own)
+    #[serde(default)]
+    pub chaos_threshold: i32,
     /// the chaos score (`m_DarknessScore`, `DisSeqVar_Darkness`): what the deeds and the scripts
     /// add, never below 0, kept across missions
     #[serde(default)]
@@ -731,6 +734,7 @@ impl Default for PlayerStats {
             died_drowning: false,
             chaos_level: 0,
             chaos_high: false,
+            chaos_threshold: 0,
             chaos_score: 0,
             deed_counters: Vec::new(),
             deeds_pending: Vec::new(),

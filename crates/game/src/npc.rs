@@ -558,8 +558,14 @@ pub struct Npc {
     pub nav: crate::navmesh::NavState,
     /// the scripts have it follow someone (a spawner's character; `u32::MAX` Corvo)
     pub follow: Option<u32>,
-    /// the scripts let it always know where Corvo is (`DisSeqAct_AIPsychicAttention`)
+    /// the scripts let it always know where Corvo is (`DisSeqAct_AIPsychicAttention`), and where
+    /// others are (their spawners)
     pub psychic: bool,
+    pub psychic_foes: Vec<u32>,
+    /// it pays Corvo no attention for so long (`DisSeqAct_AIClearAttention`'s `m_fForHowLong`)
+    pub heedless: f32,
+    /// the scripts sent it to ring the alarm (`DisSeqAct_AIRingAlarm`)
+    pub sent_to_ring: bool,
     /// its type (`scene.npc_types`): its sight and attention tweaks
     pub npc_type: Option<u32>,
     /// the original's attention level (0 unaware, 1 head track, 2 turn to face, 3 investigate,
@@ -3089,6 +3095,9 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
         nav: Default::default(),
         follow: None,
         psychic: false,
+        psychic_foes: Vec::new(),
+        heedless: 0.0,
+        sent_to_ring: false,
         npc_type: Some(tid),
         attn_level: 0,
         attn_fill: 0.0,
@@ -3969,7 +3978,7 @@ fn npc_hearing(
                 Some(r) => (r.dist, r.gain),
                 None => (t.translation.distance(n.pos), 1.0),
             };
-            if d > n.radius * through || npc.deaf {
+            if d > n.radius * through || npc.deaf || n.corvo && npc.heedless > 0.0 {
                 continue;
             }
             if walled(t.translation, n.pos) {
@@ -4454,7 +4463,8 @@ pub(crate) fn npc_perception(
     let mut newly_detected = false;
     for (e, mut npc, t) in &mut npcs {
         npc.carry_bark = None;
-        if npc.is_down() || npc.kind == Kind::Story || npc.mode == Mode::Choked || stats.dead || Some(e) == possession.host || npc.blind {
+        npc.heedless = (npc.heedless - time.delta_secs()).max(0.0);
+        if npc.is_down() || npc.kind == Kind::Story || npc.mode == Mode::Choked || stats.dead || Some(e) == possession.host || npc.blind || npc.heedless > 0.0 {
             npc.sees_player = false;
             continue;
         }
@@ -5193,7 +5203,8 @@ pub(crate) fn npc_brain(
                 let them = [crate::script_world::Party::Npc(o.4), crate::script_world::Party::faction(&o.2)];
                 stances.hostile(me, faction, &them, enemies.contains(&o.2))
             };
-            let foe_alive = npc.foe.and_then(|f| others.iter().find(|o| o.0 == f)).filter(|o| !o.3 && o.1.distance(pos) < 25.0);
+            let psychic = std::mem::take(&mut npc.psychic_foes);
+            let foe_alive = npc.foe.and_then(|f| others.iter().find(|o| o.0 == f)).filter(|o| !o.3 && (o.1.distance(pos) < 25.0 || psychic.contains(&o.4)));
             // (at peace with its foe since, by the scripts: the fight is over. Overseers spawned a
             // few frames before the scripts make them neutral to Billie Lurk had taken her for a
             // foe by then, and fought on till she was dead, the slaughterhouse's mission with her)
@@ -5210,8 +5221,12 @@ pub(crate) fn npc_brain(
                 let (me, my_faction) = (npc.spawner, npc.faction.clone());
                 npc.foe = others
                     .iter()
-                    .filter(|o| o.0 != e && !o.3 && o.1.distance(pos) < 12.0 && foe_of(me, &my_faction, o))
+                    .filter(|o| o.0 != e && !o.3 && (o.1.distance(pos) < 12.0 || psychic.contains(&o.4)) && foe_of(me, &my_faction, o))
                     .filter(|o| {
+                        // (the scripts let it know where he is)
+                        if psychic.contains(&o.4) {
+                            return true;
+                        }
                         let to = o.1 - pos;
                         let d = to.length();
                         ctx.cast_ray(pos + Vec3::Y * 0.6, to / d.max(1e-3), d, true, wall_filter).is_none()
@@ -5222,6 +5237,7 @@ pub(crate) fn npc_brain(
                     debug!("feud: {} ({}) attacks a {} {:.1} m away", npc.name, npc.faction, f.2, f.1.distance(pos));
                 }
             }
+            npc.psychic_foes = psychic;
             if let Some(fpos) = npc.foe.and_then(|f| others.iter().find(|o| o.0 == f)).map(|o| o.1) {
                 let to = (fpos - pos).with_y(0.0);
                 let d = to.length();

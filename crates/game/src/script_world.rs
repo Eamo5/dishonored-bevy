@@ -38,7 +38,8 @@ pub enum AiFx {
     BrainFlags { targets: Vec<Val>, flags: Vec<u8>, input: u8 },
     /// a simple behaviour (`DisSeqAct_AIDoSimpleBehaviors`): beg on the knees, or panic;
     /// started or aborted
-    Simple { targets: Vec<Val>, panic: bool, start: bool },
+    /// (before `to`)
+    Simple { targets: Vec<Val>, to: Vec<Val>, panic: bool, start: bool },
     /// a pickup made and put in a character's pocket (`DisSeqAct_SpawnStealable`)
     SpawnStealable { pickup: u32, targets: Vec<Val> },
     /// patrol (from a nav point or route actor), or stop
@@ -69,8 +70,11 @@ pub enum AiFx {
     Guard { targets: Vec<Val>, home: Vec<Val>, stop: bool },
     /// a Whaler's teleport to a place (`DisSeqAct_NPCDoTeleportSpell`)
     Teleport { targets: Vec<Val>, to: Vec<Val>, set_home: bool },
-    ClearAttention { targets: Vec<Val> },
-    Psychic { targets: Vec<Val>, on: bool },
+    /// the targets' attention to someone (nobody given: anyone) forgotten, and none paid to them
+    /// for so long
+    ClearAttention { targets: Vec<Val>, from: Vec<Val>, secs: f32 },
+    /// the targets know where someone is (nobody given: Corvo), wherever they are
+    Psychic { targets: Vec<Val>, at: Vec<Val>, on: bool },
     Follow { targets: Vec<Val>, leader: Vec<Val>, stop: bool },
     /// a level swarm goes to a place (`DisSeqAct_SetRatSwarmCustomBehavior`)
     RatsGo { swarms: Vec<Val>, to: Vec<Val> },
@@ -86,8 +90,8 @@ pub enum AiFx {
     /// a weapon given to or taken from characters (`DisSeqAct_AddInventoryItem` /
     /// `RemoveInventoryItem`): the item's tweak or class path
     Arm { targets: Vec<Val>, item: String, add: bool },
-    /// go and ring the alarm (`DisSeqAct_AIRingAlarm`): they fight, and a bell near a fight rings
-    RingAlarm { targets: Vec<Val> },
+    /// go and ring the alarm (`DisSeqAct_AIRingAlarm`), about someone or somewhere
+    RingAlarm { targets: Vec<Val>, at: Vec<Val> },
     /// characters follow someone with their eyes (`DisSeqAct_NPCTrackTarget`), or stop
     Track { npcs: Vec<Val>, target: Vec<Val>, on: bool },
 }
@@ -630,8 +634,9 @@ fn apply_ai_fx(
                     }
                 }
             }
-            AiFx::Simple { targets, panic, start } => {
+            AiFx::Simple { targets, to, panic, start } => {
                 let sp = spawners(&targets);
+                let before = to.iter().find_map(|v| place(v));
                 for (e, from, _) in &npc_ents {
                     if !sp.contains(&from.0) {
                         continue;
@@ -646,6 +651,12 @@ fn apply_ai_fx(
                             }
                         }
                     } else if start {
+                        if let (Some(p), Ok((mut n, _, t))) = (before, npcs.get_mut(e)) {
+                            let d = p - t.translation;
+                            if d.xz().length() > 0.1 {
+                                n.yaw = (-d.x).atan2(-d.z);
+                            }
+                        }
                         commands.entity(e).try_insert(Begging::default());
                     } else {
                         commands.entity(e).queue(|mut ec: EntityWorldMut| {
@@ -695,23 +706,44 @@ fn apply_ai_fx(
                     effects.write(crate::particles::SpawnEffect::at("assassin_appear", dest + Vec3::Y * 0.2));
                 }
             }
-            AiFx::ClearAttention { targets } => {
-                let sp = spawners(&targets);
+            AiFx::ClearAttention { targets, from: whom, secs } => {
+                // (for its time it pays Corvo none: `m_fForHowLong`, 9,999 s for the prologue's
+                // assassins; another it was fighting it lets be)
+                let (sp, others) = (spawners(&targets), spawners(&whom));
+                let corvo = whom.is_empty() || whom.contains(&Val::Player);
                 for (mut n, from, _) in &mut npcs {
-                    if sp.contains(&from.0) && !n.is_down() {
+                    if !sp.contains(&from.0) || n.is_down() {
+                        continue;
+                    }
+                    if whom.is_empty() || !others.is_empty() {
+                        n.foe = None;
+                        n.psychic_foes.retain(|s| !whom.is_empty() && !others.contains(s));
+                    }
+                    if corvo {
                         n.awareness = 0.0;
                         n.sees_player = false;
+                        n.heedless = n.heedless.max(secs);
                         if n.mode != Mode::Combat {
                             n.alert = crate::npc::Alert::Unaware;
                         }
                     }
                 }
             }
-            AiFx::Psychic { targets, on } => {
-                let sp = spawners(&targets);
+            AiFx::Psychic { targets, at, on } => {
+                // (of another: its foe wherever he is, Slackjaw's of Granny Rags; before, of Corvo
+                // whoever it was)
+                let (sp, foes) = (spawners(&targets), spawners(&at));
+                let corvo = at.is_empty() || at.contains(&Val::Player);
                 for (mut n, from, _) in &mut npcs {
-                    if sp.contains(&from.0) {
+                    if !sp.contains(&from.0) {
+                        continue;
+                    }
+                    if corvo {
                         n.psychic = on;
+                    }
+                    n.psychic_foes.retain(|s| !foes.contains(s));
+                    if on {
+                        n.psychic_foes.extend(&foes);
                     }
                 }
             }
@@ -901,15 +933,22 @@ fn apply_ai_fx(
                     }
                 }
             }
-            AiFx::RingAlarm { targets } => {
+            AiFx::RingAlarm { targets, at } => {
+                // (`ForceRingAlarm`, 0x00b3faf0, as roshan's r614/blink research decoded it: it
+                // suspects, its attention at investigating where the enemy is, and it runs to the
+                // nearest bell, `security::alarms`; before, it fought Corvo from where it stood,
+                // knowing where he was)
                 let sp = spawners(&targets);
-                for (mut n, from, _) in &mut npcs {
+                let at = at.iter().find_map(|v| place(v)).or(ppos);
+                for (mut n, from, t) in &mut npcs {
                     if sp.contains(&from.0) && !n.is_down() {
-                        n.enemy = true;
-                        n.alert = crate::npc::Alert::Combat;
-                        n.awareness = 1.0;
-                        n.last_seen = ppos;
-                        n.set_mode(Mode::Combat);
+                        n.suspecting = true;
+                        n.sent_to_ring = true;
+                        n.last_seen = Some(at.unwrap_or(t.translation));
+                        if n.mode != Mode::Combat {
+                            n.alert = crate::npc::Alert::Suspicious;
+                            n.set_mode(Mode::Search);
+                        }
                     }
                 }
             }
@@ -1616,6 +1655,12 @@ fn give_pickup(props: &std::collections::BTreeMap<String, KVal>, data: &crate::g
             crate::tutorials::received(stats, &id);
         }
     }
+    if let Some(KVal::Bool(mana)) = props.get("pickup_elixir") {
+        if stats.give_elixirs(*mana, 1, attrs.elixir_capacity(*mana)) > 0 {
+            plog.add(s("pickup_label"), None);
+        }
+        return;
+    }
     let mut gave = false;
     if let Some(KVal::Int(health)) = props.get("pickup_food_health") {
         stats.eat_food((*health).max(0) as f32, attrs.food_heal_bonus);
@@ -1657,7 +1702,7 @@ fn give_pickup(props: &std::collections::BTreeMap<String, KVal>, data: &crate::g
         // an item for the inventory (an invitation), or a thing to carry
         let item = s("pickup_item");
         if !item.is_empty() {
-            vm.campaign_fx.push(crate::campaign::CampaignFx::AbstractItem(item));
+            vm.campaign_fx.push(crate::campaign::CampaignFx::AbstractItem(item, 1));
         }
         *stats.items.entry(name.clone()).or_default() += 1;
         let label = s("pickup_label");

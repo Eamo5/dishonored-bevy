@@ -150,6 +150,39 @@ pub struct PostEvent {
     /// the game object it sounds from, for its playback limit (else what it follows or who
     /// says it)
     pub object: Option<Entity>,
+    /// its volume and pitch (`SoundParams`)
+    pub params: SoundParams,
+}
+
+/// How loud and how high a clip's sound is played (`AnimNotify_AkEvent`'s `VolumeMultiplier` and
+/// `PitchMultiplier`): the values of the event's own game parameters, `<event>v` and `<event>p`,
+/// for the sounds it starts. The banks' curves on them make a volume of 0.5 half as loud (up to
+/// twice), a pitch of 2 an octave higher; events without such curves play as they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoundParams {
+    pub volume: f32,
+    pub pitch: f32,
+}
+
+impl Default for SoundParams {
+    fn default() -> Self {
+        SoundParams { volume: 1.0, pitch: 1.0 }
+    }
+}
+
+impl SoundParams {
+    /// The value of the game parameter `id`, if it's one of `event`'s own (their names' hashes
+    /// follow from the event's).
+    fn of(&self, event: u32, id: u32) -> Option<f32> {
+        let h = event.wrapping_mul(16777619);
+        if id == h ^ b'v' as u32 {
+            Some(self.volume)
+        } else if id == h ^ b'p' as u32 {
+            Some(self.pitch)
+        } else {
+            None
+        }
+    }
 }
 
 impl PostEvent {
@@ -158,7 +191,7 @@ impl PostEvent {
         if log_enabled() {
             NAMES.lock().unwrap().get_or_insert_with(HashMap::new).entry(event).or_insert_with(|| name.to_string());
         }
-        PostEvent { event, at, speaker: None, voice: false, follow: None, object: None }
+        PostEvent { event, at, speaker: None, voice: false, follow: None, object: None, params: default() }
     }
 
     /// Carried by `e` (a weeper's buzzing flies).
@@ -170,6 +203,12 @@ impl PostEvent {
     /// Sounding from `e` (its game object: a clip's sound, a footstep), for the limits.
     pub fn from_object(mut self, e: Entity) -> Self {
         self.object = Some(e);
+        self
+    }
+
+    /// As loud and as high as a clip has it.
+    pub fn at(mut self, params: SoundParams) -> Self {
+        self.params = params;
         self
     }
 
@@ -315,7 +354,7 @@ fn apply_speakers(
         a.retrigger = 0.0;
     }
     if let Some((event, _, _)) = music.current {
-        posts.write(PostEvent { event, at: None, speaker: None, voice: false, follow: None, object: None });
+        posts.write(PostEvent { event, at: None, speaker: None, voice: false, follow: None, object: None, params: default() });
     }
 }
 
@@ -330,6 +369,28 @@ pub struct Rtpcs(pub HashMap<u32, f32>);
 impl Rtpcs {
     pub fn set(&mut self, name: &str, value: f32) {
         self.0.insert(dhcook::audio::fnv(name), value);
+    }
+}
+
+#[cfg(test)]
+mod params_tests {
+    use super::*;
+
+    /// A clip's sound at half its volume, an octave up, by its event's own parameters' curves
+    /// (as the banks draw them).
+    #[test]
+    fn a_clips_sound_is_as_loud_and_high_as_its_notify_says() {
+        let name = "Snd_P_Clothes_Mvt_13_Cue_ak";
+        let curve = |p: &str, param: u32, scaling: u8, points: Vec<(f32, f32, u32)>| RtpcCurve { rtpc: event_id(&format!("{name}{p}")), param, scaling, points };
+        let curves = [curve("v", 0, 2, vec![(0.0, -96.3, 4), (1.0, 0.0, 4), (5.0, 96.3, 4)]), curve("p", 2, 0, vec![(0.5, -1200.0, 4), (1.0, 0.0, 4), (2.0, 1200.0, 4)])];
+        let at = |volume, pitch| {
+            let p = SoundParams { volume, pitch };
+            rtpc_mods(&curves, |id| p.of(event_id(name), id))
+        };
+        let (gain, speed) = at(0.5, 2.0);
+        assert!((gain - 0.5).abs() < 1e-3 && (speed - 2.0).abs() < 1e-3, "{gain} {speed}");
+        assert_eq!(at(1.0, 1.0), (1.0, 1.0));
+        assert_eq!(SoundParams::default().of(event_id(name), event_id("Player_Sprint_Breath")), None);
     }
 }
 
@@ -630,6 +691,7 @@ pub struct Emitter {
     fade_rate: f32,
     /// its RTPC curves
     curves: Arc<Vec<RtpcCurve>>,
+    params: SoundParams,
     /// the objects it plays under (what an event's stop or pause of one of them reaches), and
     /// its game object
     objects: Arc<Vec<u32>>,
@@ -727,6 +789,7 @@ struct Start {
     follow: Option<Entity>,
     /// its game object (`PostEvent::object`, a swarm's for its rats)
     object: Option<Entity>,
+    params: SoundParams,
 }
 
 /// Room for one more of a play entry under its playback limit (`PlayDef::limit`, the banks'
@@ -836,6 +899,7 @@ fn start_play(
                 fade: if s.fade_in { 0.0 } else { 1.0 },
                 fade_rate: if s.fade_in { 1.0 / FADE } else { 0.0 },
                 curves: curves.clone(),
+                params: s.params,
                 objects: objects.clone(),
                 object: s.object.or(s.follow).or(s.speaker),
                 paused: false,
@@ -939,7 +1003,7 @@ fn play_events(
                 listener.single().ok(),
                 &states.0,
                 play,
-                Start { event: m.event, at: m.at, ambient, fade_in, speaker: m.speaker, voice: m.voice, follow: m.follow, object },
+                Start { event: m.event, at: m.at, ambient, fade_in, speaker: m.speaker, voice: m.voice, follow: m.follow, object, params: m.params },
                 (&mut inst, &alive, frame),
             );
             if play.music {
@@ -968,7 +1032,7 @@ fn play_events(
                         listener.single().ok(),
                         &states.0,
                         play,
-                        Start { event, at: None, ambient: None, fade_in: true, speaker: None, voice: false, follow: None, object: None },
+                        Start { event, at: None, ambient: None, fade_in: true, speaker: None, voice: false, follow: None, object: None, params: default() },
                         (&mut inst, &alive, frame),
                     );
                     music.current = Some((event, k, used));
@@ -1023,6 +1087,7 @@ fn advance_playlists(
                     fade: em.fade,
                     fade_rate: em.fade_rate,
                     curves: em.curves.clone(),
+                    params: em.params,
                     objects: em.objects.clone(),
                     object: em.object,
                     paused: false,
@@ -1085,7 +1150,7 @@ fn attenuate(
         if em.curves.is_empty() {
             return (1.0, 1.0);
         }
-        rtpc_mods(&em.curves, |id| if id == dilation { Some(if em.positional { world } else { own }) } else { rtpcs.0.get(&id).copied() })
+        rtpc_mods(&em.curves, |id| if id == dilation { Some(if em.positional { world } else { own }) } else { em.params.of(em.event, id).or_else(|| rtpcs.0.get(&id).copied()) })
     };
     // (the ways through the doorways from where Corvo hears, once for all the sounds)
     let field = rooms.field(ear, false);
@@ -1246,7 +1311,7 @@ fn run_ambients(
         }
         if near && !a.playing && a.retrigger <= 0.0 {
             a.playing = true;
-            requests.push((PostEvent { event: a.event, at: Some(a.position), speaker: None, voice: false, follow: None, object: None }, i));
+            requests.push((PostEvent { event: a.event, at: Some(a.position), speaker: None, voice: false, follow: None, object: None, params: default() }, i));
         } else if !near && a.playing {
             a.playing = false;
             stop.push(i);

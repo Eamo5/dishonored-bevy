@@ -420,6 +420,7 @@ impl Exporter<'_> {
             Value::Vector(v) => KVal::Vec3(*v),
             Value::Vec2(v) => KVal::List(vec![KVal::Float(v[0]), KVal::Float(v[1])]),
             Value::LinearColor(c) => KVal::List(c.iter().map(|x| KVal::Float(*x)).collect()),
+            Value::Color(c) => color(c),
             Value::Rotator(r) => KVal::Vec3([r[0] as f32, r[1] as f32, r[2] as f32]),
             Value::Guid(g) => KVal::Str(format!("{:08x}{:08x}{:08x}{:08x}", g[0], g[1], g[2], g[3])),
             Value::Array { count, offset, size } if *count > 0 && *size == count * 4 => {
@@ -501,6 +502,27 @@ impl Exporter<'_> {
         }
         out
     }
+}
+
+/// A colour of a script's (`FadeColor`): red, green, blue and alpha, 0 to 1, as it is shown.
+fn color(c: &[u8; 4]) -> KVal {
+    KVal::List(c.iter().map(|x| KVal::Float(*x as f32 / 255.0)).collect())
+}
+
+/// The levels' ops in the order `cook` lists them: class, name, and the colours they set.
+pub fn op_colors_of(levels: &[Arc<Package>]) -> Vec<(String, String, BTreeMap<String, KVal>)> {
+    let mut out = Vec::new();
+    for pkg in levels {
+        for i in (1..=pkg.exports.len() as i32).filter(|&i| in_world(pkg, i)) {
+            let cls = pkg.class_name(i);
+            if is_op_class(&cls) {
+                let props = read_props(pkg, i).unwrap_or_default();
+                let colors = props.0.iter().filter(|p| !SKIP_PROPS.contains(&p.name.as_str())).filter_map(|p| if let Value::Color(c) = &p.value { Some((p.name.clone(), color(c))) } else { None }).collect();
+                out.push((cls, pkg.obj_name(i).to_string(), colors));
+            }
+        }
+    }
+    out
 }
 
 /// Export the level scripts of all levels as one graph.
@@ -1654,6 +1676,18 @@ fn cook_matinee_as(pkg: &Package, idata: &Props, voices: &HashMap<[u32; 4], Vec<
                     if stretch.iter().any(|s| s.is_some()) {
                         group.tracks.push(KTrack::AnimStretch(stretch));
                     }
+                    // (each key's root motion, its properties')
+                    let modes: Vec<u8> = ks
+                        .iter()
+                        .map(|k| match k.object("Properties").filter(|o| *o > 0).and_then(|o| read_props(pkg, o)).as_ref().and_then(|p| p.get("m_MatineeRootMotionMode")) {
+                            Some(Value::Enum(e)) if e.ends_with("Translate") => 1,
+                            Some(Value::Enum(e)) if e.ends_with("Accel") => 2,
+                            _ => 0,
+                        })
+                        .collect();
+                    if modes.iter().any(|m| *m > 0) {
+                        group.tracks.push(KTrack::AnimRoot(modes));
+                    }
                     group.tracks.extend(anim_weight(pkg, &tp));
                 }
                 "InterpTrackDialog" => group.tracks.push(KTrack::Dialog(
@@ -1752,7 +1786,7 @@ fn cook_matinee_as(pkg: &Package, idata: &Props, voices: &HashMap<[u32; 4], Vec<
                     KTrack::Attach { keys, .. } => keys.iter().map(|k| k.0).fold(0.0, f32::max),
                     KTrack::Pins(k) => k.iter().map(|k| k.0 + k.1).fold(0.0, f32::max),
                     KTrack::MatParam { points, vector: false, .. } => points.iter().map(|k| k.t).fold(0.0, f32::max),
-                    KTrack::AnimStretch(_) | KTrack::AnimWeight(_) | KTrack::PinModes(_) | KTrack::Look(_) | KTrack::AiControl(_) | KTrack::MatParam { .. } | KTrack::Color { .. } | KTrack::Rtpc { .. } => 0.0,
+                    KTrack::AnimStretch(_) | KTrack::AnimWeight(_) | KTrack::AnimRoot(_) | KTrack::PinModes(_) | KTrack::Look(_) | KTrack::AiControl(_) | KTrack::MatParam { .. } | KTrack::Color { .. } | KTrack::Rtpc { .. } => 0.0,
                 };
                 end = end.max(last);
             }

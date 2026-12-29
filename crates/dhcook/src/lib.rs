@@ -6155,9 +6155,15 @@ impl<'a> Cooker<'a> {
             if self.scene.kismet.ops[i].class != "DisSeqAct_GivePickup" {
                 continue;
             }
-            let Some(KVal::Str(path)) = self.scene.kismet.ops[i].props.get("m_pPickup").cloned() else { continue };
+            let Some(path) = self.scene.kismet.given_pickup(i) else { continue };
             let Some(tw) = self.assets.find(&path) else { continue };
             let tch = self.chain(&tw);
+            // (an elixir)
+            match tw.pkg.class_name(tw.idx).as_str() {
+                "DisTweaks_ElixirHealth" => self.scene.kismet.ops[i].props.insert("pickup_elixir".into(), KVal::Bool(false)),
+                "DisTweaks_ElixirMana" => self.scene.kismet.ops[i].props.insert("pickup_elixir".into(), KVal::Bool(true)),
+                _ => None,
+            };
             let mut ammo = Vec::new();
             for k in 0..8 {
                 if let Some((_, Value::Struct(_, r))) = tch.get_idx_pkg("m_AmmoRanges", k) {
@@ -6931,7 +6937,7 @@ impl<'a> Cooker<'a> {
                     if !qp.name("SequenceName").is_some_and(|n| n.eq_ignore_ascii_case(&anim)) {
                         continue;
                     }
-                    sounds = sound_notifies(&seq.pkg, &qp);
+                    sounds = sound_notifies(&seq.pkg, &qp).into_iter().map(|(t, e, _)| (t, e)).collect();
                     duration = qp.float("SequenceLength").unwrap_or(2.0);
                     // the running water, at its socket
                     if let Some((c, o, sz)) = qp.array("Notifies") {
@@ -9433,8 +9439,9 @@ fn anim_layout_hash(names: &[String], root: Option<usize>, rotation: glam::Quat,
             h = (h ^ x as u32).wrapping_mul(0x0100_0193);
         }
     };
-    // (v5: clips with fewer joints than their set's tracks on the bones they were made for)
-    eat(b"anim-layout-v5/");
+    // (v6: clips with fewer joints than their set's tracks on the bones they were made for, their
+    // roots' paths, their sounds' multipliers)
+    eat(b"anim-layout-v6/");
     for n in names {
         eat(n.to_ascii_lowercase().as_bytes());
         eat(b"/");
@@ -9520,7 +9527,7 @@ fn mitv_curves(obj: &Obj) -> Vec<PostCurve> {
         .collect()
 }
 
-fn sound_notifies(pkg: &upk::Package, seq: &Props) -> Vec<(f32, String)> {
+fn sound_notifies(pkg: &upk::Package, seq: &Props) -> Vec<(f32, String, [f32; 2])> {
     let mut out = Vec::new();
     let Some((c, off, sz)) = seq.array("Notifies") else { return out };
     for n in parse_struct_array(pkg, off, sz, c).unwrap_or_default() {
@@ -9528,9 +9535,11 @@ fn sound_notifies(pkg: &upk::Package, seq: &Props) -> Vec<(f32, String)> {
         if pkg.class_name(no) != "AnimNotify_AkEvent" {
             continue;
         }
-        let Some(ev) = upk::read_object(pkg, no).ok().and_then(|o| o.props.object("AkEvent")).filter(|e| *e != 0) else { continue };
+        let Ok(notify) = upk::read_object(pkg, no) else { continue };
+        let Some(ev) = notify.props.object("AkEvent").filter(|e| *e != 0) else { continue };
         let name = pkg.obj_path(ev);
-        out.push((n.float("Time").unwrap_or(0.0), name.rsplit('.').next().unwrap_or(&name).to_string()));
+        let mults = ["VolumeMultiplier", "PitchMultiplier"].map(|k| notify.props.float(k).unwrap_or(1.0));
+        out.push((n.float("Time").unwrap_or(0.0), name.rsplit('.').next().unwrap_or(&name).to_string(), mults));
     }
     out
 }
@@ -9546,6 +9555,7 @@ fn door_sounds(assets: &Assets, tweak: &Obj) -> Option<DoorSounds> {
         }
         None => String::new(),
     };
+    let named = |pkg: &upk::Package, seq: &Props| sound_notifies(pkg, seq).into_iter().map(|(t, e, _)| (t, e)).collect::<Vec<_>>();
     let mut d = DoorSounds { locked: name("m_pUseWhileLockedSoundEvent"), unlocked: name("m_pUnlockSoundEvent"), ..Default::default() };
     for set in object_array(&tweak.pkg, &p, "m_AnimSets") {
         let Some(set) = assets.resolve(&tweak.pkg, set) else { continue };
@@ -9553,14 +9563,28 @@ fn door_sounds(assets: &Assets, tweak: &Obj) -> Option<DoorSounds> {
         for s in object_array(&set.pkg, &sp, "Sequences") {
             let Ok(so) = upk::read_object(&set.pkg, s) else { continue };
             match so.props.name("SequenceName").unwrap_or("") {
-                "Player_Open_Cw" if d.open.is_empty() => d.open = sound_notifies(&set.pkg, &so.props),
-                "Player_Close_Cw" if d.close.is_empty() => d.close = sound_notifies(&set.pkg, &so.props),
-                "Player_Windblast_Cw" if d.slam.is_empty() => d.slam = sound_notifies(&set.pkg, &so.props),
+                "Player_Open_Cw" if d.open.is_empty() => d.open = named(&set.pkg, &so.props),
+                "Player_Close_Cw" if d.close.is_empty() => d.close = named(&set.pkg, &so.props),
+                "Player_Windblast_Cw" if d.slam.is_empty() => d.slam = named(&set.pkg, &so.props),
                 _ => {}
             }
         }
     }
     Some(d)
+}
+
+/// The root bone's turning and moving in a clip, as the other bones' keys: through the mesh's
+/// component transform, as its bind pose is. (One key where it keeps still.)
+fn root_rotations(t: &edge::Track<[f32; 4]>, cq: glam::Quat) -> KeyTrack<[f32; 4]> {
+    let values: Vec<[f32; 4]> = t.values.iter().map(|q| (cq * glam::Quat::from_array(*q).normalize()).to_array()).map(|q| [-q[0], -q[2], -q[1], q[3]]).collect();
+    let still = values.iter().all(|q| glam::Quat::from_array(*q).dot(glam::Quat::from_array(values[0])).abs() > 0.99999);
+    if still { KeyTrack { bone: 0, frames: vec![0; values.len().min(1)], values: values[..values.len().min(1)].to_vec() } } else { KeyTrack { bone: 0, frames: t.frames.clone(), values } }
+}
+
+fn root_translations(t: &edge::Track<[f32; 3]>, cq: glam::Quat, offset: Vec3) -> KeyTrack<[f32; 3]> {
+    let values: Vec<[f32; 3]> = t.values.iter().map(|v| ue_point((cq * Vec3::from(*v) + offset).to_array())).collect();
+    let still = values.iter().all(|v| Vec3::from(*v).distance(Vec3::from(values[0])) < 1e-3);
+    if still { KeyTrack { bone: 0, frames: vec![0; values.len().min(1)], values: values[..values.len().min(1)].to_vec() } } else { KeyTrack { bone: 0, frames: t.frames.clone(), values } }
 }
 
 /// Decode an AnimSet's Edge sequences, bind them to the mesh's bones and write them to
@@ -9594,7 +9618,7 @@ fn cook_anim_set(set: &Obj, layout: &AnimLayout, path: &Path) -> Result<bool> {
             frames: a.num_frames.min(u16::MAX as usize) as u16,
             ..Default::default()
         };
-        clip.sounds = sound_notifies(&set.pkg, &so.props);
+        (clip.sounds, clip.sound_mults) = sound_notifies(&set.pkg, &so.props).into_iter().map(|(t, e, m)| ((t, e), m)).unzip();
         // a carried body's clips place it relative to the carrier through its root bone; the
         // fish is modelled upright and swims laid flat by its root; a witch's tentacle rises out of
         // the ground by its root (`Tentacle_PopOut_01`: from 2 m down) and lashes about it
@@ -9607,6 +9631,9 @@ fn cook_anim_set(set: &Obj, layout: &AnimLayout, path: &Path) -> Result<bool> {
         for t in a.rotations {
             let Some(&bone) = joints.get(t.joint as usize) else { continue };
             let root = layout.root == Some(bone);
+            if root && !keep_root && !skip(bone) {
+                clip.root_rotation = root_rotations(&t, cq);
+            }
             if (root && !keep_root) || skip(bone) {
                 continue;
             }
@@ -9631,6 +9658,7 @@ fn cook_anim_set(set: &Obj, layout: &AnimLayout, path: &Path) -> Result<bool> {
                     let delta = cq * (Vec3::from(*b) - Vec3::from(*a));
                     clip.root_motion = ue_point(delta.to_array());
                 }
+                clip.root_translation = root_translations(&t, cq, layout.root_offset);
                 continue;
             }
             let root = layout.root == Some(bone);
@@ -9683,6 +9711,28 @@ fn plot_settings(pkg: &upk::Package, tweak: i32) -> Option<PlotSettings> {
     (plot != PlotSettings::default()).then_some(plot)
 }
 
+/// What a pickup tweak the levels hold gives, for a cooked map's `DisSeqAct_GivePickup` whose
+/// pickup came by a variable (`Kismet::given_pickup`): the ammunition or the elixir its own
+/// properties name.
+pub fn pickup_given(levels: &[Arc<upk::Package>], path: &str) -> Vec<(String, KVal)> {
+    let Some((pkg, i)) = levels.iter().find_map(|p| p.find_export(path).filter(|i| p.exports[*i as usize - 1].size > 0).map(|i| (p, i))) else { return Vec::new() };
+    match pkg.class_name(i).as_str() {
+        "DisTweaks_ElixirHealth" => return vec![("pickup_elixir".into(), KVal::Bool(false)), ("pickup_label".into(), KVal::Str("Health Elixir".into()))],
+        "DisTweaks_ElixirMana" => return vec![("pickup_elixir".into(), KVal::Bool(true)), ("pickup_label".into(), KVal::Str("Mana Elixir".into()))],
+        _ => {}
+    }
+    let Ok(od) = upk::read_object(pkg, i) else { return Vec::new() };
+    let ammo: Vec<KVal> = (0..12)
+        .filter_map(|k| {
+            let upk::Value::Struct(_, r) = od.props.get_idx("m_AmmoRanges", k)? else { return None };
+            let r = Props(r.clone());
+            let n = r.int("m_MaxValue").or(r.int("m_MinValue")).filter(|n| *n > 0)?;
+            Some(KVal::List(vec![KVal::Int(k), KVal::Int(n), KVal::Int(r.int("m_MinValue").unwrap_or(n).clamp(0, n))]))
+        })
+        .collect();
+    if ammo.is_empty() { Vec::new() } else { vec![("pickup_ammo".into(), KVal::List(ammo))] }
+}
+
 /// A pawn tweak's plot settings, sought in these packages: for giving a cooked map's characters
 /// theirs (`Err`: the tweak isn't there). Only what the tweak itself says: a cooked tweak holds all
 /// it takes from those it falls back on, so one that says nothing has none, though they do (Billie
@@ -9693,10 +9743,16 @@ pub fn plot_settings_of(levels: &[upk::Package], pawn: &str) -> std::result::Res
     let Some(o) = od.props.object("m_pPlotSettingsTweak").filter(|o| *o != 0) else { return Ok(None) };
     Ok(if o > 0 { Some((pkg, o)) } else { find(&pkg.obj_path(o)) }.and_then(|(p, i)| plot_settings(p, i)))
 }
-/// A cooked set's clips with fewer joints than it has tracks put on the bones they were made for
-/// (`sequence_joints`), for sets cooked before the cook knew: `root` its mesh's root bone. How
-/// many it moved.
-pub fn refit_anim_set(pkg: &upk::Package, set: i32, root: &str, path: &Path) -> Result<usize> {
+/// A mesh's component transform, which its root bone's keys go through.
+pub fn mesh_xform(pkg: &upk::Package, mesh: i32) -> Option<(glam::Quat, Vec3)> {
+    skeletal::read_skeletal_mesh(pkg, mesh).ok().map(|d| d.component_xform())
+}
+
+/// A cooked set's clips brought up to the cook's: those with fewer joints than it has tracks put on
+/// the bones they were made for (`sequence_joints`), every one given its root bone's path and its
+/// sounds' volumes and pitches. `root` its mesh's root bone, `xform` its component transform
+/// (none known: no paths). How many it moved to other bones, how many roots it found moving.
+pub fn refit_anim_set(pkg: &upk::Package, set: i32, root: &str, xform: Option<(glam::Quat, Vec3)>, path: &Path) -> Result<(usize, usize)> {
     let od = upk::read_object(pkg, set)?;
     let mut tracks = Vec::new();
     if let Some((n, offset, _)) = od.props.array("TrackBoneNames") {
@@ -9707,7 +9763,7 @@ pub fn refit_anim_set(pkg: &upk::Package, set: i32, root: &str, path: &Path) -> 
     }
     let mut file = AnimFile::read(path)?;
     let root = file.bones.iter().position(|b| b.eq_ignore_ascii_case(root));
-    let mut moved = 0;
+    let (mut moved, mut roots) = (0, 0);
     for s in object_array(pkg, &od.props, "Sequences") {
         let Ok(so) = upk::read_object(pkg, s) else { continue };
         let name = so.props.name("SequenceName").unwrap_or("").to_string();
@@ -9716,10 +9772,22 @@ pub fn refit_anim_set(pkg: &upk::Package, set: i32, root: &str, path: &Path) -> 
         let Ok(blob) = r.bytes(len.max(0) as usize) else { continue };
         let Ok(a) = edge::EdgeAnim::decode(blob) else { continue };
         let joints = sequence_joints(&file.bones, &tracks, a.num_joints);
+        let Some(clip) = file.clips.iter_mut().find(|c| c.name == name && c.frames as usize == a.num_frames.min(u16::MAX as usize)) else { continue };
+        let sounds = sound_notifies(pkg, &so.props);
+        if sounds.len() == clip.sounds.len() {
+            clip.sound_mults = sounds.into_iter().map(|s| s.2).collect();
+        }
+        // (a root whose keys the clip keeps among its bones' has no path of its own)
+        let kept = root.is_some_and(|r| clip.rotations.iter().any(|t| t.bone as usize == r) || clip.translations.iter().any(|t| t.bone as usize == r));
+        if let (Some((cq, offset)), false) = (xform, kept) {
+            let is_root = |j: u16| joints.get(j as usize).copied().is_some_and(|b| Some(b) == root);
+            clip.root_rotation = a.rotations.iter().find(|t| is_root(t.joint)).map(|t| root_rotations(t, cq)).unwrap_or_default();
+            clip.root_translation = a.translations.iter().find(|t| is_root(t.joint)).map(|t| root_translations(t, cq, offset)).unwrap_or_default();
+            roots += (clip.root_rotation.frames.len() > 1 || clip.root_translation.frames.len() > 1) as usize;
+        }
         if joints.iter().enumerate().all(|(i, b)| i == *b) {
             continue;
         }
-        let Some(clip) = file.clips.iter_mut().find(|c| c.name == name && c.frames as usize == a.num_frames.min(u16::MAX as usize)) else { continue };
         let bone = |j: u16| joints.get(j as usize).copied().filter(|b| Some(*b) != root).map(|b| b as u16);
         clip.rotations = a.rotations.into_iter().filter_map(|t| Some(KeyTrack { bone: bone(t.joint)?, frames: t.frames, values: t.values.iter().map(|q| [-q[0], -q[2], -q[1], q[3]]).collect() })).collect();
         clip.translations = a.translations.into_iter().filter_map(|t| Some(KeyTrack { bone: bone(t.joint)?, frames: t.frames, values: t.values.iter().map(|v| ue_point(*v)).collect() })).collect();
@@ -9728,10 +9796,8 @@ pub fn refit_anim_set(pkg: &upk::Package, set: i32, root: &str, path: &Path) -> 
         }
         moved += 1;
     }
-    if moved > 0 {
-        file.write(path)?;
-    }
-    Ok(moved)
+    file.write(path)?;
+    Ok((moved, roots))
 }
 
 /// A skeletal mesh's sockets (`Sockets`), relative to their bones in Bevy space.

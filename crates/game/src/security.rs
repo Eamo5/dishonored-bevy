@@ -1210,6 +1210,7 @@ fn alarms(
     *global_cooldown = (*global_cooldown - dt).max(0.0);
     // (the standing guards, by faction: a ringer's companions)
     let guards: Vec<(String, Vec3)> = npcs.iter().filter(|(_, n, _)| n.hostile() && !n.is_down()).map(|(_, n, t)| (n.faction.clone(), t.translation)).collect();
+    let bells: Vec<Vec3> = devices.list.iter().filter(|d| d.def.kind == "AlarmBell").map(|d| Vec3::from(d.def.position)).collect();
     for i in 0..devices.list.len() {
         if devices.list[i].def.kind != "AlarmBell" {
             continue;
@@ -1262,7 +1263,12 @@ fn alarms(
                 // within `m_fCompanionRange` 20 m (`m_fAlarmChanceUponSighting_Alone` 1, in a group
                 // 0), a death it saw rings it either way (`m_fAlarmChanceUponWitnessDeath` 1)
                 let alone = |n: &Npc, at: Vec3| !guards.iter().any(|(f, p)| *f == n.faction && p.distance(at) > 0.05 && p.distance(at) < COMPANION_RANGE);
-                let may_ring = |n: &Npc, at: Vec3| n.hostile() && !n.is_down() && n.alert == Alert::Combat && n.kind == crate::npc::Kind::Guard && at.distance(ppos) > 5.0 && (n.witnessed_death || alone(n, at));
+                // (one the scripts sent, `sent_to_ring`: to the bell nearest it, whoever it is)
+                let sent = |n: &Npc, at: Vec3| n.sent_to_ring && !n.is_down() && !bells.iter().any(|b| b.distance(at) + 0.1 < pos.distance(at));
+                let may_ring = |n: &Npc, at: Vec3| {
+                    n.sent_to_ring && !n.is_down()
+                        || n.hostile() && !n.is_down() && n.alert == Alert::Combat && n.kind == crate::npc::Kind::Guard && at.distance(ppos) > 5.0 && (n.witnessed_death || alone(n, at))
+                };
                 // (the one on the way gives up: down, fighting him now, or unable to get there;
                 // then the bell rests a while)
                 if let Some(who) = d.ringer {
@@ -1275,15 +1281,17 @@ fn alarms(
                     if !keep {
                         if let Ok((_, mut n, _)) = npcs.get_mut(who) {
                             n.alarm_run = None;
+                            n.sent_to_ring = false;
                         }
                         d.ringer = None;
                         d.fighting_near = 0.0;
                     }
                 }
-                if d.ringer.is_none() && d.cooldown <= 0.0 && *global_cooldown <= 0.0 {
+                let rests = d.cooldown > 0.0 || *global_cooldown > 0.0;
+                if d.ringer.is_none() && (!rests || npcs.iter().any(|(_, n, t)| sent(n, t.translation))) {
                     let pick = npcs
                         .iter()
-                        .filter(|(_, n, t)| n.alarm_run.is_none() && may_ring(n, t.translation) && t.translation.distance(pos) < reach)
+                        .filter(|(_, n, t)| n.alarm_run.is_none() && (sent(n, t.translation) || !rests && !n.sent_to_ring && may_ring(n, t.translation) && t.translation.distance(pos) < reach))
                         .min_by(|a, b| a.2.translation.distance(pos).total_cmp(&b.2.translation.distance(pos)))
                         .map(|(e, _, _)| e);
                     if let Some(e) = pick {
@@ -1306,6 +1314,7 @@ fn alarms(
                             d.fighting_near += dt;
                             if d.fighting_near >= 0.25 {
                                 n.alarm_run = None;
+                                n.sent_to_ring = false;
                                 // (its lever pulled: `Sword_TriggerAlarm`)
                                 n.gesture(18);
                                 rung = true;
