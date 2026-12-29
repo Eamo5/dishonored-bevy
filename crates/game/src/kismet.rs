@@ -537,6 +537,31 @@ mod flow_tests {
         assert!(!vm.usable_off(0));
     }
 
+    /// A task's marker goes with the character it was on once the scripts destroy them, the
+    /// task's others staying.
+    #[test]
+    fn a_marker_goes_with_what_the_scripts_destroy() {
+        use dhcook::format::{KActor, KLink, KVar};
+        let mut g = Graph::default();
+        for s in 0..2 {
+            g.actors.push(KActor { spawner: Some(s), ..Default::default() });
+        }
+        g.vars.push(KVar { class: "SeqVar_Object".into(), props: [("ObjValue".to_string(), KVal::Actor(0))].into_iter().collect(), ..Default::default() });
+        g.ops.push(KOp {
+            class: "SeqAct_Destroy".into(),
+            inputs: vec![KInput { desc: "In".into(), ..Default::default() }],
+            vars: vec![KLink { desc: "Target".into(), vars: vec![0], write: false }],
+            ..Default::default()
+        });
+        let mut vm = Vm::new(Arc::new(g), &[]);
+        vm.task_targets.insert("Free".into(), (0, "Captive".into()));
+        vm.task_targets.insert("Free#1".into(), (1, "Captive".into()));
+        vm.task_vanish.insert("Free".into(), 1);
+        vm.exec(0, 0);
+        assert_eq!(vm.task_targets.keys().collect::<Vec<_>>(), ["Free#1"]);
+        assert!(vm.task_vanish.is_empty());
+    }
+
     /// An actor that is no character, teleported, is where it was moved to.
     #[test]
     fn teleported_actor_moves() {
@@ -4260,6 +4285,14 @@ impl Vm {
             }
             "SeqAct_Destroy" => {
                 for t in self.read(op, "Target") {
+                    // (a task's marker goes with what it was on, till the scripts set it again: a
+                    // captive freed in Daud's base leaves the level, and before, his marker went
+                    // back to the place he was held at, no one there)
+                    if let Val::Actor(a) = &t {
+                        self.task_targets.retain(|_, v| v.0 != *a);
+                        let left = &self.task_targets;
+                        self.task_vanish.retain(|k, _| left.contains_key(k));
+                    }
                     // a joint: what hung by it falls
                     if let Some(ka) = if let Val::Actor(a) = t { g.actors.get(a as usize) } else { None } {
                         if ka.class.starts_with("RB_") {
