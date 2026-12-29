@@ -83,7 +83,6 @@ pub enum AiFx {
     Attach { targets: Vec<Val>, attachments: Vec<Val>, detach: bool },
     /// cinematic mode on (`Some(on)`) or toggled, hiding the HUD, holding Corvo
     Cinematic { on: Option<bool>, hide_hud: bool, hold: bool, hide_player: bool },
-    GameOver(String),
     /// a weapon given to or taken from characters (`DisSeqAct_AddInventoryItem` /
     /// `RemoveInventoryItem`): the item's tweak or class path
     Arm { targets: Vec<Val>, item: String, add: bool },
@@ -165,6 +164,8 @@ pub struct SpawnerOverrides {
     pub stance: std::collections::HashMap<(Party, Party), bool>,
     /// those whose deaths go unnoticed, and by whom (their spawners; none: by everyone)
     pub ignored_deaths: std::collections::HashMap<u32, Vec<u32>>,
+    /// those Corvo turned against him himself, by what he did (their spawners)
+    pub provoked: std::collections::HashSet<u32>,
 }
 
 /// The scripts' settings, for a save.
@@ -215,6 +216,7 @@ impl SpawnerOverrides {
     }
     /// A character hurt by Corvo fights back (as the original's attacked pawns turn on him).
     pub fn wronged(&mut self, spawner: u32) {
+        self.provoked.insert(spawner);
         self.stance.insert((Party::Npc(spawner), Party::Corvo), true);
     }
 }
@@ -834,12 +836,6 @@ fn apply_ai_fx(
             AiFx::Cinematic { on, hide_hud, hold, hide_player } => {
                 let on = on.unwrap_or(!cine.on);
                 *cine = Cinematic { on, hide_hud, hold, hide_player, since: 0.0, input_off: cine.input_off, director: cine.director };
-            }
-            AiFx::GameOver(reason) => {
-                if !stats.dead {
-                    stats.dead = true;
-                    stats.game_over = Some(reason);
-                }
             }
             AiFx::Arm { targets, item, add } => {
                 // the kind of weapon by its tweak or class (`Twk_Inv_SwordThug`, `DishonoredWepSword`,

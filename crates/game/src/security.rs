@@ -1341,7 +1341,7 @@ fn alarms(
                             list.retain(|(_, far)| *far);
                         }
                         for (si, _) in list.into_iter().take(max) {
-                            spawn.write(SpawnRequest(si as u32));
+                            spawn.write(SpawnRequest::of(si as u32));
                         }
                     }
                 }

@@ -87,8 +87,8 @@ fn save_blocked(
         b.after[i] = if on { linger } else { (b.after[i] - dt).max(0.0) };
     }
     // (and while the scripts bar it: `DisDLC07SeqAct_ToggleSaving`)
-    let scripts = vm.is_some_and(|v| v.saving_off);
-    let why = [(b.after[0] > 0.0, "fighting"), (b.after[1] > 0.0, "a choice"), (b.after[2] > 0.0, "a scene"), (powers.blink.is_some(), "blinking"), (choking || assassinating, "a takedown"), (peek.at.is_some(), "a keyhole"), (scripts, "the scripts")];
+    let (scripts, over) = vm.map_or((false, false), |v| (v.saving_off, v.ending.is_some()));
+    let why = [(over, "the game ending"), (b.after[0] > 0.0, "fighting"), (b.after[1] > 0.0, "a choice"), (b.after[2] > 0.0, "a scene"), (powers.blink.is_some(), "blinking"), (choking || assassinating, "a takedown"), (peek.at.is_some(), "a keyhole"), (scripts, "the scripts")];
     b.why.clear();
     b.why.extend(why.into_iter().filter(|(on, _)| *on).map(|(_, w)| w));
     b.now = !b.why.is_empty();

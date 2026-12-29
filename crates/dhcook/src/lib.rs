@@ -488,6 +488,7 @@ pub fn cook_map(assets: &Assets, map: &str, root: &Path, opts: CookOptions, prog
         assets.add_search(p.clone());
     }
     c.scene.packages = levels.iter().map(|p| p.name.clone()).collect();
+    c.scene.squads = levels.first().map(|p| squad_caps(p)).unwrap_or_default();
     c.scene.music = levels.iter().find_map(|p| music_events(p));
     c.scene.player_vis = c.player_vis(&levels);
     c.health_effects();
@@ -2954,6 +2955,8 @@ impl<'a> Cooker<'a> {
                 _ => Vec::new(),
             },
             voice,
+            delay: if flag("m_bOverrideDelayBetweenSpawns") == Some(true) { ch.float("m_fDelayBetweenSpawnsOverride").unwrap_or(0.0) } else { 0.0 },
+            knocked_out: flag("m_bTreatAsKnockedOut").unwrap_or(false),
         });
         // its tether volumes (resolved once all are in)
         let tether: Vec<kismet::ActorKey> = match ch.get_pkg("m_TetherVolumes") {
@@ -3039,6 +3042,8 @@ impl<'a> Cooker<'a> {
                 spawn_near: true,
                 tether: Vec::new(),
                 travel_tags: Vec::new(),
+                delay: 0.0,
+                knocked_out: false,
                 voice: None,
             });
             self.tether_keys.push(Vec::new());
@@ -3514,6 +3519,8 @@ impl<'a> Cooker<'a> {
         let ragdoll = ch.obj(self.assets, "m_pPhysicsAsset").filter(|p| p.class() == "PhysicsAsset").and_then(|p| self.ragdoll(&p));
         let lineage = self.tweak_lineage(tweak).iter().map(|p| p.rsplit('.').next().unwrap_or(p).to_string()).collect();
         let blood_pool = ch.obj(self.assets, "m_pBodyTweaks").and_then(|b| self.blood_pool(&b));
+        // (its own word alone: see `plot_settings_of`)
+        let plot = ch.0.first().and_then(|(pkg, own)| own.object("m_pPlotSettingsTweak").filter(|o| *o != 0).and_then(|o| self.assets.resolve(pkg, o))).and_then(|t| plot_settings(&t.pkg, t.idx));
         self.scene.npc_types.push(NpcType {
             name,
             kind: kind.into(),
@@ -3542,6 +3549,7 @@ impl<'a> Cooker<'a> {
             head_variation: heads.first().map(|h| h.2.clone()).unwrap_or_default(),
             body_variation,
             blood_pool,
+            plot,
         });
         // its other heads: types alike but for the head (its mesh, materials, face, variations)
         if heads.len() > 1 {
@@ -6826,6 +6834,7 @@ impl<'a> Cooker<'a> {
             facefx: None,
             sight: None,
             stats: None,
+            plot: None,
         });
         Ok(id)
     }
@@ -8735,6 +8744,7 @@ impl<'a> Cooker<'a> {
                             facefx: None,
                             sight: None,
                             stats: None,
+                            plot: None,
                         });
                             // the other arms the scripts put on him (`DisDLC07SeqAct_SetPlayerArmsMesh`),
                             // on the same skeleton
@@ -8838,6 +8848,7 @@ impl<'a> Cooker<'a> {
                                 facefx: None,
                                 sight: None,
                                 stats: None,
+                                plot: None,
                             });
                         }
                         Err(e) => log::warn!("rat: {e:#}"),
@@ -9638,6 +9649,50 @@ fn cook_anim_set(set: &Obj, layout: &AnimLayout, path: &Path) -> Result<bool> {
     Ok(true)
 }
 
+/// A map's squads (its `DishonoredMapInfo`'s `m_SquadInfos`): how many of each may stand at once,
+/// how many may ever be spawned.
+pub fn squad_caps(pkg: &upk::Package) -> Vec<(String, u32, u32)> {
+    let Some(i) = pkg.exports_of_class("DishonoredMapInfo").next() else { return Vec::new() };
+    let Ok(od) = upk::read_object(pkg, i) else { return Vec::new() };
+    let Some((c, o, s)) = od.props.array("m_SquadInfos") else { return Vec::new() };
+    let n = |p: &Props, k: &str| p.int(k).unwrap_or(0).max(0) as u32;
+    parse_struct_array(pkg, o, s, c).unwrap_or_default().iter().filter_map(|p| Some((p.name("m_SquadName")?.to_string(), n(p, "m_MaxNPCsAlive"), n(p, "m_MaxNPCsTotal")))).collect()
+}
+
+/// A `DisTweaks_NPCPlotSettings`: what of the character ends the game (none of it: nothing).
+fn plot_settings(pkg: &upk::Package, tweak: i32) -> Option<PlotSettings> {
+    let p = upk::read_object(pkg, tweak).ok()?.props.struct_props("m_PlotSettings")?;
+    let over = |name: &str| {
+        let s = p.struct_props(name)?;
+        (s.bool("m_bGameOver") == Some(true)).then(|| {
+            let words = match s.get("m_ScreenMessage") {
+                Some(Value::Str(w)) => w.clone(),
+                _ => String::new(),
+            };
+            (s.float("m_fDelay").unwrap_or(0.0), words)
+        })
+    };
+    let class = |o: i32| pkg.obj_path(o).rsplit('.').next().unwrap_or("").to_string();
+    let plot = PlotSettings {
+        hostile: over("m_GameOverWhenHostileToPlayer"),
+        dead: over("m_GameOverWhenDead"),
+        possessed: over("m_GameOverWhenPossessedByPlayer"),
+        damage: object_array(pkg, &p, "m_DamageTypesThatCauseGameOver").into_iter().filter(|o| *o != 0).map(class).collect(),
+        keep_body: p.bool("m_bDoNotCleanUpCorpse") == Some(true),
+    };
+    (plot != PlotSettings::default()).then_some(plot)
+}
+
+/// A pawn tweak's plot settings, sought in these packages: for giving a cooked map's characters
+/// theirs (`Err`: the tweak isn't there). Only what the tweak itself says: a cooked tweak holds all
+/// it takes from those it falls back on, so one that says nothing has none, though they do (Billie
+/// Lurk defeated, `DLC06_Pwn_Assassin_Lieut_Defeated`: hers to be killed).
+pub fn plot_settings_of(levels: &[upk::Package], pawn: &str) -> std::result::Result<Option<PlotSettings>, ()> {
+    let find = |at: &str| levels.iter().find_map(|p| p.find_export(at).filter(|i| p.exports[*i as usize - 1].size > 0).map(|i| (p, i)));
+    let (pkg, od) = find(pawn).and_then(|(p, i)| Some((p, upk::read_object(p, i).ok()?))).ok_or(())?;
+    let Some(o) = od.props.object("m_pPlotSettingsTweak").filter(|o| *o != 0) else { return Ok(None) };
+    Ok(if o > 0 { Some((pkg, o)) } else { find(&pkg.obj_path(o)) }.and_then(|(p, i)| plot_settings(p, i)))
+}
 /// A cooked set's clips with fewer joints than it has tracks put on the bones they were made for
 /// (`sequence_joints`), for sets cooked before the cook knew: `root` its mesh's root bone. How
 /// many it moved.

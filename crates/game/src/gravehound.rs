@@ -299,7 +299,7 @@ fn skulls(
     let dt = time.delta_secs();
     let ppos = player.single().ok().map(|t| t.translation);
     // (the scripts calling a sleeping skull's spawner wake it)
-    let called: Vec<u32> = requests.read().map(|r| r.0).collect();
+    let called: Vec<u32> = requests.read().map(|r| r.spawner).collect();
     for (e, mut s, mut t) in &mut skulls {
         // broken asleep: its hound, never to come (kept in saves as a body gone)
         if s.broken {

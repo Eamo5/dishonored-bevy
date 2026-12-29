@@ -432,7 +432,7 @@ fn reinforcements(
         }
         ai.reinforced.insert(i);
         info!("reinforcement: {} ({})", sp.name, if by_help { "help called" } else { "alarm" });
-        requests.write(SpawnRequest(i));
+        requests.write(SpawnRequest::of(i));
     }
 }
 
@@ -513,7 +513,7 @@ fn summon_hounds(
         for (i, _) in waiting.into_iter().take((s.max as usize).saturating_sub(called)) {
             ai.reinforced.insert(i);
             ai.whistled.insert(i, ppos);
-            requests.write(SpawnRequest(i));
+            requests.write(SpawnRequest::of(i));
             called += 1;
         }
         if !s.whistle.is_empty() {

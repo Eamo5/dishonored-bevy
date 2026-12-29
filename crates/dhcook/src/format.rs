@@ -124,6 +124,10 @@ pub struct Scene {
     pub lights: Vec<Light>,
     pub player_starts: Vec<PlayerStart>,
     pub spawners: Vec<Spawner>,
+    /// its squads (`DishonoredMapInfo.m_SquadInfos`): the name, how many may stand at once, how
+    /// many may ever come
+    #[serde(default)]
+    pub squads: Vec<(String, u32, u32)>,
     pub routes: Vec<Route>,
     pub pickups: Vec<Pickup>,
     pub volumes: Vec<Volume>,
@@ -1481,6 +1485,26 @@ pub struct NpcType {
     /// the pool its body bleeds (`m_pBodyTweaks`' `m_BloodDecal`)
     #[serde(default)]
     pub blood_pool: Option<Decal>,
+    /// what the story can't go on without (`m_pPlotSettingsTweak`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot: Option<PlotSettings>,
+}
+
+/// A character's part in the story (`DisTweaks_NPCPlotSettings`): what ends the game, after how
+/// long (s) and with which words: it turning on Corvo, its death, Corvo in its body; the damage
+/// that does so of itself (classes: `DisDamageType_Arrow_Sleep`); whether its body is left lying.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct PlotSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostile: Option<(f32, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead: Option<(f32, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub possessed: Option<(f32, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub damage: Vec<String>,
+    #[serde(default)]
+    pub keep_body: bool,
 }
 
 /// A decal (a `DishonoredDecalInfo`): the materials it's drawn with (one at random), the bones
@@ -2973,6 +2997,12 @@ pub struct Spawner {
     /// tree is asked before its everyday one
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<u32>,
+    /// the least time between two it makes (s: `m_fDelayBetweenSpawnsOverride`)
+    #[serde(default)]
+    pub delay: f32,
+    /// the body it makes (`m_bSpawnDead`) is only out cold (`m_bTreatAsKnockedOut`)
+    #[serde(default)]
+    pub knocked_out: bool,
 }
 
 fn yes() -> bool {

@@ -1607,7 +1607,7 @@ fn run_script(
             let want = cmd.get(1).cloned().unwrap_or_default();
             if let Some(i) = level.as_ref().and_then(|l| l.scene.spawners.iter().position(|sp| sp.name == want)) {
                 commands.queue(move |w: &mut World| {
-                    w.write_message(crate::npc::SpawnRequest(i as u32));
+                    w.write_message(crate::npc::SpawnRequest::of(i as u32));
                 });
                 info!("script: spawn {want} (#{i})");
             }

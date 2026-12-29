@@ -342,6 +342,58 @@ fn main() -> Result<()> {
                 }
             }
         }
+        Some("propaudit") => {
+            // dhtool propaudit <dir> <out.tsv>: every property the packages under <dir> set, by
+            // class: how often, an example value, its different values (what the cook never asks for is
+            // told by its name)
+            init_classes();
+            let found = package_index(&PathBuf::from(&args[2]))?;
+            let mut all: std::collections::BTreeMap<(String, String), (u32, String, String, std::collections::BTreeMap<String, u32>)> = Default::default();
+            fn walk(pkg: &upk::Package, all: &mut std::collections::BTreeMap<(String, String), (u32, String, String, std::collections::BTreeMap<String, u32>)>, class: &str, prefix: &str, p: &upk::props::Props, at: &str) {
+                for (name, v) in p.0.iter().map(|x| (&x.name, &x.value)) {
+                    let full = format!("{prefix}{name}");
+                    let e = all.entry((class.to_string(), full.clone())).or_insert_with(|| (0, String::new(), String::new(), Default::default()));
+                    e.0 += 1;
+                    // (its different values, but for what it only points at)
+                    if !matches!(v, upk::Value::Array { .. } | upk::Value::Object(_) | upk::Value::Struct(..)) && (e.3.len() < 40 || e.3.contains_key(&format!("{v:?}"))) {
+                        *e.3.entry(format!("{v:?}")).or_default() += 1;
+                    }
+                    if e.1.is_empty() {
+                        let mut s = format!("{v:?}");
+                        s.truncate(s.char_indices().nth(110).map_or(s.len(), |c| c.0));
+                        e.1 = s.replace(['\t', '\n'], " ");
+                        e.2 = at.to_string();
+                    }
+                    match v {
+                        upk::Value::Struct(_, sub) => walk(pkg, all, class, &format!("{full}."), &upk::props::Props(sub.clone()), at),
+                        // (an array of structs, if it reads as one)
+                        upk::Value::Array { count, offset, size } if *count > 0 && size / count >= 24 && prefix.matches('[').count() < 3 => {
+                            for sub in upk::props::parse_struct_array(pkg, *offset, *size, *count).unwrap_or_default().iter().filter(|s| !s.0.is_empty()) {
+                                walk(pkg, all, class, &format!("{full}[]."), sub, at);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            for (n, p) in &found {
+                let Ok(pkg) = std::fs::read(p).map_err(anyhow::Error::from).and_then(|b| upk::Package::from_bytes(n.clone(), p.clone(), b)) else { continue };
+                for i in 1..=pkg.exports.len() as i32 {
+                    let class = pkg.class_name(i);
+                    let Ok(od) = upk::read_object(&pkg, i) else { continue };
+                    walk(&pkg, &mut all, &class, "", &od.props, &format!("{n}:{}", pkg.obj_path(i)));
+                }
+            }
+            let mut out = String::new();
+            for ((c, p), (n, v, at, kinds)) in &all {
+                let mut top: Vec<(&String, &u32)> = kinds.iter().collect();
+                top.sort_by(|a, b| b.1.cmp(a.1));
+                let top = top.iter().take(8).map(|(v, n)| format!("{} x{n}", v.chars().take(40).collect::<String>())).collect::<Vec<_>>().join(" | ").replace(['\t', '\n'], " ");
+                out.push_str(&format!("{c}\t{p}\t{n}\t{v}\t{at}\t{}\t{top}\n", kinds.len()));
+            }
+            std::fs::write(&args[3], out)?;
+            println!("{} properties of {} packages", all.len(), found.len());
+        }
         Some("animfit") => {
             // dhtool animfit <pkg>...: the anim sets with sequences of fewer Edge joints than the
             // set has tracks: how many of each, and the tracks in the set's order
@@ -1434,6 +1486,81 @@ fn main() -> Result<()> {
                 }
                 println!("{m}: {given} scenes given their tracks, {same} have none to give, {unlike} not found so ({} in the packages)", fresh.len());
                 if given > 0 {
+                    let tmp = path.with_extension("json.tmp");
+                    std::fs::write(&tmp, serde_json::to_vec(&scene)?)?;
+                    std::fs::rename(&tmp, &path)?;
+                }
+            }
+        }
+        Some("patch-npcs") => {
+            // dhtool patch-npcs <dir> [map...]: the cooked maps' characters given their part in the
+            // story (`m_pPlotSettingsTweak`: whose death, anger or possession ends the game), the
+            // maps their squads' caps (`m_SquadInfos`) and the spawners the time between two they
+            // make and whether their bodies are only out cold, from the packages under <dir>
+            init_classes();
+            let found = package_index(&PathBuf::from(&args[2]))?;
+            let root = PathBuf::from("cache").join("maps");
+            for m in cooked_maps(&root, &args[3..])? {
+                let path = root.join(format!("{m}.json"));
+                let mut scene: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+                let names: Vec<String> = scene["packages"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                let levels: Vec<upk::Package> = names.iter().filter_map(|n| found.get(&n.to_ascii_lowercase()).and_then(|p| std::fs::read(p).ok().and_then(|b| upk::Package::from_bytes(n.clone(), p.clone(), b).ok()))).collect();
+                let (mut given, mut lost) = (Vec::new(), 0);
+                for ty in scene["npc_types"].as_array_mut().into_iter().flatten() {
+                    let Some(name) = ty["name"].as_str().map(str::to_string) else { continue };
+                    match dhcook::plot_settings_of(&levels, &name) {
+                        Ok(Some(p)) => {
+                            let end = |o: &Option<(f32, String)>| o.as_ref().map(|o| format!("{} s \"{}\"", o.0, o.1)).unwrap_or_default();
+                            given.push(format!("{} dead [{}] hostile [{}] possessed [{}] {:?}", name.rsplit('.').next().unwrap_or(""), end(&p.dead), end(&p.hostile), end(&p.possessed), p.damage));
+                            ty["plot"] = serde_json::to_value(&p)?;
+                        }
+                        Ok(None) => {
+                            ty.as_object_mut().map(|o| o.remove("plot"));
+                        }
+                        Err(()) => lost += 1,
+                    }
+                }
+                println!("{m}: {} characters of the story's, {lost} tweaks not found", given.len());
+                for g in &given {
+                    println!("    {g}");
+                }
+                // (each spawner: its name, place, delay, whether knocked out)
+                let mut makes: Vec<(String, [f32; 3], f32, bool)> = Vec::new();
+                for pkg in &levels {
+                    for i in (1..=pkg.exports.len() as i32).filter(|&i| pkg.class_name(i).ends_with("Spawner")) {
+                        let Ok(od) = upk::read_object(pkg, i) else { continue };
+                        let delay = if od.props.bool("m_bOverrideDelayBetweenSpawns") == Some(true) { od.props.float("m_fDelayBetweenSpawnsOverride").unwrap_or(0.0) } else { 0.0 };
+                        let out = od.props.bool("m_bTreatAsKnockedOut") == Some(true);
+                        if delay > 0.0 || out {
+                            makes.push((pkg.obj_name(i).to_string(), od.props.vector("Location").unwrap_or([0.0; 3]), delay, out));
+                        }
+                    }
+                }
+                let mut set = 0;
+                for sp in scene["spawners"].as_array_mut().into_iter().flatten() {
+                    let at = |i: usize| sp["position"][i].as_f64().unwrap_or(0.0) as f32;
+                    let here = [at(0), at(1), at(2)];
+                    // (UE's place in Bevy's axes)
+                    let near = |l: &[f32; 3]| {
+                        let p = dhcook::xform::ue_point(*l);
+                        (0..3).map(|i| (p[i] - here[i]).abs()).fold(0.0, f32::max) < 0.05
+                    };
+                    let Some(m) = makes.iter().find(|m| sp["name"].as_str() == Some(m.0.as_str()) && near(&m.1)) else { continue };
+                    sp["delay"] = serde_json::json!(m.2);
+                    sp["knocked_out"] = serde_json::json!(m.3);
+                    set += 1;
+                }
+                if set > 0 {
+                    println!("    {set} of {} spawners given their delay or their bodies' state", makes.len());
+                }
+                // (its persistent level's, the first of its packages)
+                let squads = levels.first().map(dhcook::squad_caps).unwrap_or_default();
+                let n = |s: &str| scene["spawners"].as_array().map_or(0, |a| a.iter().filter(|x| x["squad"].as_str().is_some_and(|x| x.eq_ignore_ascii_case(s))).count());
+                for (s, alive, total) in squads.iter().filter(|(s, a, t)| n(s) > *a as usize || n(s) > *t as usize) {
+                    println!("    squad {s}: {} spawners, {alive} at once, {total} in all", n(s));
+                }
+                scene["squads"] = serde_json::to_value(&squads)?;
+                if !given.is_empty() || !squads.is_empty() || set > 0 {
                     let tmp = path.with_extension("json.tmp");
                     std::fs::write(&tmp, serde_json::to_vec(&scene)?)?;
                     std::fs::rename(&tmp, &path)?;

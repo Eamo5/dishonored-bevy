@@ -46,6 +46,8 @@ impl Plugin for NpcPlugin {
         app.init_resource::<PlayerTrail>()
             .init_resource::<ArrivalTimer>()
             .add_message::<SpawnRequest>()
+            .add_message::<SpawnOutcome>()
+            .init_resource::<SpawnQueue>()
             .add_message::<NpcFinisher>()
             .add_message::<NpcSpawned>()
             .add_message::<NpcShot>()
@@ -460,6 +462,8 @@ pub struct Npc {
     pub saw_body: bool,
     /// Pre-placed corpse: lies dead from the start and doesn't alarm guards.
     pub corpse: bool,
+    /// killed by the scripts themselves (the Empress), not by anyone
+    pub scripted_death: bool,
     /// Ground speeds: walk, alert walk, run, panic run (from the animations' root motion).
     pub gait: [f32; 4],
     /// Voice (index into `scene.barks`), and the level's own for it, asked before
@@ -2480,9 +2484,44 @@ fn model_details(
     }
 }
 
-/// A level script asks a spawner to produce its NPC.
-#[derive(Message)]
-pub struct SpawnRequest(pub u32);
+/// A spawner is asked for its character: by a script's op (told how it came out) or by the
+/// world (an alarm, a call for help), and whether only where Corvo doesn't see it come.
+#[derive(Message, Clone, Copy)]
+pub struct SpawnRequest {
+    pub spawner: u32,
+    pub op: Option<u32>,
+    pub unseen: bool,
+}
+
+impl SpawnRequest {
+    pub fn of(spawner: u32) -> Self {
+        SpawnRequest { spawner, op: None, unseen: false }
+    }
+}
+
+/// How a request came out: its character there, or refused (its squad full).
+#[derive(Message, Clone, Copy)]
+pub struct SpawnOutcome {
+    pub spawner: u32,
+    pub op: Option<u32>,
+    pub came: bool,
+}
+
+/// The requests waiting (how long), when each spawner made its last, and how many of each squad
+/// ever came (by its name, lower case).
+#[derive(Resource, Default)]
+pub struct SpawnQueue {
+    waiting: Vec<(SpawnRequest, f32)>,
+    last: std::collections::HashMap<u32, f32>,
+    pub total: std::collections::HashMap<String, u32>,
+}
+
+/// A squad's caps (`DishonoredMapInfo.m_SquadInfos`): how many at once, how many ever (none: no
+/// end).
+fn squad_caps(scene: &dhcook::format::Scene, squad: &str) -> (usize, usize) {
+    let some = |n: u32| if n == 0 { usize::MAX } else { n as usize };
+    scene.squads.iter().find(|s| s.0.eq_ignore_ascii_case(squad)).map_or((usize::MAX, usize::MAX), |s| (some(s.1), some(s.2)))
+}
 
 /// An NPC fired at Corvo (or at whom its script names): from where, at what, and whether it
 /// missed.
@@ -2634,8 +2673,10 @@ pub fn spawn_npcs(
     mut spawned: MessageWriter<NpcSpawned>,
     (campaign, script): (Res<crate::gameplay::Campaign>, Res<crate::campaign::CampaignScript>),
     settings: Res<crate::settings::Settings>,
+    (mut queue, mut outcomes): (ResMut<SpawnQueue>, MessageWriter<SpawnOutcome>),
 ) {
     commands.insert_resource(ArrivalTimer(0.0));
+    *queue = SpawnQueue::default();
     let (Some(level), Some(assets)) = (level, assets) else { return };
     let scene = &level.scene;
     let max = std::env::var("DH_MAX_NPCS").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
@@ -2643,6 +2684,7 @@ pub fn spawn_npcs(
     // streamed sublevels not loaded keep their characters
     let loaded = crate::campaign::initial_levels(scene, &campaign, &script);
     let mut n = 0;
+    let mut standing: std::collections::HashMap<String, usize> = Default::default();
     for (si, sp) in scene.spawners.iter().enumerate() {
         if n >= max {
             break;
@@ -2651,18 +2693,42 @@ pub fn spawn_npcs(
         if !sp.spawn_on_begin_play && !all || sp.start_as_skull || crate::campaign::spawner_unloaded(scene, &loaded, si as u32) {
             continue;
         }
+        // (its squad full: one of the first come)
+        let squad = sp.squad.to_ascii_lowercase();
+        let (alive, total) = squad_caps(scene, &squad);
+        let living = standing.entry(squad.clone()).or_insert(0usize);
+        let came = queue.total.entry(squad).or_insert(0);
+        let dead = sp.dead_pose.is_some();
+        if (*living >= alive && !dead) || *came as usize >= total {
+            info!("{} not spawned: the squad {} is full ({living} of {alive}, {came} of {total} ever)", sp.name, sp.squad);
+            outcomes.write(SpawnOutcome { spawner: si as u32, op: None, came: false });
+            continue;
+        }
         if let Some(entity) = spawn_npc(&mut commands, &assets, scene, wl.as_deref_mut(), si, settings.difficulty) {
             spawned.write(NpcSpawned { spawner: si as u32, entity });
+            *living += !dead as usize;
+            *came += 1;
             n += 1;
         }
     }
     info!("spawned {n} NPCs");
 }
 
-/// Spawn requests from the level scripts (a spawner makes one character at a time: another
-/// once its last is down, as the challenges' spawn points do wave after wave). What the scripts
-/// set on the spawner makes it (`SeqAct_ModifyProperty` `m_pPawnTweaks`: the wave's kind).
-#[allow(clippy::too_many_arguments)]
+/// How near Corvo a spawner won't make its character where he might see it come (m:
+/// `DisTweaks_NPCPawn.m_fPlayerMinRangeForSpawning`).
+const SPAWN_RANGE: f32 = 10.0;
+/// How long a request waits for a place in its squad (s: one just destroyed by the scripts gone),
+/// and for Corvo to look away or go (our reading: the scripts have another spawner tried, or the
+/// same again later, once it has `Failed`).
+const SQUAD_WAIT: f32 = 0.5;
+const SIGHT_WAIT: f32 = 1.0;
+
+/// Requests for a spawner's character (it makes one at a time: another once its last is down, as
+/// the challenges' spawn points do wave after wave). What the scripts set on the spawner makes it
+/// (`SeqAct_ModifyProperty` `m_pPawnTweaks`: the wave's kind). As the original's spawn does
+/// (0x00A5E790, as roshan's r614/blink research found it), it is refused where its squad is full,
+/// and waits out its delay since the last, and where asked to, Corvo's sight and nearness.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn spawn_requested(
     mut commands: Commands,
     mut requests: MessageReader<SpawnRequest>,
@@ -2671,31 +2737,94 @@ fn spawn_requested(
     mut wl: Option<ResMut<WorldLighting>>,
     existing: Query<(&FromSpawner, &Npc)>,
     mut spawned: MessageWriter<NpcSpawned>,
-    (settings, vm): (Res<crate::settings::Settings>, Option<Res<crate::kismet::Vm>>),
+    (settings, mut vm): (Res<crate::settings::Settings>, Option<ResMut<crate::kismet::Vm>>),
+    (mut queue, mut outcomes, time): (ResMut<SpawnQueue>, MessageWriter<SpawnOutcome>, Res<Time>),
+    (cam, rapier): (Query<&GlobalTransform, With<crate::player::PlayerCamera>>, ReadRapierContext),
 ) {
     let (Some(level), Some(assets)) = (level, assets) else {
         requests.clear();
         return;
     };
-    let mut done: Vec<u32> = existing.iter().filter(|(_, n)| !n.is_down()).map(|(f, _)| f.0).collect();
-    for r in requests.read() {
+    let queue = &mut *queue;
+    if let Some(vm) = &mut vm {
+        // (kept in saves with the scripts)
+        if let Some(t) = vm.squads_back.take() {
+            queue.total = t;
+        }
+        if vm.squad_total != queue.total {
+            vm.squad_total.clone_from(&queue.total);
+        }
+    }
+    queue.waiting.extend(requests.read().map(|r| (*r, 0.0)));
+    if queue.waiting.is_empty() {
+        return;
+    }
+    let (scene, now, dt) = (&level.scene, time.elapsed_secs(), time.delta_secs());
+    let set = |s: u32, prop: &str| vm.as_ref().and_then(|v| v.spawn_props.get(&s)).and_then(|p| p.iter().rev().find(|(k, _)| k.eq_ignore_ascii_case(prop))).map(|(_, v)| v.clone());
+    let mut living: Vec<(u32, String)> = existing.iter().filter(|(_, n)| !n.is_down()).map(|(f, n)| (f.0, n.squad.to_ascii_lowercase())).collect();
+    let ctx = rapier.single().ok();
+    let eye = cam.single().ok();
+    let waiting = std::mem::take(&mut queue.waiting);
+    for (r, waited) in waiting {
+        let mut tell = |came: bool| {
+            outcomes.write(SpawnOutcome { spawner: r.spawner, op: r.op, came });
+        };
+        let Some(sp) = scene.spawners.get(r.spawner as usize) else {
+            tell(false);
+            continue;
+        };
         // (a sleeping grave hound's skull is woken instead: `gravehound`)
-        if done.contains(&r.0) || level.scene.spawners.get(r.0 as usize).is_some_and(|s| s.start_as_skull) {
+        if sp.start_as_skull || living.iter().any(|l| l.0 == r.spawner) {
+            tell(true);
             continue;
         }
-        done.push(r.0);
+        let squad = set(r.spawner, "m_Squad").unwrap_or_else(|| sp.squad.clone()).to_ascii_lowercase();
+        let (alive, total) = squad_caps(scene, &squad);
+        let (standing, ever) = (living.iter().filter(|l| l.1 == squad).count(), queue.total.get(&squad).copied().unwrap_or(0) as usize);
+        let dead = sp.dead_pose.is_some();
+        if ever >= total || (standing >= alive && !dead && waited >= SQUAD_WAIT) {
+            info!("{} not spawned: the squad {squad} is full ({standing} of {alive}, {ever} of {total} ever)", sp.name);
+            tell(false);
+            continue;
+        }
+        let at = Vec3::from(sp.position) + Vec3::Y * 0.9;
+        let sees = r.unseen && !sp.spawn_visible && eye.is_some_and(|c| in_sight(ctx.as_ref(), c, at));
+        let near = r.unseen && !sp.spawn_near && eye.is_some_and(|c| c.translation().distance(at) < SPAWN_RANGE);
+        if (sees || near) && waited >= SIGHT_WAIT {
+            tell(false);
+            continue;
+        }
+        let soon = sp.delay > 0.0 && queue.last.get(&r.spawner).is_some_and(|l| now - l < sp.delay);
+        if standing >= alive && !dead || near || soon || sees {
+            queue.waiting.push((r, waited + dt));
+            continue;
+        }
         // (the pawn the scripts gave the spawner: "DisTweaks_NPCPawn'Pkg.Group.Pwn_X'")
-        let tid = vm.as_ref().and_then(|v| v.spawn_props.get(&r.0)).and_then(|p| p.iter().rev().find(|(k, _)| k.eq_ignore_ascii_case("m_pPawnTweaks"))).and_then(|(_, v)| {
-            let path = v.split('\'').nth(1).unwrap_or(v);
-            level.scene.npc_types.iter().position(|t| t.name.eq_ignore_ascii_case(path)).map(|i| i as u32)
+        let tid = set(r.spawner, "m_pPawnTweaks").and_then(|v| {
+            let path = v.split('\'').nth(1).unwrap_or(&v);
+            scene.npc_types.iter().position(|t| t.name.eq_ignore_ascii_case(path)).map(|i| i as u32)
         });
-        if let Some(entity) = spawn_npc_as(&mut commands, &assets, &level.scene, wl.as_deref_mut(), r.0 as usize, settings.difficulty, tid) {
-            info!("script spawned {}", level.scene.spawners[r.0 as usize].name);
-            spawned.write(NpcSpawned { spawner: r.0, entity });
+        match spawn_npc_as(&mut commands, &assets, scene, wl.as_deref_mut(), r.spawner as usize, settings.difficulty, tid) {
+            Some(entity) => {
+                info!("script spawned {}", sp.name);
+                spawned.write(NpcSpawned { spawner: r.spawner, entity });
+                living.push((r.spawner, squad.clone()));
+                queue.last.insert(r.spawner, now);
+                *queue.total.entry(squad).or_insert(0) += 1;
+                tell(true);
+            }
+            None => tell(false),
         }
     }
 }
 
+/// Whether the player's view takes in a place with nothing of the level in between.
+pub(crate) fn in_sight(ctx: Option<&RapierContext>, cam: &GlobalTransform, at: Vec3) -> bool {
+    let to = at - cam.translation();
+    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, crate::level::GROUP_WORLD));
+    let ahead = cam.forward().as_vec3().dot(to.normalize_or_zero()) > 0.5;
+    ahead && ctx.is_some_and(|x| x.cast_ray(cam.translation(), to.normalize_or_zero(), (to.length() - 0.3).max(0.0), true, walls).is_none())
+}
 /// Spawn the NPC of spawner `si`.
 pub fn spawn_npc(commands: &mut Commands, assets: &GameAssets, scene: &dhcook::format::Scene, wl: Option<&mut WorldLighting>, si: usize, difficulty: u8) -> Option<Entity> {
     spawn_npc_as(commands, assets, scene, wl, si, difficulty, None)
@@ -2758,7 +2887,11 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
     // (its spawner sets it out on patrol, `m_bPatrolUponStartup`: it takes up a route as it
     // starts; the others wait for the scripts)
     let patrol = crate::patrol::Patrol { on: sp.patrol && !corpse, dir: 1, ..Default::default() };
-    let mode = if corpse {
+    // (some only out cold: `m_bTreatAsKnockedOut`)
+    let out_cold = corpse && sp.knocked_out;
+    let mode = if out_cold {
+        Mode::Unconscious
+    } else if corpse {
         Mode::Dead
     } else if patrol.on {
         Mode::Patrol
@@ -2770,7 +2903,7 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
         kind,
         name: display_name(&vis.name).to_string(),
         pawn: vis.name.clone(),
-        health: if corpse { 0.0 } else { health },
+        health: if corpse && !out_cold { 0.0 } else { health },
         max_health: health,
         arms,
         parries: 0,
@@ -2901,6 +3034,7 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
         trail_idx: 0,
         saw_body: false,
         corpse,
+        scripted_death: false,
         gait: [WALK, ALERT_WALK, RUN, RUN],
         // (the everyday voice of the same actor as the level's own, where that names one,
         // `m_pMatchedGenericVoice`)

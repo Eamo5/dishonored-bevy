@@ -201,7 +201,9 @@ pub struct ConvLook {
 pub enum Effect {
     /// the whole HUD shown (`Some(true)`), hidden, or toggled (`SeqAct_ToggleHUD`)
     HudAll(Option<bool>),
-    Spawn(u32),
+    /// a spawner's character asked for (by the op, told how it came out), and whether only out
+    /// of Corvo's sight (`m_bSpawnEvenIfVisible` false)
+    Spawn { spawner: u32, op: u32, unseen: bool },
     /// a movie played over everything (or stopped: None): the Tower's title card, the credits
     Movie(Option<String>),
     /// the scripts' post-processing on (its op) or off, over seconds
@@ -315,7 +317,18 @@ enum Latent {
         #[serde(default)]
         loops: Vec<u32>,
     },
-    Spawn { op: u32, left: f32 },
+    /// characters asked for: those not yet come nor refused, whether any came or was refused
+    /// since the op's outputs last told of it (asked again on a load: the requests aren't kept)
+    Spawn {
+        op: u32,
+        left: f32,
+        #[serde(default)]
+        waiting: Option<Vec<u32>>,
+        #[serde(default)]
+        came: [bool; 2],
+        #[serde(skip)]
+        asked: bool,
+    },
     After { op: u32, out: usize, left: f32 },
     /// a conversation started on a dialogue actor (input name)
     Dialog { actor: u32, input: String, left: f32 },
@@ -1500,6 +1513,9 @@ pub struct VmSave {
     /// and those they destroyed
     #[serde(default)]
     gone: Vec<u32>,
+    /// how many of each squad ever came
+    #[serde(default)]
+    squad_total: Option<HashMap<String, u32>>,
     /// and their vanish presets
     #[serde(default)]
     task_vanish: HashMap<String, u8>,
@@ -1907,6 +1923,11 @@ pub struct Vm {
     /// playing of it (its props, its effects, its sounds: `ESAP_Distractor`) keeps to that, loop
     /// for loop
     pub leads: HashMap<u32, f32>,
+    /// how many of each squad ever came (`npc::SpawnQueue`'s, for saves), and as a save had them
+    pub squad_total: HashMap<String, u32>,
+    pub squads_back: Option<HashMap<String, u32>>,
+    /// the game to end in so long (s), with these words (`plot`)
+    pub ending: Option<(f32, String)>,
     /// a story pack's end reached (DisDLC06SeqAct_EndDLC06, DisDLC07SeqAct_EndDLC07): its
     /// credits over, back to the main menu
     pub story_end: bool,
@@ -2233,6 +2254,9 @@ impl Vm {
             pins_pulled: HashMap::new(),
             disturbed: HashSet::new(),
             leads: HashMap::new(),
+            squad_total: HashMap::new(),
+            squads_back: None,
+            ending: None,
             story_end: false,
             cancel_powers: false,
             bend_time: Vec::new(),
@@ -3891,7 +3915,11 @@ impl Vm {
             }
             "DisSeqAct_GameOver" => {
                 let reason = self.ps(op, "m_Reason").unwrap_or_default();
-                self.ai_fx.push(crate::script_world::AiFx::GameOver(reason));
+                // (`m_fDelay` later: 2 or 3 s for 13 of the maps' 43, as their victim falls)
+                let delay = self.pf(op, "m_fDelay").unwrap_or(0.0);
+                if self.ending.as_ref().is_none_or(|e| e.0 > delay) {
+                    self.ending = Some((delay, reason));
+                }
                 self.fire(op, 0);
             }
             "DisSeqCond_TaskState" => {
@@ -4503,11 +4531,9 @@ impl Vm {
                     .into_iter()
                     .filter_map(|v| if let Val::Actor(a) = v { g.actors.get(a as usize).and_then(|a| a.spawner) } else { None })
                     .collect();
-                for &s in &spawners {
-                    self.effects.push(Effect::Spawn(s));
-                }
+                self.ask_spawns(op, &spawners);
                 self.fire(op, 0);
-                self.latent.push(Latent::Spawn { op, left: 0.25 });
+                self.latent.push(Latent::Spawn { op, left: 0.25, waiting: Some(spawners), came: [false; 2], asked: true });
             }
             "SeqAct_Destroy" => {
                 for t in self.read(op, "Target") {
@@ -6797,6 +6823,7 @@ impl Vm {
             usables_off: self.usables_off.iter().copied().collect(),
             moved: self.moved.iter().map(|(a, p)| (*a, p.to_array())).collect(),
             gone: self.gone.iter().copied().collect(),
+            squad_total: Some(self.squad_total.clone()),
             task_vanish: self.task_vanish.clone(),
             switches: Some((self.switches.clone(), self.wheel_off, false)),
             music_box: self.music_box.clone(),
@@ -6849,6 +6876,7 @@ impl Vm {
         self.usables_off = s.usables_off.into_iter().collect();
         self.moved = s.moved.into_iter().map(|(a, p)| (a, Vec3::from(p))).collect();
         self.gone = s.gone.into_iter().collect();
+        self.squads_back = s.squad_total;
         self.restored = true;
         self.task_vanish = s.task_vanish;
         self.travel = s.travel;
@@ -7094,6 +7122,26 @@ impl Vm {
         }
     }
 
+    /// An op asks these spawners for their characters (`DisSeqAct_StartSpawn`).
+    fn ask_spawns(&mut self, op: u32, spawners: &[u32]) {
+        let unseen = self.g.ops[op as usize].props.get("m_bSpawnEvenIfVisible") == Some(&KVal::Bool(false));
+        self.effects.extend(spawners.iter().map(|&spawner| Effect::Spawn { spawner, op, unseen }));
+    }
+
+    /// How a character an op asked for came out: there, or refused.
+    pub fn spawn_outcome(&mut self, op: Option<u32>, spawner: u32, came: bool) {
+        let mine = self.latent.iter_mut().find_map(|l| match l {
+            Latent::Spawn { op: o, waiting: Some(w), came, .. } if Some(*o) == op && w.contains(&spawner) => Some((w, came)),
+            _ => None,
+        });
+        if let Some((waiting, told)) = mine {
+            if let Some(i) = waiting.iter().position(|s| *s == spawner) {
+                waiting.remove(i);
+            }
+            told[!came as usize] = true;
+        }
+    }
+
     /// Whether the scripts play a distractor's scene along with its character (its Start event
     /// on a `SeqAct_Interp`).
     pub fn plays_distraction(&self, name: &str, at: Vec3) -> bool {
@@ -7207,6 +7255,7 @@ impl Vm {
         let paused: Vec<bool> = self.st.iter().map(|s| s.paused).collect();
         let disturbed = std::mem::take(&mut self.disturbed);
         let leads = std::mem::take(&mut self.leads);
+        let mut ask_again: Vec<(u32, u32)> = Vec::new();
         self.latent.retain_mut(|l| match l {
             Latent::Delay { op, left } => {
                 if !paused[*op as usize] {
@@ -7355,15 +7404,29 @@ impl Vm {
                     true
                 }
             }
-            Latent::Spawn { op, left, .. } => {
+            Latent::Spawn { op, left, waiting, came, asked } => {
                 *left -= op_dt(*op);
-                if *left <= 0.0 {
-                    done.push((*op, 2));
-                    done.push((*op, 1));
-                    false
-                } else {
-                    true
+                if !std::mem::replace(asked, true) {
+                    ask_again.extend(waiting.iter().flatten().map(|s| (*op, *s)));
                 }
+                if *left > 0.0 {
+                    return true;
+                }
+                // ("Spawned" for those come, "Failed" for those refused, and "Finished" once none
+                // is awaited: 0x00B90050; a save from before knows only that they were asked for)
+                let all = waiting.is_none();
+                let [some, refused] = std::mem::take(came);
+                if some || all {
+                    done.push((*op, 2));
+                }
+                if refused {
+                    done.push((*op, 3));
+                }
+                if all || waiting.as_ref().is_some_and(|w| w.is_empty()) {
+                    done.push((*op, 1));
+                    return false;
+                }
+                true
             }
             Latent::After { op, out, left } => {
                 *left -= op_dt(*op);
@@ -7407,6 +7470,9 @@ impl Vm {
         }
         for (text, dur) in subtitles {
             self.effects.push(Effect::Subtitle(text, dur));
+        }
+        for (op, s) in ask_again {
+            self.ask_spawns(op, &[s]);
         }
         for (op, out) in done {
             self.fire(op, out);
@@ -8157,7 +8223,7 @@ fn destroyed_events(mut vm: ResMut<Vm>, krusts: Option<Res<crate::krust::KrustLo
 fn world_events(
     mut vm: ResMut<Vm>,
     mut used: MessageReader<Interaction>,
-    mut spawned: MessageReader<NpcSpawned>,
+    (mut spawned, mut outcomes): (MessageReader<NpcSpawned>, MessageReader<crate::npc::SpawnOutcome>),
     (mut power_used, mut power_equipped, possession, mut hits): (MessageReader<crate::powers::PowerUsed>, MessageReader<crate::powers::PowerEquipped>, Res<crate::possession::Possession>, MessageReader<crate::gameplay::NpcHit>),
     player: Query<(&Transform, &Player)>,
     npcs: Query<(Entity, &Npc, &FromSpawner, &Transform), Without<Player>>,
@@ -8573,6 +8639,13 @@ fn world_events(
     for s in spawned.read() {
         if let Some(&a) = vm.spawner_actor.get(&s.spawner) {
             vm.actor_event(a, &["DisSeqEvent_Spawned"], OutSel::Index(0), Some(Val::Actor(a)));
+        }
+    }
+    // (or refused: its event's "Failed", its op's)
+    for o in outcomes.read() {
+        vm.spawn_outcome(o.op, o.spawner, o.came);
+        if let Some(&a) = vm.spawner_actor.get(&o.spawner).filter(|_| !o.came) {
+            vm.actor_event(a, &["DisSeqEvent_Spawned"], OutSel::Desc("Failed"), Some(Val::Actor(a)));
         }
     }
     // NPC deaths, knock-outs, alerts, damage
@@ -9238,8 +9311,8 @@ pub fn apply_effects(
         let actor = |v: &Val| if let Val::Actor(a) = v { g.actors.get(*a as usize) } else { None };
         let voice = matches!(e, Effect::Voice(..));
         match e {
-            Effect::Spawn(s) => {
-                spawn.write(SpawnRequest(s));
+            Effect::Spawn { spawner, op, unseen } => {
+                spawn.write(SpawnRequest { spawner, op: Some(op), unseen });
             }
             Effect::Post(op, secs) => {
                 // the level's settings with the op's fields
@@ -9543,6 +9616,7 @@ pub fn apply_effects(
                             }
                             npc.health -= amount;
                             if npc.health <= 0.0 {
+                                npc.scripted_death = true;
                                 npc.mode = Mode::Dead;
                             }
                         }
@@ -9581,7 +9655,7 @@ pub fn apply_effects(
                 if load {
                     for s in l.spawners.0..l.spawners.1 {
                         if level.as_ref().and_then(|lv| lv.scene.spawners.get(s as usize)).is_some_and(|sp| sp.spawn_on_begin_play) {
-                            spawn.write(SpawnRequest(s));
+                            spawn.write(SpawnRequest::of(s));
                         }
                     }
                 } else {
