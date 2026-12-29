@@ -3057,6 +3057,13 @@ fields no longer show their stand-in "WW" behind the title.
   (`m_OtherSpeakers`: 237 of the maps' 478 have some); any of them falling while it runs still breaks
   it off. Before, one guard knocked out in the Timsh streets kept Billie Lurk from offering the way
   out, and the mission could not be finished.
+- **A shared tree's outputs are heard**: a `DisSeqEvent_DialogOutputs` on a dialogue tree
+  (`m_pDialogTree`, with no dialogue actor its originator: 25 in 10 maps) fires when whoever speaks
+  the tree comes to that output, the speaker its `Instigator`. Before, only a dialogue actor's own
+  outputs were heard. In high chaos Daud's assassin never took his orders ("ReadyToRecieveOrders"), so
+  The Knife of Dunwall could not be finished past the Overseers' attack and Billie Lurk never fought;
+  the butchers' "RespawnOrdersGiven", Coldridge's "Cell Notice High Alert" and "ControlDialogDone" and
+  the Lighthouse guards' "GenericConvoStarted" did nothing either.
 - **Spawns are told after the start-up**: the scripts' queued work is done before
   `DisSeqEvent_Spawned` is raised. Before, the prisoner's `SeqAct_Teleport` ran before her cell was
   picked, and she stayed at her spawner whichever cell it was.

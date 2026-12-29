@@ -1052,6 +1052,39 @@ mod conversation_tests {
         assert!(vm.convs.is_empty());
     }
 
+    /// A shared tree's output reaches the event on the tree (`m_pDialogTree`), whoever speaks it,
+    /// that speaker its instigator.
+    #[test]
+    fn a_shared_trees_output_is_heard_from_whoever_speaks_it() {
+        use dhcook::format::{KLink, KOp, KOutput, KVar};
+        let mut g = Graph::default();
+        g.actors.push(KActor { spawner: Some(1), ..Default::default() });
+        g.dialog_trees.push(KDialogTree {
+            path: "Dlg_Thug.Shared".into(),
+            conversations: vec![KConversation { steps: vec![S::Remote("ThugsSecondPush".into())], ..Default::default() }],
+            nodes: Vec::new(),
+        });
+        for tree in ["Dlg_Thug.Shared", "Dlg_Guard.Shared"] {
+            let var = g.vars.len() as u32;
+            g.vars.push(KVar { class: "SeqVar_Object".into(), ..Default::default() });
+            g.ops.push(KOp {
+                class: "DisSeqEvent_DialogOutputs".into(),
+                outputs: vec![KOutput { desc: "ThugsSecondPush".into(), links: vec![(2 + var, 0, 0.0)], linked: None }],
+                vars: vec![KLink { desc: "Instigator".into(), vars: vec![var], write: true }],
+                props: [("m_pDialogTree".to_string(), KVal::Str(tree.into())), ("MaxTriggerCount".to_string(), KVal::Int(0))].into_iter().collect(),
+                ..Default::default()
+            });
+        }
+        for _ in 0..2 {
+            g.ops.push(KOp { class: "SeqAct_Log".into(), ..Default::default() });
+        }
+        let mut vm = Vm::new(Arc::new(g), &[]);
+        vm.start_conversation(0, 0, 0);
+        vm.tick_conversations(0.1);
+        assert_eq!(vm.queue.iter().map(|q| q.0).collect::<Vec<_>>(), [2]);
+        assert_eq!(vm.read(0, "Instigator"), [Val::Actor(0)]);
+    }
+
     /// A one-shot dialogue's conversation is refused only while the character speaking for it is
     /// down, not another it is attached to; one under way breaks off as its speaker falls.
     #[test]
@@ -1569,6 +1602,9 @@ pub struct Vm {
     named: HashMap<String, Vec<u32>>,
     /// actor -> events it originates
     events_of: HashMap<u32, Vec<u32>>,
+    /// a dialogue tree's path -> the outputs heard from whoever speaks it
+    /// (`DisSeqEvent_DialogOutputs.m_pDialogTree`, with no dialogue actor its originator)
+    tree_events: HashMap<String, Vec<u32>>,
     /// number of distinct inputs linked into each op (for AND gates)
     linked_inputs: Vec<u32>,
     pub effects: Vec<Effect>,
@@ -2020,6 +2056,7 @@ impl Vm {
             remote: HashMap::new(),
             named: HashMap::new(),
             events_of: HashMap::new(),
+            tree_events: HashMap::new(),
             linked_inputs: vec![0; n_ops],
             effects: Vec::new(),
             flags: HashMap::new(),
@@ -2261,6 +2298,10 @@ impl Vm {
             }
             if let Some(KVal::Actor(a)) = op.props.get("Originator") {
                 vm.events_of.entry(*a).or_default().push(i);
+            } else if op.class == "DisSeqEvent_DialogOutputs" {
+                if let Some(KVal::Str(t)) = op.props.get("m_pDialogTree") {
+                    vm.tree_events.entry(t.clone()).or_default().push(i);
+                }
             }
             let mut seen = HashSet::new();
             for o in &op.outputs {
@@ -5844,15 +5885,17 @@ impl Vm {
         }
     }
 
-    /// Raise a dialogue actor's output named `name` (`DisSeqEvent_DialogOutputs`); whether it
-    /// has one.
-    fn dialog_output(&mut self, actor: Option<u32>, name: &str) -> bool {
-        let Some(actor) = actor else { return false };
+    /// Raise the output named `name` of the tree `actor` speaks (`DisSeqEvent_DialogOutputs`):
+    /// the dialogue actor's own events, and those on the tree, whoever speaks it, he their
+    /// instigator; whether there is one.
+    fn dialog_output(&mut self, actor: Option<u32>, tree: Option<usize>, name: &str) -> bool {
+        let own = actor.and_then(|a| self.events_of.get(&a)).cloned().unwrap_or_default();
+        let shared = tree.and_then(|t| self.g.dialog_trees.get(t)).and_then(|t| self.tree_events.get(&t.path)).cloned().unwrap_or_default();
         let mut hit = false;
-        for ev in self.events_of.get(&actor).cloned().unwrap_or_default() {
+        for ev in own.into_iter().chain(shared) {
             if self.g.ops[ev as usize].class == "DisSeqEvent_DialogOutputs" {
                 if let Some(i) = self.output_index(ev, name) {
-                    self.event(ev, i, None);
+                    self.event(ev, i, actor.map(Val::Actor));
                     hit = true;
                 }
             }
@@ -6079,17 +6122,8 @@ impl Vm {
                         }
                     }
                     dhcook::format::KDialogStep::Remote(name) => {
-                        // the dialogue actor's own outputs first, else a level remote event
-                        let mut hit = false;
-                        for ev in self.events_of.get(&c.0).cloned().unwrap_or_default() {
-                            if g.ops[ev as usize].class == "DisSeqEvent_DialogOutputs" {
-                                if let Some(i) = self.output_index(ev, name) {
-                                    self.event(ev, i, None);
-                                    hit = true;
-                                }
-                            }
-                        }
-                        if !hit {
+                        // the speaker's or its tree's outputs first, else a level remote event
+                        if !self.dialog_output(Some(c.0), Some(c.1), name) {
                             for ev in self.remote.get(&name.to_ascii_lowercase()).cloned().unwrap_or_default() {
                                 self.event(ev, 0, None);
                             }
@@ -6398,7 +6432,7 @@ impl Vm {
             K::Remote(name) => {
                 // the speaker's dialogue outputs first (the Empress's "Give_Letter"), else a
                 // level remote event
-                if !self.dialog_output(self.walk_speaker, name) {
+                if !self.dialog_output(self.walk_speaker, Some(tree), name) {
                     for ev in self.remote.get(&name.to_ascii_lowercase()).cloned().unwrap_or_default() {
                         self.event(ev, 0, None);
                     }
