@@ -760,9 +760,9 @@ pub fn cook(levels: &[Arc<Package>], refs: &HashMap<ActorKey, KActor>) -> Kismet
             Some(Value::Struct(_, s)) => attached(&Props(s.clone())),
             _ => None,
         };
-        let others: Vec<i32> = struct_array(pkg, &props, "m_OtherSpeakers").iter().filter_map(attached).collect();
+        let others: Vec<Option<i32>> = struct_array(pkg, &props, "m_OtherSpeakers").iter().map(attached).collect();
         let me = me.map(|a| ex.actor(pi, a));
-        let others = others.into_iter().map(|a| ex.actor(pi, a)).collect();
+        let others = others.into_iter().map(|a| a.map(|a| ex.actor(pi, a))).collect();
         ex.out.dialogs.push(crate::format::KDialog { actor, tree, me, others });
     }
     // objectives (their texts are cooked in English)
@@ -906,7 +906,7 @@ fn dialog_tree(pkg: &Package, t: i32, voices: &HashMap<[u32; 4], Vec<String>>) -
                     Some(c) => KDialogNodeKind::Fired(pkg.obj_path(c)),
                     None => KDialogNodeKind::Pass,
                 },
-                "DisConv_TimeLimit" => KDialogNodeKind::TimeLimit(p.float("m_fTimeLimitInSeconds").unwrap_or(0.0)),
+                "DisConv_TimeLimit" => KDialogNodeKind::TimeLimit(p.float("m_fTimeLimitInSeconds").unwrap_or(TIME_LIMIT)),
                 "DisConv_CompareDarknessLevel" => KDialogNodeKind::Darkness(p.int("m_LevelToCompare").unwrap_or(0)),
                 "DisConv_RandomBranch"
                 | "DisConv_RandomSequentialBranch"
@@ -1010,8 +1010,10 @@ pub(crate) fn voice_events(levels: &[Arc<Package>]) -> HashMap<[u32; 4], Vec<Str
 }
 
 /// An AI voice's barks: every hook of the dialog tree it voices, with the voiced lines
-/// reachable from it (through branches and conditions, up to the first blurb).
-pub fn bark_voice(pkg: &Package, voice: i32) -> Option<crate::format::BarkVoice> {
+/// reachable from it (through branches and conditions, up to the first blurb). A level's own
+/// voice (a spawner's `m_pDialogVoiceData`) keeps every hook, said or not: one its tree has is
+/// not asked of the character's everyday voice.
+pub fn bark_voice(pkg: &Package, voice: i32, level: bool) -> Option<crate::format::BarkVoice> {
     use crate::format::{BarkHook, BarkVoice};
     let vp = read_props(pkg, voice)?;
     let tree = vp.object("m_pDialogTree").filter(|t| *t > 0)?;
@@ -1024,7 +1026,8 @@ pub fn bark_voice(pkg: &Package, voice: i32) -> Option<crate::format::BarkVoice>
         }
     }
     let tp = read_props(pkg, tree)?;
-    let mut out = BarkVoice { name: pkg.obj_path(voice), hooks: Vec::new(), tree: pkg.obj_path(tree) };
+    let matched = vp.object("m_pMatchedGenericVoice").filter(|o| *o != 0).map(|o| pkg.obj_path(o)).unwrap_or_default();
+    let mut out = BarkVoice { name: pkg.obj_path(voice), hooks: Vec::new(), tree: pkg.obj_path(tree), matched, own: Default::default() };
     for h in obj_list(pkg, &tp, "m_DialogHooks") {
         if h <= 0 {
             continue;
@@ -1073,7 +1076,7 @@ pub fn bark_voice(pkg: &Package, voice: i32) -> Option<crate::format::BarkVoice>
                     "DisConversation" | "DisConv_ConversationRef" => {}
                     // (barks answer Corvo: a branch on who set them off takes its "everyone else"
                     // way, the groups it names being creatures)
-                    "DisConv_SpeakerInStoryGroup" if np.int("m_iSpeaker") == Some(1) => {
+                    "DisConv_SpeakerInStoryGroup" if speaker_slot(pkg, &np, np.int("m_iSpeaker").unwrap_or(0)) == 1 => {
                         if let Some(o) = struct_array(pkg, &np, "m_OutputLinks").last().and_then(|l| l.object("m_pLink")).filter(|o| *o > 0) {
                             queue.push_back((o, depth + 1));
                         }
@@ -1129,15 +1132,36 @@ pub fn bark_voice(pkg: &Package, voice: i32) -> Option<crate::format::BarkVoice>
                 }
                 "DisConv_CheckSpeakerSuspicionLevel" => BarkStep::Suspicion,
                 "DisConv_SpeakerInStoryGroup" => BarkStep::StoryGroup {
-                    initiator: np.int("m_iSpeaker") == Some(1),
+                    initiator: speaker_slot(pkg, &np, np.int("m_iSpeaker").unwrap_or(0)) == 1,
                     groups: struct_array(pkg, &np, "m_Branches").iter().map(|b| b.object("m_pStoryGroup").filter(|o| *o != 0).map(|o| pkg.obj_name(o).to_string()).unwrap_or_default()).collect(),
                 },
-                "DisConv_TimeLimit" => BarkStep::TimeLimit(np.float("m_fTimeLimitInSeconds").unwrap_or(0.0)),
+                "DisConv_TimeLimit" => {
+                    let secs = np.float("m_fTimeLimitInSeconds").unwrap_or(TIME_LIMIT);
+                    if np.bool("m_bApplyGlobally").unwrap_or(true) { BarkStep::TimeLimit(secs) } else { BarkStep::TimeLimitOwn(secs) }
+                }
                 "DisConv_CheckStoryFlag" => match np.get("m_StoryFlag") {
                     Some(Value::Guid(g)) => BarkStep::Branch(crate::format::KBranch::StoryFlag(format!("{:08x}{:08x}{:08x}{:08x}", g[0], g[1], g[2], g[3]))),
                     _ => BarkStep::Pass,
                 },
-                c => match branch_of(pkg, c, &np) {
+                "DisConv_KismetActivateRemoteEvent" => match np.get("m_EventName") {
+                    Some(Value::Name(e)) | Some(Value::Str(e)) => BarkStep::Output(e.clone()),
+                    _ => BarkStep::Pass,
+                },
+                "DisConversation" => BarkStep::Conversation(pkg.obj_path(n)),
+                "DisConv_ConversationRef" => match next_node(pkg, &np).filter(|c| pkg.class_name(*c) == "DisConversation") {
+                    Some(c) => BarkStep::Conversation(pkg.obj_path(c)),
+                    None => BarkStep::Pass,
+                },
+                "DisConv_TryFallbackTree" => BarkStep::Fallback,
+                "DisConv_ConversationFired" | "DisConv_HadConversation" => match np.object("m_pConversation").filter(|c| *c > 0) {
+                    Some(c) => BarkStep::Branch(crate::format::KBranch::Fired(pkg.obj_path(c))),
+                    None => BarkStep::Pass,
+                },
+                "DisConv_CompareDarknessLevel" => BarkStep::Darkness(np.int("m_LevelToCompare").unwrap_or(0)),
+                "DisConv_SetStoryFlag" => match np.get("m_StoryFlag") {
+                    Some(Value::Guid(g)) => BarkStep::SetFlag(format!("{:08x}{:08x}{:08x}{:08x}", g[0], g[1], g[2], g[3])),
+                    _ => BarkStep::Pass,
+                },                c => match branch_of(pkg, c, &np) {
                     Some(b) => BarkStep::Branch(b),
                     None => BarkStep::Pass,
                 },
@@ -1156,7 +1180,9 @@ pub fn bark_voice(pkg: &Package, voice: i32) -> Option<crate::format::BarkVoice>
                 }
             }
         }
-        if !lines.is_empty() {
+        use crate::format::BarkStep;
+        let speaks = nodes.iter().any(|n| matches!(n.step, BarkStep::Output(_) | BarkStep::Conversation(_)));
+        if !lines.is_empty() || speaks || level {
             match out.hooks.iter_mut().find(|x| x.hook == hook) {
                 Some(x) => {
                     // (a second node of the same hook: its lines after the first's)
@@ -1185,12 +1211,41 @@ pub fn bark_voice(pkg: &Package, voice: i32) -> Option<crate::format::BarkVoice>
                     } else {
                         Vec::new()
                     };
-                    out.hooks.push(BarkHook { hook, lines, reach, class, by_output, nodes, roots, links })
+                    // (the classes' own distances, a suspicion's as roshan's r614/blink research
+                    // read it, 0x00cb5b50)
+                    let f = |k: &str, d: f32| hp.float(k).unwrap_or(d) * crate::xform::UNIT;
+                    let near = match cls.as_str() {
+                        "DisConv_Hook_Distance" => Some([f("m_fCloseDistance", 200.0), f("m_fMediumDistance", 500.0), f("m_fFarDistance", 1000.0)]),
+                        "DisConv_Hook_SuspicionDist" => Some([f("m_fRadius", 500.0); 3]),
+                        _ => None,
+                    };
+                    out.hooks.push(BarkHook { hook, lines, reach, class, by_output, nodes, roots, links, near })
                 }
             }
         }
     }
-    (!out.hooks.is_empty()).then_some(out)
+    (level || !out.hooks.is_empty()).then_some(out)
+}
+
+/// The voices' own recordings of the conversations' lines (`BarkVoice::own`): the conversations
+/// name each line's first recording (`voice_events`), a shared tree's lines being recorded once
+/// for each voice speaking it.
+pub fn own_recordings(levels: &[Arc<Package>], trees: &[crate::format::KDialogTree], barks: &mut [crate::format::BarkVoice]) {
+    let said: HashSet<&str> = trees.iter().flat_map(|t| &t.conversations).flat_map(|c| &c.steps).filter_map(|s| if let crate::format::KDialogStep::Voice(e) = s { Some(e.as_str()) } else { None }).collect();
+    let voices = voice_events(levels);
+    for b in barks.iter_mut() {
+        b.own.clear();
+        let Some((pkg, i)) = levels.iter().find_map(|pkg| (1..=pkg.exports.len() as i32).find(|&i| pkg.class_name(i).starts_with("DisDialogVoiceData") && pkg.obj_path(i) == b.name).map(|i| (pkg, i))) else { continue };
+        let Some(vp) = read_props(pkg, i) else { continue };
+        for t in struct_array(pkg, &vp, "m_VoiceData") {
+            for l in struct_array(pkg, &t, "m_Blurbs") {
+                let (Some(Value::Guid(g)), Some(Value::Str(e))) = (l.get("m_GUID"), l.get("m_AkEventName")) else { continue };
+                if let Some(first) = voices.get(g).and_then(|v| v.first()).filter(|f| *f != e && !e.is_empty() && said.contains(f.as_str())) {
+                    b.own.insert(first.clone(), e.clone());
+                }
+            }
+        }
+    }
 }
 
 /// The levels' objectives and their tasks, each once (the first package's), in the cook's order:
@@ -1606,7 +1661,47 @@ fn conversation(pkg: &Package, conv: i32, cp: &Props, voices: &HashMap<[u32; 4],
         blocking: flag("m_bIsBlocking", true),
         stop_for_notice: flag("m_bStopBlockingForAINotice", false),
         not_in_combat: flag("m_bNotWhenPlayerIsInCombat", false),
+        partner: partner_tree(pkg, cp),
     }
+}
+
+/// How long a time limit is where the data leaves it (s: `Default__DisConv_TimeLimit`).
+const TIME_LIMIT: f32 = 30.0;
+
+/// Who a node's speaker index is (`DisConversation.m_Speakers` of the conversation holding it):
+/// 0 the tree's own speaker, 1 the one who set it off, 2 the player, from 3 on a one-shot
+/// dialogue's `m_OtherSpeakers` in turn (`DisConv_OneShotSpeaker.m_iOneShotSpeaker`; unset, or
+/// past them, the player). A node outside a conversation goes by the class's first three.
+fn speaker_slot(pkg: &Package, node: &Props, i: i32) -> i32 {
+    let Some(cp) = node.object("m_pOwner").filter(|o| *o > 0 && pkg.class_name(*o) == "DisConversation").and_then(|o| read_props(pkg, o)) else { return i };
+    let speakers = struct_array(pkg, &cp, "m_Speakers");
+    let Some(s) = usize::try_from(i).ok().and_then(|i| speakers.get(i)) else { return i };
+    match s.get("m_Type") {
+        Some(Value::Enum(e)) if e == "ME_SPEAKER" => 0,
+        Some(Value::Enum(e)) if e == "INITIATOR_SPEAKER" => 1,
+        Some(Value::Enum(e)) if e == "PLAYER_SPEAKER" => 2,
+        _ => match s.object("m_pLinkedNode").filter(|o| *o > 0) {
+            Some(n) => match pkg.class_name(n).as_str() {
+                "DisConv_MeSpeaker" => 0,
+                "DisConv_InitiatorSpeaker" => 1,
+                "DisConv_OneShotSpeaker" => match read_props(pkg, n).and_then(|p| p.int("m_iOneShotSpeaker")).unwrap_or(-1) {
+                    k if k >= 0 => 3 + k,
+                    _ => 2,
+                },
+                _ => i,
+            },
+            None => i,
+        },
+    }
+}
+
+/// The tree the one who sets a conversation off must speak to take part (its
+/// `DisConv_InitiatorSpeaker.m_pInitiatorDialogTree`); none for one had without them.
+fn partner_tree(pkg: &Package, cp: &Props) -> Option<String> {
+    struct_array(pkg, cp, "m_Speakers")
+        .iter()
+        .filter_map(|s| s.object("m_pLinkedNode").filter(|o| *o > 0 && pkg.class_name(*o) == "DisConv_InitiatorSpeaker"))
+        .find_map(|n| read_props(pkg, n)?.object("m_pInitiatorDialogTree").filter(|o| *o != 0).map(|o| pkg.obj_path(o)))
 }
 
 /// What a random or in-turn branch goes by: `m_Branches` holds the random one's weights
@@ -1624,6 +1719,7 @@ fn branch_of(pkg: &Package, cls: &str, p: &Props) -> Option<crate::format::KBran
     };
     let links = struct_array(pkg, p, "m_OutputLinks").len();
     let flag = |k: &str, d: bool| p.bool(k).unwrap_or(d);
+    let slot = |k: &str| speaker_slot(pkg, p, p.int(k).unwrap_or(0));
     Some(match cls {
         "DisConv_RandomBranch" => KBranch::Random { weights: if weights.is_empty() { vec![50.0, 50.0] } else { weights }, unique: flag("m_bTryKeepUnique", true) },
         "DisConv_SequentialBranch" => KBranch::Sequential {
@@ -1639,10 +1735,10 @@ fn branch_of(pkg: &Package, cls: &str, p: &Props) -> Option<crate::format::KBran
         // (the speaker: slot 1 is the one who set it off)
         "DisConv_CheckSpeakerSuspicionLevel" => KBranch::Suspicion,
         "DisConv_SpeakerInStoryGroup" => KBranch::StoryGroup {
-            initiator: p.int("m_iSpeaker") == Some(1),
+            initiator: slot("m_iSpeaker") == 1,
             groups: struct_array(pkg, p, "m_Branches").iter().map(|b| b.object("m_pStoryGroup").filter(|o| *o != 0).map(|o| pkg.obj_name(o).to_string()).unwrap_or_default()).collect(),
         },
-        "DisConv_IsPossessed" => KBranch::Possessed { initiator: p.int("m_iSpeaker") == Some(1) },
+        "DisConv_IsPossessed" => KBranch::Possessed { initiator: slot("m_iSpeaker") == 1 },
         // (tasks and objectives by object path, as the objectives are cooked)
         "DisConv_CheckTaskState" => KBranch::TaskState(pkg.obj_path(p.object("m_pTask").filter(|o| *o != 0)?)),
         "DisConv_IsObjectiveComplete" => KBranch::ObjectiveDone(pkg.obj_path(p.object("m_pObjective").filter(|o| *o != 0)?)),
@@ -1650,13 +1746,13 @@ fn branch_of(pkg: &Package, cls: &str, p: &Props) -> Option<crate::format::KBran
         // (the speaker slots: 0 the tree's own, 1 the one who set it off, 2 the player)
         // (none to check: not seen, as the original's)
         "DisConv_SeenDialogLabel" => KBranch::Seen {
-            player: matches!(p.int("m_iSpeaker"), Some(1) | Some(2)),
+            player: matches!(slot("m_iSpeaker"), 1 | 2),
             conv: p.object("m_pConversation").filter(|o| *o > 0).map(|o| pkg.obj_path(o)).unwrap_or_default(),
             label: p.name("m_LabelToCheck").filter(|n| *n != "None").map(|n| n.to_string()).unwrap_or_default(),
         },
         "DisConv_HasInventoryItemEquipped" => KBranch::Equipped(p.object("m_pItemClass").filter(|o| *o != 0).map(|o| pkg.obj_name(o).to_string()).unwrap_or_default()),
         "DisConv_SpeakerHasTweaks" => KBranch::Tweaks {
-            initiator: matches!(p.int("m_iSpeaker"), Some(1) | Some(2)),
+            initiator: matches!(slot("m_iSpeaker"), 1 | 2),
             tweaks: struct_array(pkg, p, "m_Branches")
                 .iter()
                 .map(|b| (b.object("m_pTweaks").filter(|o| *o != 0).map(|o| pkg.obj_name(o).to_string()).unwrap_or_default(), b.bool("m_bExactMatch").unwrap_or(false)))
@@ -1671,14 +1767,14 @@ fn branch_of(pkg: &Package, cls: &str, p: &Props) -> Option<crate::format::KBran
             class: p.object("m_pItemClass").filter(|o| *o != 0).map(|o| pkg.obj_name(o).to_string()).unwrap_or_default(),
         },
         "DisConv_FactionBranch" => KBranch::Faction {
-            initiator: matches!(p.int("m_iSpeaker"), Some(1) | Some(2)),
+            initiator: matches!(slot("m_iSpeaker"), 1 | 2),
             factions: struct_array(pkg, p, "m_Branches").iter().map(|b| b.object("m_pFaction").filter(|o| *o != 0).map(|o| pkg.obj_name(o).to_string()).unwrap_or_default()).collect(),
         },
         "DisConv_SpawnerBranch" => KBranch::Spawner {
-            initiator: matches!(p.int("m_iSpeaker"), Some(1) | Some(2)),
+            initiator: matches!(slot("m_iSpeaker"), 1 | 2),
             spawners: obj_list(pkg, p, "m_Branches").into_iter().map(|o| if o != 0 { pkg.obj_name(o).to_string() } else { String::new() }).collect(),
         },
-        "DisConv_CheckSpeakerRelationship" => KBranch::Relationship { a: p.int("m_iSpeaker").unwrap_or(0), b: p.int("m_CompareSpeaker").unwrap_or(0) },
+        "DisConv_CheckSpeakerRelationship" => KBranch::Relationship { a: slot("m_iSpeaker"), b: slot("m_CompareSpeaker") },
         _ => return None,
     })
 }
@@ -1713,7 +1809,8 @@ fn walk_steps(pkg: &Package, start: Option<i32>, voices: &HashMap<[u32; 4], Vec<
             let p = read_props(pkg, n)?;
             return next_node(pkg, &p).filter(|c| pkg.class_name(*c) == "DisConversation").map(|c| pkg.obj_path(c));
         }
-        if !seen.insert(n) || steps.len() > 200 {
+        // (the guards' seventeen passing exchanges come to some 750 steps)
+        if !seen.insert(n) || steps.len() > 4000 {
             break;
         }
         let Some(p) = read_props(pkg, n) else { break };
@@ -1737,10 +1834,7 @@ fn walk_steps(pkg: &Package, start: Option<i32>, voices: &HashMap<[u32; 4], Vec<
                     _ => None,
                 };
                 if text.is_some() || event.is_some() {
-                    let speaker = match p.get("m_iSpeaker") {
-                        Some(Value::Int(i)) => *i,
-                        _ => 0,
-                    };
+                    let speaker = speaker_slot(pkg, &p, p.int("m_iSpeaker").unwrap_or(0));
                     let (radius, main) = reach_of(&p);
                     if (radius, main) != (30.0, true) {
                         steps.push(KDialogStep::Reach(radius, main));
@@ -1794,7 +1888,7 @@ fn walk_steps(pkg: &Package, start: Option<i32>, voices: &HashMap<[u32; 4], Vec<
                     None
                 };
                 steps.push(KDialogStep::LookAt {
-                    speaker: (cls == "DisConv_PlayerLookAtSpeaker").then(|| p.int("m_iSpeakerToLookAt").unwrap_or(-1)),
+                    speaker: (cls == "DisConv_PlayerLookAtSpeaker").then(|| speaker_slot(pkg, &p, p.int("m_iSpeakerToLookAt").unwrap_or(-1))),
                     at,
                     blend: p.float("m_fBlendTime").unwrap_or(0.4),
                     limits: constrained.then(|| [lc.float("m_fMaxYawDelta").unwrap_or(0.0), lc.float("m_fMaxPitchDelta").unwrap_or(0.0)]),
@@ -1890,4 +1984,54 @@ fn walk_steps(pkg: &Package, start: Option<i32>, voices: &HashMap<[u32; 4], Vec<
         node = if cls == "DisConversation" { None } else { next_node(pkg, &p) };
     }
     None
+}
+
+/// Where a level's object stands (`Location`, Bevy space).
+fn place_of(p: &Props) -> [f32; 3] {
+    crate::xform::ue_point(p.vector("Location").unwrap_or([0.0; 3]))
+}
+
+/// The spawners with a voice of the level's own (`m_pDialogVoiceData`): each its name and place,
+/// and that voice's package (of `levels`) and object. For giving them to a cooked map.
+pub fn spawner_voices(levels: &[Arc<Package>]) -> Vec<(String, [f32; 3], usize, i32)> {
+    let mut out = Vec::new();
+    for (pi, pkg) in levels.iter().enumerate() {
+        for i in 1..=pkg.exports.len() as i32 {
+            if !pkg.class_name(i).ends_with("Spawner") {
+                continue;
+            }
+            let Some(p) = read_props(pkg, i) else { continue };
+            let Some(v) = p.object("m_pDialogVoiceData").filter(|v| *v != 0) else { continue };
+            let at = if v > 0 {
+                Some((pi, v))
+            } else {
+                let path = pkg.obj_path(v);
+                levels.iter().enumerate().find_map(|(k, l)| (1..=l.exports.len() as i32).find(|&e| l.class_name(e).starts_with("DisDialogVoiceData") && l.obj_path(e) == path).map(|e| (k, e)))
+            };
+            if let Some((k, e)) = at {
+                out.push((pkg.obj_name(i).to_string(), place_of(&p), k, e));
+            }
+        }
+    }
+    out
+}
+
+/// The one-shot dialogues some of whose further speakers have no character attached: each its
+/// actor's name and place, and which of them do. For a cooked map whose lists left those out.
+pub fn one_shots_with_gaps(levels: &[Arc<Package>]) -> Vec<(String, [f32; 3], Vec<bool>)> {
+    let mut out = Vec::new();
+    for pkg in levels {
+        for i in 1..=pkg.exports.len() as i32 {
+            let cls = pkg.class_name(i);
+            if !(cls.starts_with("DisDialogOneShot") || cls.starts_with("DisDLC06DialogOneShot")) {
+                continue;
+            }
+            let Some(p) = read_props(pkg, i) else { continue };
+            let has: Vec<bool> = struct_array(pkg, &p, "m_OtherSpeakers").iter().map(|s| s.object("m_pAttachedActor").is_some_and(|a| a > 0)).collect();
+            if has.iter().any(|h| !h) {
+                out.push((pkg.obj_name(i).to_string(), place_of(&p), has));
+            }
+        }
+    }
+    out
 }

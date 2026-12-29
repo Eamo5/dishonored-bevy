@@ -18,7 +18,7 @@ impl Plugin for BarksPlugin {
         app.add_message::<Subtitle>()
             .init_resource::<BarkMan>()
             .init_resource::<BarkMemory>()
-            .add_systems(Update, npc_barks.run_if(in_state(GameState::InGame)));
+            .add_systems(Update, (npc_barks, bark_effects).chain().run_if(in_state(GameState::InGame)));
     }
 }
 
@@ -96,14 +96,16 @@ pub struct BarkState {
     shot: f32,
     /// the dead walls, pylons and towers it has remarked on (`security::Devices`' list)
     broken_seen: Vec<usize>,
-    /// the one Corvo possesses within reach of it (as last seen)
-    host_near: bool,
 }
 
 /// A guard this near (m) one of its walls, pylons or towers gone dead remarks on it.
 const BROKEN_REACH: f32 = 5.0;
-/// One this near (m) Corvo in someone else's body, before it, asks after them.
-const APPROACH_REACH: f32 = 3.0;
+/// A character says nothing of its rounds till this long after anything else took it (s: the
+/// patrol's and the guard's `m_fBarkInhibitionDuration`).
+const BARK_INHIBITION: f32 = 12.0;
+/// The hooks someone else coming near sets off: a friend or not (`DisConv_Hook_Distance`), and
+/// one of its side on its rounds (`DisConv_Hook_SuspicionDist`).
+const PASSING: [&str; 3] = ["FRIEND_APPROACHES", "NEUTRAL_APPROACHES", "PATROL_MISC_GROUP"];
 
 /// The barks' manager (`DisConvGlobalMan`, as roshan's r614/blink research decoded it): each
 /// frame's requests, by fire group and by whether the speaker is near (loud) or far (quiet),
@@ -118,6 +120,9 @@ struct BarkMan {
     locked: HashMap<(u8, bool), f32>,
     /// when a speaker may say a hook again (its row's refire, a random time between its two)
     next: HashMap<(Entity, String), f32>,
+    /// how near someone was to a speaker when its hook last looked (speaker, the other, which of
+    /// `PASSING`)
+    near: HashMap<(Entity, Entity, u8), f32>,
 }
 
 /// A line playing: its speaker, fire group, list, whether Corvo set it off (its initiator),
@@ -129,13 +134,17 @@ struct Firing {
     corvo: bool,
     flags: u32,
     until: f32,
+    /// a conversation it led to: its speaker's spawner, playing as long as that does
+    talk: Option<u32>,
 }
 
-/// A bark asked for this frame: its speaker and the hook its voice has (index), the fire
-/// group, list, initiator, flags and refire of the hook, how far it is, and what the walk needs.
+/// A bark asked for this frame: its speaker and the hook its voices have (each voice, the level's
+/// own first, and the hook's index), the fire group, list, initiator (another character, or
+/// Corvo), flags and refire of the hook, how far it is, and what the walk needs.
 struct Request {
     who: Entity,
-    hook: usize,
+    hooks: Vec<(u32, usize)>,
+    with: Option<usize>,
     group: u8,
     quiet: bool,
     corvo: bool,
@@ -239,21 +248,109 @@ fn sight_range(level: &LevelInfo, npc: &Npc) -> f32 {
 #[derive(Resource, Default)]
 pub struct BarkMemory {
     branches: HashMap<(u32, usize, usize, Option<Entity>), crate::kismet::BranchState>,
-    passed: HashMap<(Entity, u32, usize, usize), f32>,
+    passed: HashMap<(Option<Entity>, u32, usize, usize), f32>,
+    /// what this frame's barks came to besides their lines, the scripts' to act on: the
+    /// speaker's spawner and what
+    came: Vec<(u32, Came)>,
+    /// a voice's hook as the first voice speaking the same tree has it: their graphs are the one,
+    /// and what counts for whoever speaks it is kept under that
+    shared: HashMap<(u32, usize), (u32, usize)>,
+}
+
+/// What a bark's graph came to besides a line.
+enum Came {
+    /// an output of its tree (object path): its name
+    Output(String, String),
+    /// a story flag set
+    Flag(String),
+    /// a conversation of its tree with the one who set it off (its spawner): the tree's path, the
+    /// conversation's
+    Talk(String, String, Option<u32>),
+}
+
+/// What a bark's graph says.
+#[derive(Debug, PartialEq, Clone)]
+enum Said {
+    Line(usize),
+    Talk(String),
+    /// its walk given up to the character's next tree
+    Fallback,
+    Nothing,
+}
+
+/// Who speaks a bark, as its graph asks: whether it suspects anything, its story group, its
+/// tweaks, how it stands to a fight, its faction, how it takes Corvo, and its script actor.
+struct Speaker<'a> {
+    e: Entity,
+    suspicious: bool,
+    group: &'a str,
+    tweaks: &'a [String],
+    status: u8,
+    faction: &'a str,
+    relation: u8,
+    actor: Option<u32>,
+}
+
+/// Another character who set a bark off, as its graph asks (none: Corvo).
+#[derive(Clone, Default)]
+struct SetOff<'a> {
+    group: &'a str,
+    tweaks: &'a [String],
+    faction: &'a str,
+    possessed: bool,
+    /// how the speaker takes it: 0 an ally, 1 neither, 2 an enemy
+    relation: u8,
+}
+
+/// Someone standing about, for the barks others set off.
+struct Stander {
+    e: Entity,
+    at: Vec3,
+    faction: String,
+    fighting: bool,
+    /// on its rounds or standing guard, unaware
+    calm: bool,
+    group: String,
+    npc_type: Option<u32>,
+    spawner: u32,
 }
 
 /// The line a bark's graph says now, walked from its output `out` as the original walks a
 /// hook's graph: weighted random and in-turn branches as the conversations' are, the speaker's
 /// suspicion, who it is (the one who set it off being Corvo, or what he possesses),
-/// time limits, the story's state. Its voice and hook are `key`. None: it says nothing.
+/// time limits, the story's state. Its voice and hook are `key`. The outputs and flags it comes
+/// to on the way go into `raised` (flags as `Came::Flag`, outputs with no tree yet); the time
+/// limits passed count only once it says something.
 #[allow(clippy::too_many_arguments)]
-fn walk_bark(bark: &dhcook::format::BarkHook, key: (u32, usize), out: usize, (e, suspicious, group, tweaks): (Entity, bool, &str, &[String]), (status, faction, relation): (u8, &str, u8), vm: Option<&crate::kismet::Vm>, mem: &mut BarkMemory, now: f32) -> Option<usize> {
+fn walk_bark(bark: &dhcook::format::BarkHook, key: (u32, usize), out: usize, by: &Speaker, with: Option<&SetOff>, vm: Option<&crate::kismet::Vm>, mem: &mut BarkMemory, raised: &mut Vec<Came>, now: f32) -> Said {
+    let mut passed = Vec::new();
+    let said = follow_bark(bark, key, out, by, with, vm, mem, raised, &mut passed, now).unwrap_or(Said::Nothing);
+    if matches!(said, Said::Line(_) | Said::Talk(_)) || !raised.is_empty() {
+        mem.passed.extend(passed.into_iter().map(|k| (k, now)));
+    }
+    said
+}
+
+#[allow(clippy::too_many_arguments)]
+fn follow_bark(bark: &dhcook::format::BarkHook, key: (u32, usize), out: usize, by: &Speaker, with: Option<&SetOff>, vm: Option<&crate::kismet::Vm>, mem: &mut BarkMemory, raised: &mut Vec<Came>, passed: &mut Vec<(Option<Entity>, u32, usize, usize)>, now: f32) -> Option<Said> {
     use dhcook::format::{BarkStep, KBranch};
+    let &Speaker { e, suspicious, group, tweaks, status, faction, relation, actor } = by;
     let mut node = *bark.roots.get(out)?;
     for _ in 0..64 {
         let n = bark.nodes.get(usize::try_from(node).ok()?)?;
         let k = match &n.step {
-            BarkStep::Line(i) => return Some(*i as usize),
+            BarkStep::Line(i) => return Some(Said::Line(*i as usize)),
+            BarkStep::Conversation(c) => return Some(Said::Talk(c.clone())),
+            BarkStep::Fallback => return Some(Said::Fallback),
+            BarkStep::Output(name) => {
+                raised.push(Came::Output(String::new(), name.clone()));
+                n.outs.iter().position(|o| *o >= 0)?
+            }
+            BarkStep::SetFlag(f) => {
+                raised.push(Came::Flag(f.clone()));
+                n.outs.iter().position(|o| *o >= 0)?
+            }
+            BarkStep::Darkness(level) => crate::kismet::darkness_branch(vm.map(|v| v.darkness).unwrap_or(0), *level),
             BarkStep::Branch(b @ (KBranch::Random { .. } | KBranch::Sequential { .. } | KBranch::Shuffled { .. })) => {
                 let owner = matches!(b, KBranch::Sequential { global: false, .. } | KBranch::Shuffled { global: false, .. }).then_some(e);
                 let st = mem.branches.entry((key.0, key.1, node as usize, owner)).or_default();
@@ -265,23 +362,37 @@ fn walk_bark(bark: &dhcook::format::BarkHook, key: (u32, usize), out: usize, (e,
             // (how it stands to a fight, and its faction: its own)
             BarkStep::Branch(KBranch::CombatStatus) => status as usize,
             // (how it takes Corvo, set off by him or asked of the player: two of the same, allies)
-            BarkStep::Branch(KBranch::Relationship { a, b }) => if a == b || (*a != 0 && *b != 0) { 0 } else { relation as usize },
+            BarkStep::Branch(KBranch::Relationship { a, b }) => if a == b || (*a != 0 && *b != 0) { 0 } else { with.filter(|_| *a == 1 || *b == 1).map(|w| w.relation).unwrap_or(relation) as usize },
+            // (another character set it off: who that one is)
+            BarkStep::Branch(KBranch::Possessed { initiator: true }) if with.is_some() => with.is_some_and(|w| w.possessed) as usize,
+            BarkStep::Branch(KBranch::Tweaks { initiator: true, tweaks: list }) if with.is_some() => {
+                let own = with.map(|w| w.tweaks).unwrap_or(&[]);
+                list.iter().position(|(t, exact)| if *exact { own.first() == Some(t) || own.last() == Some(t) } else { own.contains(t) }).unwrap_or(list.len())
+            }
+            BarkStep::Branch(KBranch::Faction { initiator: true, factions }) if with.is_some() => {
+                let own = with.map(|w| w.faction).unwrap_or("");
+                factions.iter().position(|f| !own.is_empty() && f.eq_ignore_ascii_case(own)).unwrap_or(factions.len())
+            }
             BarkStep::Branch(KBranch::Faction { initiator: false, factions }) => factions.iter().position(|f| !faction.is_empty() && f.eq_ignore_ascii_case(faction)).unwrap_or(factions.len()),
             // (the story's state: a flag, a conversation had, a task; what Corvo holds; not so
             // without the scripts)
-            BarkStep::Branch(b) => vm.and_then(|v| v.condition(b, None)).unwrap_or(0),
+            BarkStep::Branch(b) => vm.and_then(|v| v.condition(b, actor)).unwrap_or(0),
             BarkStep::Suspicion => suspicious as usize,
             BarkStep::StoryGroup { initiator, groups } => {
                 // (the one who set it off: Corvo, in no group unless he possesses something)
-                let who = if *initiator { vm.and_then(|v| v.player_group.as_deref()).unwrap_or("") } else { group.rsplit('.').next().unwrap_or("") };
+                let who = match with.filter(|_| *initiator) {
+                    Some(w) => w.group,
+                    None if *initiator => vm.and_then(|v| v.player_group.as_deref()).unwrap_or(""),
+                    None => group.rsplit('.').next().unwrap_or(""),
+                };
                 groups.iter().position(|g| !who.is_empty() && g == who).unwrap_or(groups.len())
             }
-            BarkStep::TimeLimit(secs) => {
-                let at = (e, key.0, key.1, node as usize);
+            BarkStep::TimeLimit(secs) | BarkStep::TimeLimitOwn(secs) => {
+                let at = (matches!(n.step, BarkStep::TimeLimitOwn(_)).then_some(e), key.0, key.1, node as usize);
                 if mem.passed.get(&at).is_some_and(|t| now - t <= *secs) {
                     1
                 } else {
-                    mem.passed.insert(at, now);
+                    passed.push(at);
                     0
                 }
             }
@@ -319,10 +430,11 @@ fn npc_barks(
     // (game data from before the manager's rules: the tweak's own figures)
     let max_d = if rules.max_distance > 0.0 { rules.max_distance } else { 50.0 };
     let loud_d = if rules.loud_distance > 0.0 { rules.loud_distance } else { 20.0 };
-    // lines ended: their groups' lists shut a while
+    // lines ended: their groups' lists shut a while (a conversation's when it is over)
+    let talking = vm.as_ref().map(|v| v.conversing()).unwrap_or_default();
     let mut ended = Vec::new();
     man.firing.retain(|f| {
-        let on = f.until > now;
+        let on = f.until > now || f.talk.is_some_and(|s| talking.contains(&s));
         if !on {
             ended.push((f.group, f.quiet));
         }
@@ -339,11 +451,22 @@ fn npc_barks(
     // (who a bolt or bullet struck this frame)
     let shot: Vec<Entity> = hits.read().filter(|h| matches!(h.kind, HitKind::Bolt | HitKind::Bullet | HitKind::ExplosiveBullet | HitKind::ExplosiveBolt)).map(|h| h.npc).collect();
     // (who stands where, for the barks said in a group: those of one side within reach)
-    let standing: Vec<(Entity, Vec3, String, bool)> = npcs.iter().filter(|(_, n, ..)| !n.is_down()).map(|(e, n, t, ..)| (e, t.translation, n.faction.clone(), n.alert == Alert::Combat)).collect();
+    let standing: Vec<Stander> = npcs
+        .iter()
+        .filter(|(_, n, ..)| !n.is_down())
+        .map(|(e, n, t, ..)| Stander {
+            e,
+            at: t.translation,
+            faction: n.faction.clone(),
+            fighting: n.alert == Alert::Combat,
+            calm: n.alert == Alert::Unaware && matches!(n.mode, Mode::Idle | Mode::Patrol | Mode::Return),
+            group: n.story_group.rsplit('.').next().unwrap_or("").to_string(),
+            npc_type: n.npc_type,
+            spawner: n.spawner,
+        })
+        .collect();
     // (and the bodies: dead or knocked out)
     let bodies: Vec<(Vec3, bool)> = npcs.iter().filter(|(_, n, ..)| n.is_down()).map(|(_, n, t, ..)| (t.translation, n.mode == Mode::Dead)).collect();
-    // (the one Corvo possesses, a person: its faction)
-    let host = possession.host.filter(|_| possession.body.is_none()).and_then(|h| npcs.get(h).ok().map(|(_, n, ..)| (h, n.faction.clone())));
     for (e, npc, t, state, anim, clips, speaking, distracted) in &mut npcs {
         let Some(mut st) = state else {
             if log {
@@ -381,11 +504,14 @@ fn npc_barks(
                 act_seen: npc.act.1,
                 shot: 10.0,
                 broken_seen: Vec::new(),
-                host_near: false,
             });
             continue;
         };
-        let Some(voice) = npc.voice.and_then(|v| level.scene.barks.get(v as usize)) else { continue };
+        // (the level's own voice for it first, then its everyday one)
+        let voices: Vec<(u32, &dhcook::format::BarkVoice)> = [npc.level_voice, npc.voice].into_iter().flatten().filter_map(|v| Some((v, level.scene.barks.get(v as usize)?))).collect();
+        if voices.is_empty() {
+            continue;
+        }
         st.next_chatter -= dt;
         st.since += dt;
         st.shot = if shot.contains(&e) { 0.0 } else { st.shot + dt };
@@ -394,9 +520,9 @@ fn npc_barks(
             st.next_chatter = st.next_chatter.min(WEEP_BARK[1]);
         }
         let d = t.translation.distance(pt.translation);
-        let grouped = standing.iter().any(|(o, at, f, _)| *o != e && *f == npc.faction && at.distance(t.translation) < GROUP_REACH);
+        let grouped = standing.iter().any(|s| s.e != e && s.faction == npc.faction && s.at.distance(t.translation) < GROUP_REACH);
         // (others of its side within call: not yet fighting, or fighting already)
-        let allies = |fighting: bool| standing.iter().any(|(o, at, f, c)| *o != e && *f == npc.faction && *c == fighting && at.distance(t.translation) < HELP_REACH);
+        let allies = |fighting: bool| standing.iter().any(|s| s.e != e && s.faction == npc.faction && s.fighting == fighting && s.at.distance(t.translation) < HELP_REACH);
         // fighting Corvo out of its reach: no way to him over the navigation mesh (him up on a
         // ledge or a roof, or down where it can't follow; the original's reachability, a path
         // to him, as roshan's r614/blink research read it). Its taunts come after a moment and
@@ -619,12 +745,7 @@ fn npc_barks(
             st.next_chatter = WEEP_BARK[0] + rand::random::<f32>() * (WEEP_BARK[1] - WEEP_BARK[0]);
             let moving = npc.velocity.with_y(0.0).length() > 0.3;
             want = Some(if moving { &["WEEP_FOLLOWING", "WEEP_MOAN"] } else { &["WEEP_STAND_STILL_WEEPING", "WEEP_MOAN"] });
-        } else if let Some((_, faction)) = host.as_ref().filter(|(h, _)| *h != e && !down && npc.alert == Alert::Unaware && d < APPROACH_REACH && !st.host_near && npc.forward().dot((pt.translation - t.translation).with_y(0.0).normalize_or_zero()) > 0.3) {
-            // Corvo in someone come up to it, a friend's or not (`DDH_FRIEND_APPROACHES`,
-            // `DDH_NEUTRAL_APPROACHES`: "You feelin' alright? You don't look so good.", 150
-            // voices, its `Hook_Distance`; our reading of who sets it off; none said before)
-            let friend = *faction == npc.faction || level.scene.allies.get(&npc.faction).is_some_and(|a| a.iter().any(|f| f == faction));
-            want = Some(if friend { &["FRIEND_APPROACHES"] } else { &["NEUTRAL_APPROACHES"] });
+
         } else if let Some(dev) = (!down && npc.alert == Alert::Unaware && matches!(npc.mode, Mode::Patrol | Mode::Idle | Mode::Return))
             .then(|| devices.starved_near(t.translation, BROKEN_REACH))
             .flatten()
@@ -635,16 +756,48 @@ fn npc_barks(
             // before; once a device, our reading of when)
             st.broken_seen.push(dev);
             want = Some(&["NOTICE_BROKEN_STUFF"]);
-        } else if !down && st.next_chatter <= 0.0 {
-            st.next_chatter = if npc.alert == Alert::Combat { 6.0 + rand::random::<f32>() * 8.0 } else { 15.0 + rand::random::<f32>() * 30.0 };
-            want = match npc.alert {
-                // (the patrol's chatter: `PATROL_MISC`, with others of its side about its group's)
-                Alert::Unaware if d < 12.0 && grouped => Some(&["PATROL_MISC_GROUP", "PATROL_MISC"]),
-                Alert::Unaware if d < 12.0 => Some(&["PATROL_MISC"]),
-                _ => None,
-            };
         }
-        st.host_near = host.as_ref().is_some_and(|(h, _)| *h != e) && d < APPROACH_REACH;
+        // someone come near it, on its rounds or standing guard: another of its side or allied,
+        // or neither, a person Corvo is in among them ("You feelin' alright? You don't look so
+        // good."), or one on its own rounds (`PATROL_MISC_GROUP`: two guards passing chat). Each
+        // hook minds how near the other was when it last looked, and is asked as that one comes
+        // within its reach
+        let calm = !down && npc.alert == Alert::Unaware && matches!(npc.mode, Mode::Idle | Mode::Patrol | Mode::Return);
+        if npc.arms.plague.is_none() && !calm {
+            st.next_chatter = BARK_INHIBITION;
+        }
+        let mut with: Option<usize> = None;
+        if want.is_none() && calm && d < max_d && npc.arms.plague.is_none() {
+            // (the last its rounds' own: not looked for till those are its own again)
+            let own = if st.next_chatter <= 0.0 { 3 } else { 2 };
+            'passing: for (pi, hook) in PASSING.iter().enumerate().take(own) {
+                if man.next.get(&(e, hook.to_string())).is_some_and(|at| *at > now) {
+                    continue;
+                }
+                let Some(b) = voices.iter().find_map(|(_, v)| v.hooks.iter().find(|x| x.hook == *hook)) else { continue };
+                let Some(edges) = b.near else { continue };
+                for (oi, o) in standing.iter().enumerate().filter(|(_, o)| o.e != e && o.at.distance_squared(t.translation) < edges[2] * edges[2]) {
+                    let relation = crate::npc::relation(Some(&level.scene), &npc.faction, &o.faction);
+                    if relation == 2 || pi == 0 && relation != 1 || pi == 1 && relation == 1 || pi == 2 && !o.calm {
+                        continue;
+                    }
+                    let linked = [0, 1, 2].map(|k| b.roots.get(k).is_some_and(|r| *r >= 0) || pi == 2);
+                    let near = man.near.entry((e, o.e, pi as u8)).or_insert(f32::MAX);
+                    let Some(k) = crate::kismet::approach_band(near, o.at.distance(t.translation), edges, linked) else { continue };
+                    want = Some(std::slice::from_ref(&PASSING[pi]));
+                    with = Some(oi);
+                    if pi < 2 {
+                        out_hint = Some(k);
+                    }
+                    break 'passing;
+                }
+            }
+            // (else its own mutter, asked for all the while and paced by the manager:
+            // `PATROL_MISC`'s refire, 5-12 s)
+            if want.is_none() && st.next_chatter <= 0.0 {
+                want = Some(&["PATROL_MISC"]);
+            }
+        }
         st.alert = npc.alert;
         st.swinging = npc.attack_t.is_some();
         st.attn = npc.attn_level;
@@ -679,7 +832,13 @@ fn npc_barks(
             continue;
         }
         let Some(hooks) = want else { continue };
-        let Some((hi, bark)) = hooks.iter().find_map(|h| voice.hooks.iter().enumerate().find(|(_, x)| x.hook == *h)) else {
+        // (the first of them a voice of its has: in the level's own for it, then its everyday one)
+        let found = hooks.iter().find_map(|h| {
+            let all: Vec<(u32, usize)> = voices.iter().filter_map(|(v, b)| Some((*v, b.hooks.iter().position(|x| x.hook == *h)?))).collect();
+            let (v, i) = *all.first()?;
+            Some((level.scene.barks[v as usize].hooks.get(i)?, all))
+        });
+        let Some((bark, all)) = found else {
             if trace {
                 info!("bark trace {} {hooks:?}: its voice has none", npc.name);
             }
@@ -697,7 +856,7 @@ fn npc_barks(
             Some(f) => flags & INTERRUPTS != 0 && f.flags & NOT_INTERRUPTIBLE == 0,
             // (mid-line in a conversation or the scripts: a conversation outranks a bark, which
             // takes the speaker only if it interrupts)
-            None => !speaking || flags & INTERRUPTS != 0,
+            None => !speaking && !talking.contains(&npc.spawner) || flags & INTERRUPTS != 0,
         };
         let shut = man.locked.get(&(group, quiet)).is_some_and(|until| *until > now);
         let again = man.next.get(&(e, bark.hook.clone())).is_some_and(|at| *at > now);
@@ -749,7 +908,7 @@ fn npc_barks(
         } else {
             out_hint.or_else(|| hook_output(&bark.class, &npc))
         };
-        requests.push(Request { who: e, hook: hi, group, quiet, corvo, flags, refire, d, out });
+        requests.push(Request { who: e, hooks: all, with, group, quiet, corvo, flags, refire, d, out });
     }
     // the manager's turn: the groups from the most important down, near then far; each group's
     // requests by weight (nearer first, a little random), while the group has room (its cap
@@ -792,20 +951,23 @@ fn npc_barks(
                     continue;
                 }
                 let Ok((e, npc, t, ..)) = npcs.get(r.who) else { continue };
-                let Some(voice) = npc.voice.and_then(|v| level.scene.barks.get(v as usize)) else { continue };
-                let Some(bark) = voice.hooks.get(r.hook) else { continue };
+                let hook_at = |(v, i): (u32, usize)| level.scene.barks.get(v as usize).and_then(|b| Some((b, b.hooks.get(i)?)));
+                let Some(&first) = r.hooks.first() else { continue };
+                let Some((mut voice, mut bark)) = hook_at(first) else { continue };
                 let d = t.translation.distance(pt.translation);
                 // the hook node's output for what it knows, walked to a line (or to nothing
                 // said); without its graph, a line of that output's
                 let out_k = r.out;
-                let line = if bark.nodes.is_empty() {
+                let mut raised = Vec::new();
+                let said = if bark.nodes.is_empty() && !bark.lines.is_empty() {
                     let pool: Vec<usize> = match out_k.and_then(|k| bark.by_output.get(k)).filter(|o| !o.is_empty()) {
                         Some(o) => o.iter().map(|i| *i as usize).filter(|i| *i < bark.lines.len()).collect(),
                         None => (0..bark.lines.len()).collect(),
                     };
-                    (!pool.is_empty()).then(|| pool[rand::random_range(0..pool.len())])
+                    if pool.is_empty() { Said::Nothing } else { Said::Line(pool[rand::random_range(0..pool.len())]) }
                 } else {
-                    let tweaks = npc.npc_type.and_then(|i| level.scene.npc_types.get(i as usize)).map(|ty| ty.lineage.as_slice()).unwrap_or(&[]);
+                    let lineage = |t: Option<u32>| t.and_then(|i| level.scene.npc_types.get(i as usize)).map(|ty| ty.lineage.as_slice()).unwrap_or(&[]);
+                    let tweaks = lineage(npc.npc_type);
                     // (`eDisConvCombatStatus`: fighting, noticing, panicking, else)
                     let status = match npc.mode {
                         _ if npc.is_down() => 0,
@@ -815,8 +977,81 @@ fn npc_barks(
                         _ => 3,
                     };
                     let faction = npc.faction.rsplit('.').next().unwrap_or("");
-                    walk_bark(bark, (npc.voice.unwrap_or(0), r.hook), out_k.unwrap_or(0), (e, npc.suspecting, &npc.story_group, tweaks), (status, faction, crate::npc::relation_to_corvo(npc, Some(&*level))), vm.as_deref(), &mut memory, now)
+                    let actor = vm.as_ref().and_then(|v| v.actor_of_spawner(npc.spawner));
+                    let speaker = Speaker { e, suspicious: npc.suspecting, group: &npc.story_group, tweaks, status, faction, relation: crate::npc::relation_to_corvo(npc, Some(&*level)), actor };
+                    // (another character set it off: its own tweak's name, then those it comes from)
+                    let other = r.with.and_then(|k| standing.get(k));
+                    let own: Vec<String> = other.map(|o| npcs.get(o.e).ok().map(|(_, n, ..)| n.pawn.rsplit('.').next().unwrap_or("").to_string()).into_iter().chain(lineage(o.npc_type).iter().cloned()).collect()).unwrap_or_default();
+                    let set_off = other.map(|o| SetOff {
+                        group: &o.group,
+                        tweaks: &own,
+                        faction: o.faction.rsplit('.').next().unwrap_or(""),
+                        possessed: possession.host == Some(o.e),
+                        relation: match crate::npc::relation(Some(&level.scene), &npc.faction, &o.faction) {
+                            1 => 0,
+                            2 => 2,
+                            _ => 1,
+                        },
+                    });
+                    // its trees in turn, the next only where the walk gives way to it
+                    let mut said = Said::Nothing;
+                    for (k, &at) in r.hooks.iter().enumerate() {
+                        let Some((v, b)) = hook_at(at) else { continue };
+                        (voice, bark) = (v, b);
+                        let from = if k == 0 { out_k } else { out_k.filter(|_| r.with.is_some()).or_else(|| hook_output(&b.class, npc)) };
+                        // (what counts for whoever speaks its tree: kept under the first voice of it)
+                        let key = *memory.shared.entry(at).or_insert_with(|| {
+                            let all = level.scene.barks.iter().enumerate().filter(|(_, o)| o.tree == v.tree);
+                            all.filter_map(|(i, o)| Some((i as u32, o.hooks.iter().position(|x| x.hook == b.hook && x.nodes.len() == b.nodes.len())?))).next().unwrap_or(at)
+                        });
+                        said = walk_bark(b, key, from.unwrap_or(0), &speaker, set_off.as_ref(), vm.as_deref(), &mut memory, &mut raised, now);
+                        for c in raised.drain(..) {
+                            let c = if let Came::Output(_, name) = c { Came::Output(v.tree.clone(), name) } else { c };
+                            memory.came.push((npc.spawner, c));
+                        }
+                        if said != Said::Fallback {
+                            break;
+                        }
+                    }
+                    said
                 };
+                // a conversation of its tree, with the one who set it off: had if it can be now
+                let can = match &said {
+                    Said::Talk(conv) => vm.as_ref().is_some_and(|v| v.can_converse(npc.spawner, r.with.and_then(|k| standing.get(k)).map(|o| o.spawner), &voice.tree, conv)),
+                    _ => false,
+                };
+                // (someone's coming near that leads to a conversation, not to be had yet: asked
+                // again in a while. Our reading: the Lighthouse's guards stand in pairs and go
+                // through their seven talks one at a time, 20 s apart, with Corvo within 17 m)
+                if let (Some(o), Some(pi)) = (r.with.and_then(|k| standing.get(k)), PASSING.iter().take(2).position(|h| *h == bark.hook)) {
+                    let talks = bark.nodes.iter().any(|n| matches!(n.step, dhcook::format::BarkStep::Conversation(_)));
+                    if talks && !can && !matches!(said, Said::Line(_)) {
+                        man.near.remove(&(e, o.e, pi as u8));
+                        man.next.insert((e, bark.hook.clone()), now + 2.0);
+                    }
+                }
+                if let Said::Talk(conv) = &said {
+                    let other = r.with.and_then(|k| standing.get(k)).map(|o| o.spawner);
+                    if log || trace {
+                        info!("bark {} {}: a conversation with {other:?}, {}: {conv}", npc.name, bark.hook, if can { "had" } else { "not to be had" });
+                    }
+                    if can {
+                        memory.came.push((npc.spawner, Came::Talk(voice.tree.clone(), conv.clone(), other)));
+                        man.firing.retain(|f| f.who != e);
+                        man.firing.push(Firing { who: e, group: r.group, quiet: r.quiet, corvo: r.corvo, flags: r.flags, until: now + 0.5, talk: Some(npc.spawner) });
+                        let [lo, hi] = r.refire;
+                        man.next.insert((e, bark.hook.clone()), now + lo + rand::random::<f32>() * (hi - lo).max(0.0));
+                        fired.push((e, bark.hook.clone()));
+                        if !ignore {
+                            slots[quiet as usize] -= 1;
+                            if slots[quiet as usize] < 1 {
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let line = if let Said::Line(i) = said { Some(i) } else { None };
                 let Some((i, (event, text))) = line.and_then(|i| bark.lines.get(i).map(|l| (i, l))) else {
                     if log {
                         info!("bark {} {}: says nothing (output {out_k:?})", npc.name, bark.hook);
@@ -836,7 +1071,7 @@ fn npc_barks(
                 }
                 // (an interrupted line of its own gives way)
                 man.firing.retain(|f| f.who != e);
-                man.firing.push(Firing { who: e, group: r.group, quiet: r.quiet, corvo: r.corvo, flags: r.flags, until: now + len });
+                man.firing.push(Firing { who: e, group: r.group, quiet: r.quiet, corvo: r.corvo, flags: r.flags, until: now + len, talk: None });
                 let [lo, hi] = r.refire;
                 man.next.insert((e, bark.hook.clone()), now + lo + rand::random::<f32>() * (hi - lo).max(0.0));
                 fired.push((e, bark.hook.clone()));
@@ -876,6 +1111,26 @@ fn npc_barks(
     if man.next.len() > 4096 {
         man.next.retain(|_, at| *at > now);
     }
+    if man.near.len() > 8192 {
+        man.near.retain(|(a, b, _), _| standing.iter().any(|s| s.e == *a) && standing.iter().any(|s| s.e == *b));
+    }
+}
+
+/// What the barks came to besides their lines: the scripts told of their trees' outputs and
+/// flags, and the conversations had.
+fn bark_effects(mut memory: ResMut<BarkMemory>, vm: Option<ResMut<crate::kismet::Vm>>) {
+    if memory.came.is_empty() {
+        return;
+    }
+    let came = std::mem::take(&mut memory.came);
+    let Some(mut vm) = vm else { return };
+    for (spawner, c) in came {
+        match c {
+            Came::Output(tree, name) => vm.bark_output(spawner, &tree, &name),
+            Came::Flag(f) => vm.bark_flag(f),
+            Came::Talk(tree, conv, with) => vm.converse(spawner, with, &tree, &conv),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -893,7 +1148,67 @@ mod walk_tests {
             nodes: nodes.into_iter().map(|(step, outs)| BarkNode { step, outs }).collect(),
             roots,
             links: Vec::new(),
+            near: None,
         }
+    }
+
+    /// The line a graph says (none: nothing said).
+    #[allow(clippy::too_many_arguments)]
+    fn walk(h: &BarkHook, key: (u32, usize), out: usize, (e, suspicious, group, tweaks): (Entity, bool, &str, &[String]), (status, faction, relation): (u8, &str, u8), vm: Option<&crate::kismet::Vm>, mem: &mut BarkMemory, now: f32) -> Option<usize> {
+        let by = Speaker { e, suspicious, group, tweaks, status, faction, relation, actor: None };
+        match walk_bark(h, key, out, &by, None, vm, mem, &mut Vec::new(), now) {
+            Said::Line(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// A graph's outputs are raised on the way, its conversation ends the walk, and a time limit
+    /// counts only once something comes of it; who set it off is asked of another character.
+    #[test]
+    fn a_bark_raises_its_outputs_and_comes_to_a_conversation() {
+        let e = Entity::from_raw_u32(1).unwrap();
+        let mut mem = BarkMemory::default();
+        let by = Speaker { e, suspicious: false, group: "", tweaks: &[], status: 3, faction: "", relation: 1, actor: None };
+        // two guards passing: once a minute, not with one possessed
+        let h = hook(
+            vec![
+                (BarkStep::Branch(KBranch::Possessed { initiator: true }), vec![1, 3]),
+                (BarkStep::TimeLimit(60.0), vec![2, -1]),
+                (BarkStep::Conversation("GuardsPassing".into()), vec![]),
+                (BarkStep::TimeLimit(60.0), vec![-1, -1]),
+            ],
+            vec![0],
+        );
+        let guard = SetOff::default();
+        let host = SetOff { possessed: true, ..Default::default() };
+        let mut none = Vec::new();
+        assert_eq!(walk_bark(&h, (0, 0), 0, &by, Some(&guard), None, &mut mem, &mut none, 0.0), Said::Talk("GuardsPassing".into()));
+        assert_eq!(walk_bark(&h, (0, 0), 0, &by, Some(&guard), None, &mut mem, &mut none, 30.0), Said::Nothing);
+        assert_eq!(walk_bark(&h, (0, 0), 0, &by, Some(&guard), None, &mut mem, &mut none, 61.0), Said::Talk("GuardsPassing".into()));
+        assert_eq!(walk_bark(&h, (0, 0), 0, &by, Some(&host), None, &mut mem, &mut none, 200.0), Said::Nothing);
+        assert!(!mem.passed.keys().any(|k| k.3 == 3), "nothing came of it");
+        // a second shove: its output, then its line
+        let h = hook(
+            vec![
+                (BarkStep::Branch(KBranch::Sequential { count: 2, looping: false, global: false }), vec![2, 1]),
+                (BarkStep::Output("ThugsSecondPush".into()), vec![2]),
+                (BarkStep::Line(0), vec![]),
+            ],
+            vec![0],
+        );
+        for (n, raises) in [(0, 0), (1, 1)] {
+            let mut raised = Vec::new();
+            assert_eq!(walk_bark(&h, (0, 1), 0, &by, None, None, &mut mem, &mut raised, n as f32), Said::Line(0));
+            assert_eq!(raised.len(), raises, "push {n}");
+        }
+        // an output and nothing said
+        let h = hook(vec![(BarkStep::Output("Found Corpse".into()), vec![])], vec![0]);
+        let mut raised = Vec::new();
+        assert_eq!(walk_bark(&h, (0, 2), 0, &by, None, None, &mut mem, &mut raised, 0.0), Said::Nothing);
+        assert_eq!(raised.len(), 1);
+        // the walk given up to the next tree
+        let h = hook(vec![(BarkStep::Fallback, vec![])], vec![0]);
+        assert_eq!(walk_bark(&h, (0, 3), 0, &by, None, None, &mut mem, &mut none, 0.0), Said::Fallback);
     }
 
     /// A distraction's word is the output of the distractor, else of its category; none, and
@@ -915,31 +1230,31 @@ mod walk_tests {
         let mut mem = BarkMemory::default();
         // suspicion: 0 -> line 0, 1 -> nothing said
         let h = hook(vec![(BarkStep::Suspicion, vec![1, -1]), (BarkStep::Line(0), vec![])], vec![0]);
-        assert_eq!(walk_bark(&h, (0, 0), 0, (e, false, "", &[]), (3, "", 1), None, &mut mem, 0.0), Some(0));
-        assert_eq!(walk_bark(&h, (0, 0), 0, (e, true, "", &[]), (3, "", 1), None, &mut mem, 0.0), None);
+        assert_eq!(walk(&h, (0, 0), 0, (e, false, "", &[]), (3, "", 1), None, &mut mem, 0.0), Some(0));
+        assert_eq!(walk(&h, (0, 0), 0, (e, true, "", &[]), (3, "", 1), None, &mut mem, 0.0), None);
         // the speaker's story group, else its "everyone else" way; one who set it off is Corvo
         let groups = vec!["Twk_ID_CityGuard".to_string(), "Twk_ID_LowerGuard".to_string()];
         let h = hook(vec![(BarkStep::StoryGroup { initiator: false, groups: groups.clone() }, vec![1, 2, 3]), (BarkStep::Line(1), vec![]), (BarkStep::Line(2), vec![]), (BarkStep::Line(3), vec![])], vec![0]);
-        assert_eq!(walk_bark(&h, (0, 1), 0, (e, false, "Twk_ID_LowerGuard", &[]), (3, "", 1), None, &mut mem, 0.0), Some(2));
-        assert_eq!(walk_bark(&h, (0, 1), 0, (e, false, "Twk_ID_Thug", &[]), (3, "", 1), None, &mut mem, 0.0), Some(3));
+        assert_eq!(walk(&h, (0, 1), 0, (e, false, "Twk_ID_LowerGuard", &[]), (3, "", 1), None, &mut mem, 0.0), Some(2));
+        assert_eq!(walk(&h, (0, 1), 0, (e, false, "Twk_ID_Thug", &[]), (3, "", 1), None, &mut mem, 0.0), Some(3));
         let h2 = hook(vec![(BarkStep::StoryGroup { initiator: true, groups }, vec![1, 2, 3]), (BarkStep::Line(1), vec![]), (BarkStep::Line(2), vec![]), (BarkStep::Line(3), vec![])], vec![0]);
-        assert_eq!(walk_bark(&h2, (0, 2), 0, (e, false, "Twk_ID_CityGuard", &[]), (3, "", 1), None, &mut mem, 0.0), Some(3));
+        assert_eq!(walk(&h2, (0, 2), 0, (e, false, "Twk_ID_CityGuard", &[]), (3, "", 1), None, &mut mem, 0.0), Some(3));
         // how it stands to a fight: only calm, its "otherwise" way, says its line
         let h4 = hook(vec![(BarkStep::Branch(KBranch::CombatStatus), vec![-1, -1, -1, 1]), (BarkStep::Line(4), vec![])], vec![0]);
-        assert_eq!(walk_bark(&h4, (0, 6), 0, (e, false, "", &[]), (3, "", 1), None, &mut mem, 0.0), Some(4));
-        assert_eq!(walk_bark(&h4, (0, 6), 0, (e, false, "", &[]), (0, "", 1), None, &mut mem, 0.0), None);
+        assert_eq!(walk(&h4, (0, 6), 0, (e, false, "", &[]), (3, "", 1), None, &mut mem, 0.0), Some(4));
+        assert_eq!(walk(&h4, (0, 6), 0, (e, false, "", &[]), (0, "", 1), None, &mut mem, 0.0), None);
         // the speaker's tweaks: the first entry it is or derives from, else the last way
         let tw = vec![("Twk_Pawn_Weeper".to_string(), false), ("Twk_Pawn_CityGuard".to_string(), false)];
         let h3 = hook(vec![(BarkStep::Branch(KBranch::Tweaks { initiator: false, tweaks: tw }), vec![1, 2, 3]), (BarkStep::Line(1), vec![]), (BarkStep::Line(2), vec![]), (BarkStep::Line(3), vec![])], vec![0]);
-        assert_eq!(walk_bark(&h3, (0, 5), 0, (e, false, "", &["Twk_Pawn_CityGuard_A".to_string(), "Twk_Pawn_CityGuard".to_string()]), (3, "", 1), None, &mut mem, 0.0), Some(2));
-        assert_eq!(walk_bark(&h3, (0, 5), 0, (e, false, "", &[]), (3, "", 1), None, &mut mem, 0.0), Some(3));
+        assert_eq!(walk(&h3, (0, 5), 0, (e, false, "", &["Twk_Pawn_CityGuard_A".to_string(), "Twk_Pawn_CityGuard".to_string()]), (3, "", 1), None, &mut mem, 0.0), Some(2));
+        assert_eq!(walk(&h3, (0, 5), 0, (e, false, "", &[]), (3, "", 1), None, &mut mem, 0.0), Some(3));
         // a random branch by its weights: all on the second way
         let h = hook(vec![(BarkStep::Branch(KBranch::Random { weights: vec![0.0, 100.0], unique: false }), vec![1, 2]), (BarkStep::Line(0), vec![]), (BarkStep::Line(1), vec![])], vec![0]);
-        assert!((0..20).all(|_| walk_bark(&h, (0, 3), 0, (e, false, "", &[]), (3, "", 1), None, &mut mem, 0.0) == Some(1)));
+        assert!((0..20).all(|_| walk(&h, (0, 3), 0, (e, false, "", &[]), (3, "", 1), None, &mut mem, 0.0) == Some(1)));
         // a time limit: once, then its other way until the time is up
         let h = hook(vec![(BarkStep::TimeLimit(10.0), vec![1, -1]), (BarkStep::Line(0), vec![])], vec![0]);
-        assert_eq!(walk_bark(&h, (0, 4), 0, (e, false, "", &[]), (3, "", 1), None, &mut mem, 1.0), Some(0));
-        assert_eq!(walk_bark(&h, (0, 4), 0, (e, false, "", &[]), (3, "", 1), None, &mut mem, 5.0), None);
-        assert_eq!(walk_bark(&h, (0, 4), 0, (e, false, "", &[]), (3, "", 1), None, &mut mem, 12.0), Some(0));
+        assert_eq!(walk(&h, (0, 4), 0, (e, false, "", &[]), (3, "", 1), None, &mut mem, 1.0), Some(0));
+        assert_eq!(walk(&h, (0, 4), 0, (e, false, "", &[]), (3, "", 1), None, &mut mem, 5.0), None);
+        assert_eq!(walk(&h, (0, 4), 0, (e, false, "", &[]), (3, "", 1), None, &mut mem, 12.0), Some(0));
     }
 }

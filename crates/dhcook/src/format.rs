@@ -683,8 +683,10 @@ pub struct KDialog {
     /// its spawner's actor) and the others (`m_OtherSpeakers`)
     #[serde(default)]
     pub me: Option<u32>,
+    /// (none for one with no character attached; a line's slot past the list is the player's,
+    /// `m_PlayerAsSpeaker`)
     #[serde(default)]
-    pub others: Vec<u32>,
+    pub others: Vec<Option<u32>>,
 }
 
 /// A dialogue tree: its conversations, and the graph of hooks (Kismet inputs, the player
@@ -786,6 +788,10 @@ pub struct KConversation {
     /// not while the player fights (`m_bNotWhenPlayerIsInCombat`)
     #[serde(default)]
     pub not_in_combat: bool,
+    /// who it is had with (`DisConv_InitiatorSpeaker`): the one who set it off must speak this
+    /// tree (object path, `m_pInitiatorDialogTree`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partner: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -2367,6 +2373,14 @@ pub struct BarkVoice {
     /// the dialogue tree the voice speaks (object path): the character's own conversations
     #[serde(default)]
     pub tree: String,
+    /// the everyday voice of the same actor (`m_pMatchedGenericVoice`, object path), of a
+    /// level's own voice
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub matched: String,
+    /// its own recordings of the conversations' lines, by the recording the conversations name
+    /// (the first voice's), where they differ
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub own: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -2399,6 +2413,10 @@ pub struct BarkHook {
     /// (`DisConv_Hook_WitnessedMagic.m_MagicTypes`: the power's component class)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<(String, String)>,
+    /// how near someone must come for each of its outputs (m: `DisConv_Hook_Distance`'s close,
+    /// medium and far; `DisConv_Hook_SuspicionDist`'s one radius for all three)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<[f32; 3]>,
 }
 
 /// A node of a bark's graph and its outputs (node indices, -1 unlinked: nothing said).
@@ -2419,8 +2437,22 @@ pub enum BarkStep {
     /// who it is (`DisConv_SpeakerInStoryGroup`): the first of `groups` (story group names) the
     /// speaker, or the one who set it off (`initiator`), is in, else the last output
     StoryGroup { initiator: bool, groups: Vec<String> },
-    /// at most once in so many seconds (`DisConv_TimeLimit`): output 0, else 1
+    /// at most once in so many seconds (`DisConv_TimeLimit`), whoever speaks the tree
+    /// (`m_bApplyGlobally`): output 0, else 1
     TimeLimit(f32),
+    /// (each speaker's own)
+    TimeLimitOwn(f32),
+    /// an output of the tree raised (`DisConv_KismetActivateRemoteEvent`), and on
+    Output(String),
+    /// a conversation of the tree had (object path): the walk ends there
+    Conversation(String),
+    /// the chaos level against this one (`DisConv_CompareDarknessLevel`): output 0 the same, 1 a
+    /// lower one, 2 a higher
+    Darkness(i32),
+    /// a story flag set (`DisConv_SetStoryFlag`), and on
+    SetFlag(String),
+    /// the walk given up to the character's next tree (`DisConv_TryFallbackTree`)
+    Fallback,
     /// anything else: on along its first linked output (none: nothing said)
     Pass,
 }
@@ -2898,6 +2930,10 @@ pub struct Spawner {
     /// brings pursuers in at (`m_PlayerTravelLocationTags`)
     #[serde(default)]
     pub travel_tags: Vec<String>,
+    /// a voice of the level's own for what it makes (`m_pDialogVoiceData`: `scene.barks`), whose
+    /// tree is asked before its everyday one
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<u32>,
 }
 
 fn yes() -> bool {

@@ -1092,7 +1092,7 @@ mod conversation_tests {
         use dhcook::format::{KDialog, KDialogNode, KDialogNodeKind};
         let mut vm = speaker(None);
         let g = Arc::get_mut(&mut vm.g).unwrap();
-        g.dialogs = vec![KDialog { actor: 0, tree: 0, me: Some(1), others: vec![2] }];
+        g.dialogs = vec![KDialog { actor: 0, tree: 0, me: Some(1), others: vec![Some(2)] }];
         g.dialog_trees[0].nodes = vec![KDialogNode { kind: KDialogNodeKind::Conversation(0), outs: Vec::new() }];
         g.dialog_trees[0].conversations[0].steps = vec![S::Line("one".into(), 0), S::Line("two".into(), 0), S::End];
         vm.pawn_oneshot.insert(1, 0);
@@ -1452,6 +1452,9 @@ pub struct VmSave {
     interp_pos: HashMap<u32, f32>,
     events_of: HashMap<u32, Vec<u32>>,
     touching: Vec<u32>,
+    /// who those conversations are had with
+    #[serde(default)]
+    conv_partner: HashMap<u32, u32>,
     /// conversations already played (for those that play once)
     #[serde(default)]
     fired_convs: Vec<String>,
@@ -1572,7 +1575,7 @@ impl Loiter {
 /// An approach hook's output (`DisConv_Hook_Distance`), the player now `d` metres off and
 /// `last` the distance last seen within the far edge: the close or the medium output as they
 /// come within it, the far one as they come within that; beyond it nothing changes.
-fn approach_band(last: &mut f32, d: f32, edges: [f32; 3], linked: [bool; 3]) -> Option<usize> {
+pub(crate) fn approach_band(last: &mut f32, d: f32, edges: [f32; 3], linked: [bool; 3]) -> Option<usize> {
     if d > edges[2] {
         return None;
     }
@@ -1687,6 +1690,15 @@ pub struct Vm {
     /// speakers and the tree they answer with (for the player approaching / loitering),
     /// their positions, and their approach and loiter hooks' watch (by speaker and node)
     speaker_tree: HashMap<u32, usize>,
+    /// the level's own tree for a character (its spawner's `m_pDialogVoiceData`), asked before
+    /// its everyday voice's
+    level_tree: HashMap<u32, usize>,
+    /// who a conversation is had with, by its speaker: the character who set it off
+    conv_partner: HashMap<u32, u32>,
+    /// the voices a character speaks with (the level's own for it, its everyday one), and every
+    /// voice's own recordings (`BarkVoice::own`)
+    speaker_voices: HashMap<u32, [Option<u32>; 2]>,
+    recordings: Arc<Vec<std::collections::BTreeMap<String, String>>>,
     pub speaker_pos: HashMap<u32, Vec3>,
     pub player_pos: Option<Vec3>,
     /// the player's eye and the way he looks (for the look-at hooks)
@@ -1795,6 +1807,9 @@ pub struct Vm {
     /// where each spawner's character stands (for `SeqAct_GetDistance`), and whether it walks
     /// a patrol or else where it keeps its post (whose behaviour a nav point reached is)
     pub npc_pos: HashMap<u32, Vec3>,
+    /// the health of each character by its spawner, this frame's script damage taken off (none
+    /// left: it takes no more, and its damage events hear no more)
+    pub npc_health: HashMap<u32, f32>,
     npc_duty: HashMap<u32, Option<Vec3>>,
     /// the character possessed last frame (`DisSeqEvent_Possessed` Started / Finished)
     possessed_was: Option<u32>,
@@ -2100,6 +2115,10 @@ impl Vm {
             owned: Vec::new(),
             // one-shot dialogue actors answer from where they stand
             speaker_tree: g.dialogs.iter().map(|d| (d.actor, d.tree as usize)).collect(),
+            level_tree: HashMap::new(),
+            conv_partner: HashMap::new(),
+            speaker_voices: HashMap::new(),
+            recordings: Arc::default(),
             speaker_pos: g.dialogs.iter().filter_map(|d| g.actors.get(d.actor as usize).map(|a| (d.actor, Vec3::from(a.position)))).collect(),
             player_pos: None,
             hook_dist: HashMap::new(),
@@ -2155,6 +2174,7 @@ impl Vm {
             rat_bites: 0,
             active_count: 0,
             npc_pos: HashMap::new(),
+            npc_health: HashMap::new(),
             npc_duty: HashMap::new(),
             possessed_was: None,
             patrol_points: None,
@@ -2215,7 +2235,7 @@ impl Vm {
                 };
                 // (and the characters a one-shot's speakers are attached to)
                 for d in &g.dialogs {
-                    for p in d.me.iter().chain(d.others.iter()) {
+                    for p in d.me.iter().chain(d.others.iter().flatten()) {
                         m.insert(*p, d.actor);
                     }
                 }
@@ -2771,6 +2791,28 @@ impl Vm {
         self.convs.iter().map(|c| c.0)
     }
 
+    /// Who the characters in conversations face, by their spawners: the speaker the one it is had
+    /// with, or its dialogue's first further speaker, and they the speaker; none for one speaking
+    /// alone. `held`: only in those that hold their speakers (`m_bIsBlocking`).
+    fn facing(&self, held: bool) -> HashMap<u32, Option<u32>> {
+        let spawner = |a: u32| self.g.actors.get(a as usize).and_then(|ka| ka.spawner);
+        let mut out = HashMap::new();
+        for c in &self.convs {
+            if held && !self.g.dialog_trees.get(c.1).and_then(|t| t.conversations.get(c.2)).is_some_and(|cv| cv.blocking) {
+                continue;
+            }
+            let others: Vec<u32> = match self.g.dialogs.iter().find(|d| d.actor == c.0) {
+                Some(d) => d.others.iter().flatten().copied().collect(),
+                None => self.conv_partner.get(&c.0).copied().into_iter().collect(),
+            };
+            let Some(me) = spawner(self.voice_of(c.0)) else { continue };
+            let others: Vec<u32> = others.into_iter().filter_map(spawner).filter(|s| *s != me).collect();
+            out.insert(me, others.first().copied());
+            out.extend(others.iter().map(|o| (*o, Some(me))));
+        }
+        out
+    }
+
     /// The characters in a conversation now, by their spawners: each one played's speaker, a
     /// one-shot's own speaker and its others (`m_MeSpeaker`, `m_OtherSpeakers`), the characters
     /// it answers for.
@@ -2780,8 +2822,9 @@ impl Vm {
             let mut actors = vec![c.0];
             if let Some(d) = self.g.dialogs.iter().find(|d| d.actor == c.0) {
                 actors.extend(d.me);
-                actors.extend(d.others.iter().copied());
+                actors.extend(d.others.iter().flatten().copied());
             }
+            actors.extend(self.conv_partner.get(&c.0));
             actors.extend(self.pawn_oneshot.iter().filter(|(_, o)| **o == c.0).map(|(p, _)| *p));
             out.extend(actors.iter().filter_map(|a| self.g.actors.get(*a as usize).and_then(|ka| ka.spawner)));
         }
@@ -2790,8 +2833,8 @@ impl Vm {
 
     /// Whether the character `actor` answers being talked to (its tree's "player used" hook).
     pub fn talkable(&self, actor: u32) -> bool {
-        self.talkers(actor).into_iter().any(|actor| {
-            let Some(t) = self.speaker_tree.get(&actor).and_then(|t| self.g.dialog_trees.get(*t)) else { return false };
+        self.talkers(actor).into_iter().any(|(actor, tree)| {
+            let Some(t) = self.g.dialog_trees.get(tree) else { return false };
             !self.convs.iter().any(|c| c.0 == actor)
                 && t.nodes.iter().any(|n| matches!(&n.kind, dhcook::format::KDialogNodeKind::Hook { hook, .. } if hook == "DDH_PLAYER_USED") && n.outs.iter().any(|o| *o >= 0))
         })
@@ -2799,16 +2842,100 @@ impl Vm {
 
     /// Whose trees answer a character talked to: the one-shot dialogue it speaks for
     /// (`m_MeSpeaker`: the level's own words for the moment, Samuel's "Ready to go?" at the Hound
-    /// Pits' dock), then its own (its voice's: what it says any time).
-    fn talkers(&self, actor: u32) -> Vec<u32> {
+    /// Pits' dock), then the level's own for it (`m_pDialogVoiceData`), then its everyday
+    /// voice's (what it says any time): each the speaker and its tree.
+    fn talkers(&self, actor: u32) -> Vec<(u32, usize)> {
         let mut out = Vec::new();
-        if let Some(o) = self.pawn_oneshot.get(&actor).copied().filter(|o| self.speaker_tree.contains_key(o)) {
-            out.push(o);
-        }
-        if self.speaker_tree.contains_key(&actor) {
-            out.push(actor);
-        }
+        out.extend(self.pawn_oneshot.get(&actor).and_then(|o| Some((*o, *self.speaker_tree.get(o)?))));
+        out.extend(self.level_tree.get(&actor).map(|t| (actor, *t)));
+        out.extend(self.speaker_tree.get(&actor).map(|t| (actor, *t)));
         out
+    }
+
+    /// Whether a character speaks a tree (object path): the level's own for it, or its voice's.
+    fn speaks(&self, actor: u32, tree: &str) -> bool {
+        [self.level_tree.get(&actor), self.speaker_tree.get(&actor)].into_iter().flatten().any(|t| self.g.dialog_trees.get(*t).is_some_and(|t| t.path == tree))
+    }
+
+    /// The conversation of a tree (object paths) a character's bark leads to, if it can be had
+    /// now: with the one who set it off (`with`), where that one speaks the tree it names
+    /// (`DisConv_InitiatorSpeaker`), neither down nor in another conversation. By spawner.
+    fn conversation_between(&self, speaker: u32, with: Option<u32>, tree: &str, conv: &str) -> Option<(u32, Option<u32>, usize, u32)> {
+        let ti = *self.tree_by_path.get(tree)?;
+        let t = self.g.dialog_trees.get(ti)?;
+        let ci = t.conversations.iter().position(|c| c.path == conv)?;
+        let cv = &t.conversations[ci];
+        let me = *self.spawner_actor.get(&speaker)?;
+        let other = with.and_then(|s| self.spawner_actor.get(&s).copied());
+        let taken = self.conversing();
+        if taken.contains(&speaker) || with.is_some_and(|s| taken.contains(&s)) || self.speaker_down(me) || other.is_some_and(|a| self.speaker_down(a)) {
+            return None;
+        }
+        if cv.once && self.fired_convs.contains(&cv.path) || cv.not_in_combat && self.player_combat || cv.near.is_some_and(|r| !self.player_near(me, r)) {
+            return None;
+        }
+        if let Some(p) = &cv.partner {
+            if !other.is_some_and(|a| self.speaks(a, p)) {
+                return None;
+            }
+        }
+        Some((me, other, ti, ci as u32))
+    }
+
+    /// Whether a character's bark can lead to that conversation now.
+    pub fn can_converse(&self, speaker: u32, with: Option<u32>, tree: &str, conv: &str) -> bool {
+        self.conversation_between(speaker, with, tree, conv).is_some()
+    }
+
+    /// A character's bark led to a conversation of its tree: it is had, with who set it off.
+    pub fn converse(&mut self, speaker: u32, with: Option<u32>, tree: &str, conv: &str) {
+        if let Some((me, other, t, c)) = self.conversation_between(speaker, with, tree, conv) {
+            self.start_conversation(me, t, c);
+            if let Some(o) = other {
+                self.conv_partner.insert(me, o);
+            }
+        }
+    }
+
+    /// A character's bark came to an output of its tree (`DisConv_KismetActivateRemoteEvent`).
+    pub fn bark_output(&mut self, speaker: u32, tree: &str, name: &str) {
+        let tree = self.tree_by_path.get(tree).copied();
+        let actor = self.spawner_actor.get(&speaker).copied();
+        if self.trace {
+            info!("kismet: a bark of spawner {speaker} comes to its output {name}");
+        }
+        if !self.dialog_output(actor, tree, name) {
+            for ev in self.remote.get(&name.to_ascii_lowercase()).cloned().unwrap_or_default() {
+                self.event(ev, 0, actor.map(Val::Actor));
+            }
+        }
+    }
+
+    /// A character's bark set a story flag.
+    pub fn bark_flag(&mut self, flag: String) {
+        self.flags.insert(flag, true);
+    }
+
+    /// A line as a character recorded it: its own voices' recording of the one the conversation
+    /// names, else that one.
+    fn recorded(&self, by: Option<u32>, event: &str) -> String {
+        let own = by.and_then(|a| self.speaker_voices.get(&a)).into_iter().flatten().flatten().find_map(|v| self.recordings.get(*v as usize)?.get(event));
+        own.cloned().unwrap_or_else(|| event.to_string())
+    }
+
+    /// Who says a conversation's lines of a speaker slot (`dhcook`'s `speaker_slot`): the tree's
+    /// own speaker, the one it is had with, a one-shot's further speakers in turn (one with no
+    /// character: the dialogue actor, where it stands); none, the player.
+    fn slot_speaker(&self, owner: u32, slot: i32) -> Option<u32> {
+        match slot {
+            0 | -1 => Some(self.voice_of(owner)),
+            1 => Some(self.conv_partner.get(&owner).copied().unwrap_or(owner)),
+            2 => None,
+            s => match self.g.dialogs.iter().find(|d| d.actor == owner) {
+                Some(d) => d.others.get(s as usize - 3).map(|a| a.unwrap_or(owner)),
+                None => Some(owner),
+            },
+        }
     }
 
     /// The player talks to `actor`: the "player used" hook of the first of its trees with
@@ -2816,8 +2943,7 @@ impl Vm {
     /// one-shot's words: Samuel gossiped at the dock and never offered to set out).
     pub fn talk(&mut self, actor: u32) -> bool {
         let g = self.g.clone();
-        for actor in self.talkers(actor) {
-            let Some(tree) = self.speaker_tree.get(&actor).copied() else { continue };
+        for (actor, tree) in self.talkers(actor) {
             let Some(t) = g.dialog_trees.get(tree) else { continue };
             self.walk_speaker = Some(actor);
             self.walk_fallback = false;
@@ -4440,9 +4566,17 @@ impl Vm {
                 let class = self.ps(op, "DamageType").map(|d| d.rsplit('.').next().unwrap_or("").to_string()).unwrap_or_else(|| "DamageType".into());
                 for t in self.read(op, "Target") {
                     if let Val::Actor(a) = &t {
-                        if !heal && !sleep && g.actors.get(*a as usize).is_some_and(|ka| ka.spawner.is_some()) {
+                        if let Some(s) = g.actors.get(*a as usize).and_then(|ka| ka.spawner).filter(|_| !heal && !sleep) {
+                            // (the dead take none, as UE3's `Pawn.TakeDamage`: Billie Lurk's
+                            // last blow in high chaos is dealt by her own damage event)
+                            if self.npc_health.get(&s).is_some_and(|h| *h <= 0.0) {
+                                continue;
+                            }
                             self.scripted_hurt.insert(*a, self.time);
                             self.take_damage(*a, &class, amount, by_player);
+                            if let Some(h) = self.npc_health.get_mut(&s) {
+                                *h -= amount;
+                            }
                         }
                     }
                     // a thing (a PA speaker): worn down, broken
@@ -5599,7 +5733,14 @@ impl Vm {
                 for (actor, tree) in speakers {
                     self.walk_speaker = Some(actor);
                     let conv = tree.and_then(|t| {
-                        self.speaker_tree.insert(actor, t);
+                        // (one it has already: the level's own for it, or its voice's)
+                        if self.speaker_tree.get(&actor) != Some(&t) && self.level_tree.get(&actor) != Some(&t) {
+                            if self.speaker_tree.contains_key(&actor) {
+                                self.level_tree.entry(actor).or_insert(t);
+                            } else {
+                                self.speaker_tree.insert(actor, t);
+                            }
+                        }
                         self.enter_tree(t, &name).map(|c| (t, c))
                     });
                     match conv {
@@ -5928,7 +6069,12 @@ impl Vm {
             // its speaker going down or turning to something else, or the player gone from a
             // conversation that wants them near: it breaks off (`DisConvoEndReasonEnum`; one
             // begun while searching or fighting goes on as long as that does)
-            let busy = self.busy(c.0);
+            // (or the one it is had with)
+            let busy = [Some(c.0), self.conv_partner.get(&c.0).copied()].into_iter().flatten().filter_map(|a| self.busy(a)).max_by_key(|b| match b {
+                Busy::Down => 2,
+                Busy::Fighting => 1,
+                Busy::Noticing => 0,
+            });
             let now = (busy, self.speaker_down(c.0));
             let changed = self.conv_busy.insert(c.0, now) != Some(now);
             if (c.3 < steps.len() || c.4 > 0.0) && !self.conv_ending.contains(&c.0) {
@@ -5968,7 +6114,8 @@ impl Vm {
             // (breaking off, its "Interrupted" way runs to its first line, which plays out; a
             // speaker down says nothing)
             let ending = self.conv_ending.contains(&c.0);
-            let mute = |speaker: i32| ending && speaker == 0 && busy == Some(Busy::Down);
+            let silent = self.busy(c.0) == Some(Busy::Down);
+            let mute = |speaker: i32| ending && speaker == 0 && silent;
             let mut voice_len = None;
             let mut reach = None;
             // (a soiree's matinee played out before what follows it)
@@ -5987,18 +6134,19 @@ impl Vm {
                     dhcook::format::KDialogStep::Reach(radius, main) => reach = Some((*radius, *main)),
                     dhcook::format::KDialogStep::Voice(event) => {
                         // the speaker's voice; its length times the line
-                        if !matches!(steps.get(c.3 + 1), Some(dhcook::format::KDialogStep::Line(_, s)) if mute(*s)) {
-                            let own = matches!(steps.get(c.3 + 1), Some(dhcook::format::KDialogStep::Line(_, 0)));
-                            self.effects.push(Effect::Voice(event.clone(), Some(Val::Actor(if own { self.voice_of(c.0) } else { c.0 }))));
-                            voice_len = crate::audio::event_length(event);
+                        let slot = if let Some(dhcook::format::KDialogStep::Line(_, s)) = steps.get(c.3 + 1) { *s } else { 0 };
+                        if !mute(slot) {
+                            let by = self.slot_speaker(c.0, slot);
+                            let event = self.recorded(by, event);
+                            voice_len = crate::audio::event_length(&event);
+                            self.effects.push(Effect::Voice(event, Some(by.map(Val::Actor).unwrap_or(Val::Player))));
                         }
                     }
                     dhcook::format::KDialogStep::Line(_, speaker) if mute(*speaker) => {}
                     dhcook::format::KDialogStep::Line(text, speaker) => {
                         let dur = voice_len.take().map(|l| l + 0.25).unwrap_or(1.2 + text.chars().count() as f32 / 15.0);
-                        // slot 0 is the tree's own speaker (the voice's)
-                        let by = if *speaker == 0 { self.voice_of(c.0) } else { c.0 };
-                        self.effects.push(Effect::Line(text.clone(), dur, Some(by), reach.take().unwrap_or((30.0, true))));
+                        let by = self.slot_speaker(c.0, *speaker);
+                        self.effects.push(Effect::Line(text.clone(), dur, by, reach.take().unwrap_or((30.0, true))));
                         c.4 = dur;
                         if ending {
                             c.3 = steps.len();
@@ -6012,14 +6160,7 @@ impl Vm {
                     // one-shot's further speakers, else the dialogue actor's) or a thing
                     dhcook::format::KDialogStep::LookAt { .. } if ending => {}
                     dhcook::format::KDialogStep::LookAt { speaker, at, blend, limits, zoom, duration } => {
-                        let who = speaker.map(|s| {
-                            let d = g.dialogs.iter().find(|d| d.actor == c.0);
-                            match s {
-                                0 | -1 => self.voice_of(c.0),
-                                s if s >= 3 => d.and_then(|d| d.others.get(s as usize - 3).copied()).unwrap_or(c.0),
-                                _ => c.0,
-                            }
-                        });
+                        let who = speaker.map(|s| self.slot_speaker(c.0, s).unwrap_or(c.0));
                         self.conv_look = Some(ConvLook {
                             owner: c.0,
                             speaker: who,
@@ -6327,6 +6468,7 @@ impl Vm {
     fn start_conversation(&mut self, actor: u32, tree: usize, conv: u32) {
         self.conv_ending.remove(&actor);
         self.walked_away.remove(&actor);
+        self.conv_partner.remove(&actor);
         // (the speaker taken by the new one: the old one's soiree no longer holds anything)
         self.conv_soiree.remove(&actor);
         let busy = self.busy(actor);
@@ -6417,8 +6559,10 @@ impl Vm {
                 if recent {
                     self.walk_tree(tree, out(1), depth + 1)
                 } else {
+                    // (counted once something comes of it)
+                    let c = self.walk_tree(tree, out(0), depth + 1)?;
                     self.node_time.insert(key, self.time);
-                    self.walk_tree(tree, out(0), depth + 1)
+                    Some(c)
                 }
             }
             K::Branch(b) => {
@@ -6456,9 +6600,12 @@ impl Vm {
         use dhcook::format::{KDialogNodeKind, KHookPoll};
         let Some(player) = self.player_pos else { return };
         let g = self.g.clone();
-        let mut speakers: Vec<(u32, usize)> = self.speaker_tree.iter().map(|(a, t)| (*a, *t)).collect();
+        // (the level's own trees for the characters first: a hook one of them has is asked of the
+        // everyday tree only where its walk gives way to it, `DisConv_TryFallbackTree`)
+        let mut speakers: Vec<(u32, bool, usize)> = self.level_tree.iter().map(|(a, t)| (*a, false, *t)).chain(self.speaker_tree.iter().map(|(a, t)| (*a, true, *t))).collect();
         speakers.sort_unstable();
-        for (actor, tree) in speakers {
+        let mut had: HashSet<(u32, &str)> = HashSet::new();
+        for (actor, everyday, tree) in speakers {
             // (where its characters stand, else the dialogue actor itself)
             let mut at = self.speaker_at(actor);
             if at.is_empty() && self.g.actors.get(actor as usize).is_some_and(|a| a.spawner.is_none()) {
@@ -6473,7 +6620,10 @@ impl Vm {
             let Some(t) = g.dialog_trees.get(tree) else { continue };
             for (ni, n) in t.nodes.iter().enumerate() {
                 let KDialogNodeKind::Hook { hook, poll: Some(poll), .. } = &n.kind else { continue };
-                let key = (actor, ni as u32);
+                if everyday && had.contains(&(actor, hook.as_str())) {
+                    continue;
+                }
+                let key = (actor, ni as u32 | if everyday { 0 } else { 1 << 31 });
                 let out = match poll {
                     KHookPoll::Distance(edges) if hook.starts_with("DDH_PLAYER_APPROACHES") => {
                         let linked = [0, 1, 2].map(|i| n.outs.get(i).is_some_and(|o| *o >= 0));
@@ -6515,7 +6665,11 @@ impl Vm {
                     }
                     _ => None,
                 };
+                if !everyday {
+                    had.insert((actor, hook.as_str()));
+                }
                 let Some(k) = out.filter(|_| !talking) else { continue };
+                self.walk_fallback = false;
                 if self.trace {
                     info!("kismet: {hook} ({}) output {k} at {d:.1} m ({flat:.1} m across)", t.path);
                 }
@@ -6523,6 +6677,8 @@ impl Vm {
                 if let Some(c) = self.walk_tree(tree, n.outs.get(k).copied().unwrap_or(-1), 0) {
                     self.start_conversation(actor, tree, c);
                     talking = true;
+                } else if self.walk_fallback {
+                    had.remove(&(actor, hook.as_str()));
                 }
             }
         }
@@ -6569,6 +6725,7 @@ impl Vm {
             tasks: self.tasks.clone(),
             travel: self.travel.clone(),
             convs: self.convs.clone(),
+            conv_partner: self.conv_partner.clone(),
             time: self.time,
             interp_pos: self.interp_pos.clone(),
             events_of: self.events_of.clone(),
@@ -6637,6 +6794,7 @@ impl Vm {
         self.task_vanish = s.task_vanish;
         self.travel = s.travel;
         self.convs = s.convs;
+        self.conv_partner = s.conv_partner;
         self.time = s.time;
         self.interp_pos = s.interp_pos;
         self.events_of = s.events_of;
@@ -7334,7 +7492,12 @@ fn setup(
     // the campaign's scripts (the persistent level's) run alongside the map's
     let mut graph = level.scene.kismet.clone();
     let merged = script.0.as_ref().filter(|_| !level.scene.name.eq_ignore_ascii_case(crate::menu::MENU_MAP)).map(|c| crate::campaign::merge(&mut graph, c));
-    let g = Arc::new(graph);
+    // (every spawner known to the scripts' side, those the scripts never name too: what their
+    // characters say goes by it)
+    let named: HashSet<u32> = graph.actors.iter().filter_map(|a| a.spawner).collect();
+    for (i, s) in level.scene.spawners.iter().enumerate().filter(|(i, _)| !named.contains(&(*i as u32))) {
+        graph.actors.push(dhcook::format::KActor { name: s.name.clone(), class: "DishonoredSpawner".into(), spawner: Some(i as u32), position: s.position, ..Default::default() });
+    }    let g = Arc::new(graph);
     let mut vm = Vm::new(g.clone(), &level.scene.volumes);
     vm.campaign = merged;
     // a trial's mode and its doll found before, asked of from the first frame (its sublevels
@@ -7371,8 +7534,13 @@ fn setup(
         if let Some(t) = tree {
             vm.speaker_tree.entry(ai as u32).or_insert(t);
         }
+        // (and first from the level's own for its spawner)
+        let own = a.spawner.and_then(|s| level.scene.spawners.get(s as usize)?.voice).and_then(|v| level.scene.barks.get(v as usize)).and_then(|b| vm.tree_by_path.get(&b.tree).copied());
+        if let Some(t) = own {
+            vm.level_tree.insert(ai as u32, t);
+        }
     }
-    vm.darkness = stats.chaos_level;
+    vm.recordings = Arc::new(level.scene.barks.iter().map(|b| b.own.clone()).collect());    vm.darkness = stats.chaos_level;
     vm.darkness_score = stats.chaos_score;
     if let Some((vals, st)) = campaign.script_state.take() {
         vm.restore_campaign(&vals, &st);
@@ -7695,9 +7863,15 @@ fn vm_events(g: &Graph, actor: u32) -> impl Iterator<Item = &str> + '_ {
 }
 
 /// Who is in a conversation (their vision and attention's in-conversation tweaks).
-fn conversing(vm: Res<Vm>, mut npcs: Query<(&mut Npc, &FromSpawner)>) {
+fn conversing(vm: Res<Vm>, mut npcs: Query<(&mut Npc, &FromSpawner, &Transform)>) {
     let now = vm.conversing();
-    for (mut npc, from) in &mut npcs {
+    let held = vm.facing(true);
+    let at: HashMap<u32, Vec3> = npcs.iter().filter(|(_, f, _)| held.contains_key(&f.0)).map(|(_, f, t)| (f.0, t.translation)).collect();
+    for (mut npc, from, _) in &mut npcs {
+        let other = held.get(&from.0).copied().flatten().and_then(|o| at.get(&o).copied());
+        if npc.held_talk != other {
+            npc.held_talk = other;
+        }
         let c = now.contains(&from.0);
         if npc.in_convo != c {
             npc.in_convo = c;
@@ -7720,13 +7894,22 @@ fn speakers_look(
 ) {
     let Ok(pt) = player.single() else { return };
     let speaking: HashSet<u32> = vm.speakers().filter_map(|a| vm.g.actors.get(a as usize).and_then(|ka| ka.spawner)).collect();
+    // (those speaking with each other face each other, their talk not Corvo's; before, two guards
+    // chatting looked at him wherever he hid within 6 m)
+    let facing = vm.facing(false);
+    let at: HashMap<u32, Vec3> = npcs.iter().filter(|(_, n, f, ..)| facing.contains_key(&f.0) && !n.is_down()).map(|(_, _, f, t, ..)| (f.0, t.translation)).collect();
     for (e, npc, from, t, talk, look) in &npcs {
-        let near = speaking.contains(&from.0) && !npc.is_down() && t.translation.distance(pt.translation) < 6.0;
-        match (near, talk.is_some()) {
-            (true, _) if look.is_none() || talk.is_some() => {
-                commands.entity(e).try_insert((TalkLook, crate::npc::SceneLook { target: pt.translation, weight: 1.0 }));
+        let other = facing.get(&from.0).copied().flatten();
+        let target = match other {
+            Some(o) => at.get(&o).copied().filter(|p| p.distance(t.translation) < 12.0),
+            None => (speaking.contains(&from.0) && t.translation.distance(pt.translation) < 6.0).then_some(pt.translation),
+        };
+        let target = target.filter(|_| !npc.is_down());
+        match (target, talk.is_some()) {
+            (Some(target), _) if look.is_none() || talk.is_some() => {
+                commands.entity(e).try_insert((TalkLook, crate::npc::SceneLook { target, weight: 1.0 }));
             }
-            (false, true) => {
+            (None, true) => {
                 commands.entity(e).try_remove::<(TalkLook, crate::npc::SceneLook)>();
             }
             _ => {}
@@ -7988,8 +8171,10 @@ fn world_events(
     }
     // where everyone is (`SeqAct_GetDistance`), and who they are
     vm.npc_pos.clear();
+    vm.npc_health.clear();
     vm.npc_duty.clear();
     for (_, n, f, t) in &npcs {
+        vm.npc_health.insert(f.0, if n.mode == Mode::Dead { 0.0 } else { n.health.max(1e-3) });
         if !n.is_down() {
             vm.npc_pos.insert(f.0, t.translation);
             vm.npc_duty.insert(f.0, (!n.patrol.on).then_some(n.home));
@@ -8089,7 +8274,8 @@ fn world_events(
         Ok((_, n, _, _)) => Some(n.story_group.rsplit('.').next().unwrap_or("").to_string()),
         Err(_) => hosts.get(h).ok().map(|ho| if !ho.fish && !ho.rooted { "Twk_ID_Rats".to_string() } else { String::new() }),
     });
-    let mut speaking: Vec<u32> = vm.speaker_tree.keys().chain(vm.pawn_oneshot.keys()).copied().collect();
+    let mut speaking: Vec<u32> = vm.speaker_tree.keys().chain(vm.level_tree.keys()).chain(vm.pawn_oneshot.keys()).copied().collect();
+    speaking.extend(vm.g.dialogs.iter().flat_map(|d| d.me.iter().chain(d.others.iter().flatten())).copied());
     speaking.extend(vm.convs.iter().map(|c| c.0));
     speaking.extend(vm.conv_look.as_ref().and_then(|l| l.speaker));
     speaking.sort_unstable();
@@ -8099,6 +8285,7 @@ fn world_events(
         if let Some((ne, n, _, t)) = npcs.iter().find(|(_, n, f, _)| f.0 == s && !n.is_down()) {
             vm.speaker_pos.insert(a, t.translation);
             vm.speaker_group.insert(a, n.story_group.rsplit('.').next().unwrap_or("").to_string());
+            vm.speaker_voices.insert(a, [n.level_voice, n.voice]);
             if !vm.speaker_tweaks.contains_key(&a) {
                 // (its tweak and those it derives from, then its pawn's archetype)
                 let mut tw = n.npc_type.and_then(|i| level.as_ref()?.scene.npc_types.get(i as usize)).map(|ty| ty.lineage.clone()).unwrap_or_default();
@@ -9537,7 +9724,7 @@ fn shuffled(n: usize) -> Vec<usize> {
     keyed.into_iter().map(|(_, i)| i).collect()
 }
 
-fn darkness_branch(level: i32, than: i32) -> usize {
+pub(crate) fn darkness_branch(level: i32, than: i32) -> usize {
     if level == than {
         0
     } else if than <= level {

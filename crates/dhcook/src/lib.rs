@@ -585,6 +585,7 @@ pub fn cook_map(assets: &Assets, map: &str, root: &Path, opts: CookOptions, prog
         }
     }
     c.scene.kismet = kismet::cook(&levels, &c.actor_refs);
+    kismet::own_recordings(&levels, &c.scene.kismet.dialog_trees, &mut c.scene.barks);
     // the actors usables drive: among the scripts' actors (added where the scripts never name them)
     for (u, key) in std::mem::take(&mut c.usable_remotes) {
         let Some(r) = c.actor_refs.get(&key) else { continue };
@@ -2910,6 +2911,8 @@ impl<'a> Cooker<'a> {
                 }
             }
         }
+        // (the level's own voice for it: the Golden Cat's staff, Coldridge's guards)
+        let voice = ch.obj(self.assets, "m_pDialogVoiceData").and_then(|v| self.voice(&v, true));
         let index = self.scene.spawners.len() as u32;
         self.actor_ref(actor).spawner = Some(index);
         self.scene.spawners.push(Spawner {
@@ -2950,6 +2953,7 @@ impl<'a> Cooker<'a> {
                     .collect(),
                 _ => Vec::new(),
             },
+            voice,
         });
         // its tether volumes (resolved once all are in)
         let tether: Vec<kismet::ActorKey> = match ch.get_pkg("m_TetherVolumes") {
@@ -2967,6 +2971,21 @@ impl<'a> Cooker<'a> {
         };
         self.stealable_keys.push(steal);
         Ok(())
+    }
+
+    /// An AI voice (`DisDialogVoiceData`) into the scene, once: a character's everyday one, or a
+    /// level's own.
+    fn voice(&mut self, v: &Obj, level: bool) -> Option<u32> {
+        let key = v.key();
+        if let Some(id) = self.bark_ids.get(&key) {
+            return *id;
+        }
+        let id = kismet::bark_voice(&v.pkg, v.idx, level).map(|b| {
+            self.scene.barks.push(b);
+            self.scene.barks.len() as u32 - 1
+        });
+        self.bark_ids.insert(key, id);
+        id
     }
 
     /// Daud's summoned assassins (`DLC06_Pwr_Assassummon`, Daud's player package): a spawner
@@ -3020,6 +3039,7 @@ impl<'a> Cooker<'a> {
                 spawn_near: true,
                 tether: Vec::new(),
                 travel_tags: Vec::new(),
+                voice: None,
             });
             self.tether_keys.push(Vec::new());
             self.spawner_keys.push((String::new(), 0));
@@ -3477,19 +3497,7 @@ impl<'a> Cooker<'a> {
                 for _ in 0..*count {
                     let Ok(o) = r.i32() else { break };
                     let Some(v) = self.assets.resolve(&vpkg, o) else { continue };
-                    let key = v.key();
-                    let id = match self.bark_ids.get(&key) {
-                        Some(id) => *id,
-                        None => {
-                            let id = kismet::bark_voice(&v.pkg, v.idx).map(|b| {
-                                self.scene.barks.push(b);
-                                self.scene.barks.len() as u32 - 1
-                            });
-                            self.bark_ids.insert(key, id);
-                            id
-                        }
-                    };
-                    voices.extend(id);
+                    voices.extend(self.voice(&v, false));
                 }
             }
         }

@@ -321,6 +321,9 @@ pub struct Npc {
     pub stop_roll: [f32; 4],
     /// in a conversation now (one played by the level's scripts: its speaker or one answering)
     pub in_convo: bool,
+    /// held by a conversation (`m_bIsBlocking`: `DisBehaviorBlockingDialog`), standing, and who
+    /// it faces: where the one it speaks with is
+    pub held_talk: Option<Vec3>,
     /// spawned dead in this pose (its spawner's `m_DeadPoseAnimName`)
     pub dead_pose: Option<String>,
     /// burnt (its skin charred: `Immolation_INST`)
@@ -456,8 +459,10 @@ pub struct Npc {
     pub corpse: bool,
     /// Ground speeds: walk, alert walk, run, panic run (from the animations' root motion).
     pub gait: [f32; 4],
-    /// Voice (index into `scene.barks`).
+    /// Voice (index into `scene.barks`), and the level's own for it, asked before
+    /// (`DishonoredSpawner.m_pDialogVoiceData`).
     pub voice: Option<u32>,
+    pub level_voice: Option<u32>,
     /// The faction (original `DisTweaks_Faction`) and whether it is Corvo's enemy.
     pub faction: String,
     pub enemy: bool,
@@ -2821,6 +2826,7 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
         pulled: None,
         stop_roll: std::array::from_fn(|_| rand::random::<f32>() * 2.0 - 1.0),
         in_convo: false,
+        held_talk: None,
         dead_pose: sp.dead_pose.clone(),
         charred: false,
         open: [false; 2],
@@ -2886,7 +2892,14 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
         saw_body: false,
         corpse,
         gait: [WALK, ALERT_WALK, RUN, RUN],
-        voice: scene.npc_types.get(tid as usize).and_then(|t| (!t.voices.is_empty()).then(|| t.voices[rand::random_range(0..t.voices.len())])),
+        // (the everyday voice of the same actor as the level's own, where that names one,
+        // `m_pMatchedGenericVoice`)
+        voice: scene.npc_types.get(tid as usize).and_then(|t| {
+            let matched = sp.voice.and_then(|v| scene.barks.get(v as usize)).map(|b| b.matched.as_str()).unwrap_or("");
+            let same = t.voices.iter().copied().find(|v| !matched.is_empty() && scene.barks.get(*v as usize).is_some_and(|b| b.name == matched));
+            same.or_else(|| (!t.voices.is_empty()).then(|| t.voices[rand::random_range(0..t.voices.len())]))
+        }),
+        level_voice: sp.voice,
         faction: faction.clone(),
         enemy,
         story_group: if sp.story_group.is_empty() { ty.map(|t| t.story_group.clone()).unwrap_or_default() } else { sp.story_group.clone() },
@@ -4063,7 +4076,7 @@ pub struct HandledBodies(pub std::collections::HashSet<Entity>);
 
 /// A character's side's stance to another's (by their factions): 1 its own or an ally, 2 an
 /// enemy, 0 neutral.
-fn relation(scene: Option<&dhcook::format::Scene>, me: &str, them: &str) -> u8 {
+pub(crate) fn relation(scene: Option<&dhcook::format::Scene>, me: &str, them: &str) -> u8 {
     if !me.is_empty() && (me == them || scene.and_then(|s| s.allies.get(me)).is_some_and(|a| a.iter().any(|f| f == them))) {
         1
     } else if scene.and_then(|s| s.factions.get(me)).is_some_and(|en| en.iter().any(|f| f == them)) {
@@ -5155,6 +5168,12 @@ pub(crate) fn npc_brain(
         }
         // warning Corvo off: it stands
         if npc.warn.is_some() {
+            npc.target = None;
+            continue;
+        }
+        // speaking with another in a conversation that holds it: it stands (not one the scripts
+        // are sending somewhere)
+        if npc.held_talk.is_some() && npc.alert == Alert::Unaware && (npc.mode == Mode::Patrol || npc.mode == Mode::Idle && pos.distance(npc.home) < 0.6) {
             npc.target = None;
             continue;
         }
@@ -6816,6 +6835,7 @@ pub(crate) fn npc_move(
             }
             _ if npc.attn_level == 2 && npc.alert == Alert::Unaware && npc.target.is_none() => npc.last_seen.map(|l| (l - pos).with_y(0.0)),
             (_, Some(p)) if npc.warn.is_some() => Some((p - pos).with_y(0.0)),
+            (Mode::Idle | Mode::Patrol, _) if npc.held_talk.is_some() && npc.target.is_none() => npc.held_talk.map(|l| (l - pos).with_y(0.0)),
             // (paused: a quarter from the heading it walked, to the side what it watches is on)
             _ if npc.track_pause.is_some() => npc.last_seen.zip(npc.track_pause).map(|(l, h)| {
                 let d = l - pos;

@@ -1472,26 +1472,56 @@ fn main() -> Result<()> {
                 let path = root.join(format!("{m}.json"));
                 let mut scene: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
                 let names: Vec<String> = scene["packages"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
-                let levels: Vec<upk::Package> = names
+                let levels: Vec<std::sync::Arc<upk::Package>> = names
                     .iter()
                     .filter_map(|n| found.get(&n.to_ascii_lowercase()).and_then(|p| std::fs::read(p).ok().and_then(|b| upk::Package::from_bytes(n.clone(), p.clone(), b).ok())))
+                    .map(std::sync::Arc::new)
                     .collect();
+                // (the level's own voices, and the spawners they are for)
+                let given = dhcook::kismet::spawner_voices(&levels);
+                let own: std::collections::HashSet<String> = given.iter().map(|(_, _, k, v)| levels[*k].obj_path(*v)).collect();
+                let before_all = scene["barks"].clone();
                 let Some(barks) = scene["barks"].as_array_mut() else { continue };
                 let (mut renewed, mut same, mut differ, mut missing) = (0, 0, 0, 0);
                 for b in barks.iter_mut() {
                     let Some(name) = b["name"].as_str().map(str::to_string) else { continue };
                     let voice = levels.iter().find_map(|pkg| {
-                        (1..=pkg.exports.len() as i32).find(|&i| pkg.class_name(i).starts_with("DisDialogVoiceData") && pkg.obj_path(i) == name).and_then(|i| dhcook::kismet::bark_voice(pkg, i))
+                        (1..=pkg.exports.len() as i32).find(|&i| pkg.class_name(i).starts_with("DisDialogVoiceData") && pkg.obj_path(i) == name).and_then(|i| dhcook::kismet::bark_voice(pkg, i, own.contains(&name)))
                     });
                     let Some(v) = voice else {
                         missing += 1;
                         continue;
                     };
                     let new = serde_json::to_value(&v)?;
-                    let old = serde_json::from_value::<dhcook::format::BarkVoice>(b.clone()).ok().map(|o| serde_json::to_value(o)).transpose()?;
+                    // (its own recordings, taken again below)
+                    let old = serde_json::from_value::<dhcook::format::BarkVoice>(b.clone()).ok().map(|o| serde_json::to_value(dhcook::format::BarkVoice { own: Default::default(), ..o })).transpose()?;
                     // (the new as the cook had it before it knew the speaker's and Corvo's branches:
                     // those passed through)
                     let mut before = new.clone();
+                    // (and before it knew a graph's outputs, conversations and ways to the next
+                    // tree: passed through, a hook with none of its lines left out)
+                    before.as_object_mut().map(|o| (o.remove("matched"), o.remove("own")));
+                    if let Some(hooks) = before["hooks"].as_array_mut() {
+                        hooks.retain(|h| h["lines"].as_array().is_some_and(|l| !l.is_empty()));
+                    }
+                    for h in before["hooks"].as_array_mut().into_iter().flatten() {
+                        h.as_object_mut().map(|o| o.remove("near"));
+                        for n in h["nodes"].as_array_mut().into_iter().flatten() {
+                            let s = &n["step"];
+                            let fired = s.get("Branch").is_some_and(|b| b.get("Fired").is_some());
+                            if fired || s.get("Output").or(s.get("Conversation")).or(s.get("Darkness")).or(s.get("SetFlag")).is_some() || *s == serde_json::json!("Fallback") {
+                                n["step"] = serde_json::json!("Pass");
+                            }
+                        }
+                    }
+                    // (nor how long a time limit is unset, nor whose it is)
+                    for n in before["hooks"].as_array_mut().into_iter().flatten().flat_map(|h| h["nodes"].as_array_mut().into_iter().flatten()) {
+                        let s = n["step"].get("TimeLimit").or(n["step"].get("TimeLimitOwn")).and_then(|s| s.as_f64());
+                        if let Some(s) = s {
+                            n["step"] = serde_json::json!({ "TimeLimit": if s == 30.0 { 0.0 } else { s } });
+                        }
+                    }
+                    let knew = before.clone();
                     for h in before["hooks"].as_array_mut().into_iter().flatten() {
                         // (and before it knew what a distraction's outputs answer)
                         h.as_object_mut().map(|o| o.remove("links"));
@@ -1512,7 +1542,7 @@ fn main() -> Result<()> {
                     };
                     if old.as_ref() == Some(&new) {
                         same += 1;
-                    } else if force || old.as_ref() == Some(&before) || old.as_ref().map(unlink) == Some(unlink(&new)) {
+                    } else if force || old.as_ref() == Some(&before) || old.as_ref() == Some(&knew) || old.as_ref().map(unlink) == Some(unlink(&new)) {
                         *b = new;
                         renewed += 1;
                     } else {
@@ -1527,8 +1557,34 @@ fn main() -> Result<()> {
                         }
                     }
                 }
-                println!("{m}: {same} as cooked, {renewed} renewed, {differ} differ, {missing} not found");
-                if renewed > 0 {
+                // the spawners' own voices: each into the barks, once
+                let mut voiced = 0;
+                for (name, at, k, v) in &given {
+                    let path = levels[*k].obj_path(*v);
+                    let barks = scene["barks"].as_array_mut().unwrap();
+                    let id = match barks.iter().position(|b| b["name"] == path.as_str()) {
+                        Some(i) => i,
+                        None => {
+                            let Some(b) = dhcook::kismet::bark_voice(&levels[*k], *v, true) else { continue };
+                            barks.push(serde_json::to_value(&b)?);
+                            barks.len() - 1
+                        }
+                    };
+                    let here = |s: &serde_json::Value| (0..3).all(|i| s["position"][i].as_f64().is_some_and(|x| (x as f32 - at[i]).abs() < 0.02));
+                    for s in scene["spawners"].as_array_mut().into_iter().flatten().filter(|s| s["name"] == name.as_str() && here(s)) {
+                        s["voice"] = id.into();
+                        voiced += 1;
+                    }
+                }
+                // and each voice's own recordings of the conversations' lines
+                let trees: Vec<dhcook::format::KDialogTree> = serde_json::from_value(scene["kismet"]["dialog_trees"].clone()).unwrap_or_default();
+                if let Ok(mut all) = serde_json::from_value::<Vec<dhcook::format::BarkVoice>>(scene["barks"].clone()) {
+                    dhcook::kismet::own_recordings(&levels, &trees, &mut all);
+                    scene["barks"] = serde_json::to_value(&all)?;
+                }
+                let own_lines: usize = scene["barks"].as_array().map_or(0, |a| a.iter().map(|b| b["own"].as_object().map_or(0, |o| o.len())).sum());
+                println!("{m}: {same} as cooked, {renewed} renewed, {differ} differ, {missing} not found; {voiced} of {} spawners given their level's voice, {own_lines} lines in the voices' own recordings", given.len());
+                if voiced > 0 || scene["barks"] != before_all {
                     let tmp = path.with_extension("json.tmp");
                     std::fs::write(&tmp, serde_json::to_vec(&scene)?)?;
                     std::fs::rename(&tmp, &path)?;
@@ -1554,11 +1610,26 @@ fn main() -> Result<()> {
                 let names: Vec<String> = scene["packages"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
                 let mut levels = Vec::new();
                 let mut missing = Vec::new();
+                let mut gaps = 0;
                 for n in &names {
                     let pkg = found.get(&n.to_ascii_lowercase()).and_then(|p| std::fs::read(p).ok().and_then(|b| upk::Package::from_bytes(n.clone(), p.clone(), b).ok()));
                     match pkg {
                         Some(p) => levels.push(std::sync::Arc::new(p)),
                         None => missing.push(n.clone()),
+                    }
+                }
+                // (the one-shots' further speakers with no character attached: kept in their place)
+                for (name, at, has) in dhcook::kismet::one_shots_with_gaps(&levels) {
+                    let here = |a: &serde_json::Value| a["name"] == name.as_str() && (0..3).all(|i| a["position"][i].as_f64().is_some_and(|x| (x as f32 - at[i]).abs() < 0.02));
+                    let ids: Vec<usize> = scene["kismet"]["actors"].as_array().into_iter().flatten().enumerate().filter(|(_, a)| here(a)).map(|(i, _)| i).collect();
+                    for d in scene["kismet"]["dialogs"].as_array_mut().into_iter().flatten() {
+                        let had: Vec<serde_json::Value> = d["others"].as_array().cloned().unwrap_or_default();
+                        if !d["actor"].as_u64().is_some_and(|a| ids.contains(&(a as usize))) || had.len() != has.iter().filter(|h| **h).count() {
+                            continue;
+                        }
+                        let mut had = had.into_iter();
+                        d["others"] = has.iter().map(|h| if *h { had.next().unwrap_or_default() } else { serde_json::Value::Null }).collect();
+                        gaps += 1;
                     }
                 }
                 let fresh = dhcook::kismet::dialog_trees_of(&levels);
@@ -1588,6 +1659,11 @@ fn main() -> Result<()> {
                     let had = convs.len();
                     let mut ok = true;
                     for (j, c) in t.conversations.iter().enumerate().take(had) {
+                        // (who it is had with)
+                        if let Some(p) = c.partner.as_deref().filter(|p| convs[j]["partner"] != *p) {
+                            convs[j]["partner"] = p.into();
+                            patched += 1;
+                        }
                         let new = serde_json::to_value(&c.steps)?;
                         // (the cooked steps through the same types, so their numbers compare alike)
                         let Ok(old) = serde_json::from_value::<Vec<dhcook::format::KDialogStep>>(convs[j]["steps"].clone()).map(|s| serde_json::to_value(s)) else { continue };
@@ -1623,8 +1699,8 @@ fn main() -> Result<()> {
                         }
                     }
                 }
-                println!("{m}: {} of {} trees matched, {patched} conversations go on, {added} added, {differ} differ; packages missing {missing:?}", matched, fresh.len());
-                if patched + added > 0 {
+                println!("{m}: {} of {} trees matched, {patched} conversations go on, {added} added, {differ} differ, {gaps} one-shots' speakers put in their places; packages missing {missing:?}", matched, fresh.len());
+                if patched + added + gaps > 0 {
                     let tmp = path.with_extension("json.tmp");
                     std::fs::write(&tmp, serde_json::to_vec(&scene)?)?;
                     std::fs::rename(&tmp, &path)?;

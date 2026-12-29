@@ -1901,8 +1901,12 @@ fields no longer show their stand-in "WW" behind the title.
   threat, losing Corvo and calling off a search are its group's lines (`COMBAT_THREAT_GROUP`,
   `COMBAT_LOST_GROUP`, `SEARCH_STOPHUNTING_GROUP`). Each hook is the one its node answers
   (`m_HookEnum`): the voices' `DisConv_Hook_*` nodes used to be lumped by their class, so a
-  guard on patrol muttered search lines ("Let's find the little shit"). On patrol a guard says
-  its `PATROL_MISC` (`PATROL_MISC_GROUP` among others of its side), noticing something
+  guard on patrol muttered search lines ("Let's find the little shit"). On its rounds or
+  standing guard a character mutters its `PATROL_MISC`, asked for all the while from 12 s after
+  anything else took it (`m_fBarkInhibitionDuration`) and paced by the manager (its refire, 5-12 s),
+  as roshan's r614/blink research read the ambient barks' tick (before, every 15-45 s and only
+  within 12 m of Corvo), and passing another it may stop to talk (`PATROL_MISC_GROUP`: see "Characters
+  talk to each other"); noticing something
   `ATTENTION_NOTICE_BEGIN` (its `Hook_Notice` way by how: seen, heard, or a danger heard, the third
   of which the guards' voices leave unsaid, as roshan's r614/blink research decoded 0x00cac450;
   before, a danger heard took the "Heard something..." way), a notice come to nothing `ATTENTION_NOTICE_END`, finding a body
@@ -3064,6 +3068,47 @@ fields no longer show their stand-in "WW" behind the title.
   The Knife of Dunwall could not be finished past the Overseers' attack and Billie Lurk never fought;
   the butchers' "RespawnOrdersGiven", Coldridge's "Cell Notice High Alert" and "ControlDialogDone" and
   the Lighthouse guards' "GenericConvoStarted" did nothing either.
+- **Characters talk to each other**: a bark whose graph leads to a conversation has it, with the
+  character who set it off. Two city guards on their rounds coming within 5 m of each other
+  (`DDH_PATROL_MISC_GROUP`, a `DisConv_Hook_SuspicionDist`: 20 m for some voices) say one of their
+  seventeen exchanges in shuffled turn ("Still crying about that dice game?" "Shut up."), once a
+  minute at most; the elite guards, the thugs, the butchers, the witches, the aristocrats and the
+  citizens have theirs (`GuardsPassingEachOther` and its like). The one passed must speak the tree
+  the conversation names (`DisConv_InitiatorSpeaker.m_pInitiatorDialogTree`), and neither may be
+  down or talking already. The friend and neutral approach hooks (`DDH_FRIEND_APPROACHES`,
+  `DDH_NEUTRAL_APPROACHES`) are asked of anyone coming near, not only of someone Corvo is in: the
+  Lighthouse's guards go through their seven talks one at a time, 20 s apart, with Corvo within 17 m
+  (one not to be had yet is asked for again: our reading). A conversation that holds its speakers
+  (`m_bIsBlocking`: `DisBehaviorBlockingDialog`) has them stand and face each other, and they look
+  at each other, not at Corvo. Before, the walk ended where a graph came to a conversation, and none
+  of this was ever heard. A conversation's steps were cut off at 200 as well, and eleven of the city
+  guards' seventeen exchanges with them.
+- **A level's own voices**: 324 of the spawners in 18 maps give what they make a voice of the level's
+  own (`m_pDialogVoiceData`): the Golden Cat's guards and courtesans, Coldridge's guards of both
+  games, Timsh's household, the Mystery Man's guests, the Lighthouse's armies. Its tree is asked
+  before the character's everyday one, which answers only where the first lacks the hook or its walk
+  gives way (`DisConv_TryFallbackTree`), as roshan's r614/blink research read the order of a
+  character's trees (0x00ca5670), and the everyday voice is the same actor's
+  (`m_pMatchedGenericVoice`). Before, none was cooked. In The Brigmore Witches' Coldridge a guard who
+  sees the disguised Daud do magic, or carry a body, now finds the Overseer weird ("Overseer is
+  Weird": the alarm rung, the prison turned on him), and tells him off for loitering ("The Abbey
+  didn't send you to loiter, Overseer.").
+- **A bark's graph acts on the scripts**: on its way to a line it raises its tree's outputs
+  (`DisConv_KismetActivateRemoteEvent`), sets story flags, and asks whether a conversation was had and
+  how dark the city is. Pushed a second time, Slackjaw's thugs turn on Corvo
+  ("ThugsSecondPush"). A time limit is 30 s where unset and shared by all who speak the tree
+  (`m_bApplyGlobally`, but for 19), and counts only once something is said; before, it was none and
+  each speaker's own.
+- **Each line from who says it**: a conversation's lines are said by the speaker its slot names
+  (`DisConversation.m_Speakers`: the tree's own, the one who set it off, the player, or a one-shot's
+  `m_OtherSpeakers` by `m_iOneShotSpeaker`), from where that one stands, its mouth moving, in its
+  own voice's recording. Before, the second speaker's lines of the staged conversations (594) came
+  from the dialogue actor's place with no one speaking them, and every guard of a shared tree spoke
+  in its first voice. `dhtool patch-dialogs DIR --force` and `dhtool patch-barks DIR --force` bring
+  cooked maps up to all of these.
+- **The scripts can't hurt the dead**: `SeqAct_ModifyHealth` tells a character's damage events only
+  while it has health left (as UE3's `Pawn.TakeDamage`). Billie Lurk's end in high chaos is dealt by
+  her own damage event, which before set itself off some ten thousand times in a frame.
 - **Spawns are told after the start-up**: the scripts' queued work is done before
   `DisSeqEvent_Spawned` is raised. Before, the prisoner's `SeqAct_Teleport` ran before her cell was
   picked, and she stayed at her spawner whichever cell it was.
@@ -3731,10 +3776,10 @@ against the install's own data where it carries them, then implemented independe
   priority: combatants over civilians over animals. Someone he comes out of is thrown off as he
   does (`Empty_Unpossess_Eject`), then dazed, with its line (`_Dizzy`, 3.5 s), or retching, with
   its sick (`_Puke`, 6.1 s), one or the other (our reading), standing for it all. Walking a
-  person up to someone unwary, before it within 3 m, has them ask after the host
-  (`DDH_FRIEND_APPROACHES` for one of its side or allied, else `DDH_NEUTRAL_APPROACHES`: "Hey, you
-  don't look so good.", "You alright? Too much whiskey?", 150 voices; our reading of who sets it
-  off, none said before). The host says nothing of its own while he is in it (before, a
+  person up to someone unwary has them ask after the host as it comes within the hook's 2, 5 or
+  10 m (`DDH_FRIEND_APPROACHES` for one of its side or allied, else `DDH_NEUTRAL_APPROACHES`: "Hey, you
+  don't look so good.", "You alright? Too much whiskey?", 150 voices, whose graphs ask whether the
+  one come near is possessed). The host says nothing of its own while he is in it (before, a
   possessed guard coughed and muttered its patrol's chatter as he walked it); thrown off, its
   daze's clip cues its confusion (`DDH_COMBAT_CONFUSION`, `PossessionConfused`: "Where am I?").
   The power is
