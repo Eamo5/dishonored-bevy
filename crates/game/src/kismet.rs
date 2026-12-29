@@ -1027,6 +1027,31 @@ mod conversation_tests {
         assert!(vm.convs.is_empty());
     }
 
+    /// A one-shot dialogue's conversation is refused only while the character speaking for it is
+    /// down, not another it is attached to; one under way breaks off as its speaker falls.
+    #[test]
+    fn only_its_own_speaker_down_silences_a_one_shot() {
+        use dhcook::format::{KDialog, KDialogNode, KDialogNodeKind};
+        let mut vm = speaker(None);
+        let g = Arc::get_mut(&mut vm.g).unwrap();
+        g.dialogs = vec![KDialog { actor: 0, tree: 0, me: Some(1), others: vec![2] }];
+        g.dialog_trees[0].nodes = vec![KDialogNode { kind: KDialogNodeKind::Conversation(0), outs: Vec::new() }];
+        g.dialog_trees[0].conversations[0].steps = vec![S::Line("one".into(), 0), S::Line("two".into(), 0), S::End];
+        vm.pawn_oneshot.insert(1, 0);
+        vm.pawn_oneshot.insert(2, 0);
+        vm.walk_speaker = Some(0);
+        vm.speaker_busy.insert(2, Busy::Down);
+        assert_eq!(vm.walk_tree(0, 0, 0), Some(0), "the other one down");
+        vm.start_conversation(0, 0, 0);
+        vm.tick_conversations(0.1);
+        vm.speaker_busy.insert(1, Busy::Down);
+        for _ in 0..4 {
+            vm.tick_conversations(60.0);
+        }
+        assert_eq!(said(&mut vm), ["one"], "its speaker fell");
+        assert_eq!(vm.walk_tree(0, 0, 0), None, "its speaker down");
+    }
+
     /// A label passed is remembered: a conversation checking it goes the other way the next time.
     #[test]
     fn a_label_passed_is_remembered() {
@@ -1573,7 +1598,7 @@ pub struct Vm {
     /// `DisConv_CheckSpeakerSuspicionLevel`, 0x00CAB4B0)
     pub speaker_suspecting: HashSet<u32>,
     pub player_group: Option<String>,
-    conv_busy: HashMap<u32, Option<Busy>>,
+    conv_busy: HashMap<u32, (Option<Busy>, bool)>,
     conv_ending: HashSet<u32>,
     /// a conversation's soiree playing (its actor -> the matinee ops), waited out before the
     /// conversation goes on (`DisConv_Soiree`)
@@ -5828,7 +5853,8 @@ impl Vm {
             // conversation that wants them near: it breaks off (`DisConvoEndReasonEnum`; one
             // begun while searching or fighting goes on as long as that does)
             let busy = self.busy(c.0);
-            let changed = self.conv_busy.insert(c.0, busy) != Some(busy);
+            let now = (busy, self.speaker_down(c.0));
+            let changed = self.conv_busy.insert(c.0, now) != Some(now);
             if (c.3 < steps.len() || c.4 > 0.0) && !self.conv_ending.contains(&c.0) {
                 // (one playing out its scene isn't broken off by the scene's own doings: the
                 // Brigmore Witches' opening puts its speaking assassin to sleep as Corvo comes in,
@@ -6117,7 +6143,7 @@ impl Vm {
                 };
                 tweaks.iter().position(|(t, exact)| if *exact { own.first() == Some(t) } else { own.contains(t) }).unwrap_or(tweaks.len())
             }
-            KBranch::Available => speaker.is_some_and(|a| self.busy(a) != Some(Busy::Down) && !self.speaker_at(a).is_empty()) as usize,
+            KBranch::Available => speaker.is_some_and(|a| !self.speaker_down(a) && !self.speaker_at(a).is_empty()) as usize,
             // (none known: otherwise)
             KBranch::CombatStatus => speaker.and_then(|a| self.speakers_of(a).iter().find_map(|p| self.speaker_status.get(p).copied())).unwrap_or(3) as usize,
             KBranch::HasItem { item, class } => self.owned.iter().any(|o| (!item.is_empty() && o.eq_ignore_ascii_case(item)) || (!class.is_empty() && o.eq_ignore_ascii_case(class))) as usize,
@@ -6182,6 +6208,17 @@ impl Vm {
         at.is_empty() || at.iter().any(|s| s.distance(p) < radius)
     }
 
+    /// Whether a speaker is down: of a one-shot dialogue actor, the character speaking for it
+    /// (`m_MeSpeaker`), not the others it is attached to. Before, any of them down silenced it: a
+    /// guard knocked out in the Timsh streets, and Billie Lurk never offered the way out.
+    fn speaker_down(&self, actor: u32) -> bool {
+        let is_down = |a: u32| self.speaker_busy.get(&a) == Some(&Busy::Down);
+        match self.g.dialogs.iter().find(|d| d.actor == actor).and_then(|d| d.me) {
+            Some(me) => is_down(actor) || is_down(me),
+            None => self.busy(actor) == Some(Busy::Down),
+        }
+    }
+
     /// What a speaker (or one answering for a one-shot dialogue actor) is doing that its
     /// conversation minds: the most pressing.
     fn busy(&self, actor: u32) -> Option<Busy> {
@@ -6226,7 +6263,8 @@ impl Vm {
         // (the speaker taken by the new one: the old one's soiree no longer holds anything)
         self.conv_soiree.remove(&actor);
         let busy = self.busy(actor);
-        self.conv_busy.insert(actor, busy);
+        let down = self.speaker_down(actor);
+        self.conv_busy.insert(actor, (busy, down));
         if let Some(c) = self.g.dialog_trees.get(tree).and_then(|t| t.conversations.get(conv as usize)) {
             self.fired_convs.insert(c.path.clone());
             if self.trace {
@@ -6289,7 +6327,7 @@ impl Vm {
                 // down
                 let speaker = self.walk_speaker;
                 let away = cv.near.zip(speaker).is_some_and(|(r, a)| !self.player_near(a, r));
-                let down = speaker.is_some_and(|a| self.busy(a) == Some(Busy::Down));
+                let down = speaker.is_some_and(|a| self.speaker_down(a));
                 (!(cv.once && self.fired_convs.contains(&cv.path) || cv.not_in_combat && self.player_combat || away || down)).then_some(*c)
             }
             // (the nodes' outputs are the negative one first: a flag unset, a conversation not

@@ -3043,6 +3043,11 @@ fields no longer show their stand-in "WW" behind the title.
   random (`SeqAct_RandomSwitch`) and destroys the other three release levers. Before, a load picked
   again and destroyed its own three as well: the save's lever could be gone, and the mission could
   not be finished.
+- **Only its own speaker silences a one-shot dialogue**: a conversation of a `DisDialogOneShot` is
+  refused while the character speaking for it (`m_MeSpeaker`) is down, not another it is attached to
+  (`m_OtherSpeakers`: 237 of the maps' 478 have some); any of them falling while it runs still breaks
+  it off. Before, one guard knocked out in the Timsh streets kept Billie Lurk from offering the way
+  out, and the mission could not be finished.
 - **Spawns are told after the start-up**: the scripts' queued work is done before
   `DisSeqEvent_Spawned` is raised. Before, the prisoner's `SeqAct_Teleport` ran before her cell was
   picked, and she stayed at her spawner whichever cell it was.
