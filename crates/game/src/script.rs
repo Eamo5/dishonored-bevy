@@ -1187,7 +1187,7 @@ fn run_script(
             let opts: Vec<(usize, String)> = cmd[1..].join(" ").replace('_', " ").split('|').enumerate().map(|(i, t)| (i, t.to_string())).collect();
             commands.queue(move |w: &mut World| {
                 if let Some(mut c) = w.get_resource_mut::<crate::choice::Choice>() {
-                    c.ask(u32::MAX, opts);
+                    c.ask(u32::MAX, opts, String::new());
                 }
             });
         }
@@ -2491,7 +2491,7 @@ fn run_script(
             info!("script: runes {} coins {} powers {:?} charms {:?} items {:?} chapter {:?} elixirs {}/{}", stats.runes, stats.coins, stats.powers, stats.charms_owned, stats.items, stats.chapter, stats.health_elixirs, stats.mana_elixirs);
             commands.queue(|w: &mut World| {
                 let c = w.resource::<crate::script_world::Cinematic>();
-                let (on, hold, since) = (c.on, c.hold, c.since);
+                let (on, hold, since) = (c.on, c.held.walk, c.since);
                 let carry = w.resource::<crate::carry::Carry>().body.is_some();
                 let climb = w.resource::<crate::climb::Climb>().on;
                 info!("script: cinematic on {on} hold {hold} since {since:.1} carry {carry} climb {climb:?}");

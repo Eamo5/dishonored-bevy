@@ -214,7 +214,7 @@ pub enum Effect {
     Destroy(Val),
     Light(Val, Option<bool>),
     /// put somewhere, facing so (`None`: as it faces)
-    Teleport(Val, Vec3, f32),
+    Teleport(Val, Vec3, Option<f32>),
     /// its velocity set (m/s: `SeqAct_SetVelocity`)
     Velocity(Val, Vec3),
     /// put somewhere, keeping its facing unless a yaw is given (`SeqAct_SetLocation`)
@@ -233,12 +233,12 @@ pub enum Effect {
     HideTutorial(String),
     /// an objective added, updated, completed or failed (the objectives popup)
     Objective(crate::objnotify::ObjectiveNotice),
-    /// a choice for the player (`DisSeqAct_DialogScriptedChoice`): the op, its options
-    Choice(u32, Vec<(usize, String)>),
+    /// a choice for the player (`DisSeqAct_DialogScriptedChoice`): the op, its options, its title
+    Choice(u32, Vec<(usize, String)>, String),
     Location(String),
     /// fade the screen to this opacity of a colour (sRGB), kept so once there or gone
     Fade { to: f32, time: f32, color: [f32; 3], keep: bool },
-    GoTo(Val, Vec3),
+
     Travel(String),
     /// the dead taken away (`DisSeqAct_CleanupBodies`)
     CleanupBodies,
@@ -394,6 +394,52 @@ mod flow_tests {
         vm.exec(0, 1);
         vm.exec(0, 0);
         assert_eq!(vm.queue.len(), 1);
+    }
+
+    /// What an op leads to is done before its neighbour's turn, and a gate told to close with
+    /// something coming in closes first (Lord Shaw's duel, counted down once).
+    #[test]
+    fn what_an_op_leads_to_comes_before_its_neighbour() {
+        let op = |class: &str, outs: Vec<(u32, u32, f32)>| KOp {
+            class: class.into(),
+            inputs: ["In", "Open", "Close", "Toggle"].map(|d| KInput { desc: d.into(), ..Default::default() }).into(),
+            outputs: vec![KOutput { desc: "Out".into(), links: outs, linked: None }],
+            ..Default::default()
+        };
+        let counted = |links: Vec<(u32, u32, f32)>| {
+            let mut g = Graph::default();
+            // 0 leads to 1 and 2 as told, 1 (a gate) to 3 (a count), 2 closes the gate
+            g.ops.push(op("SeqAct_Log", links));
+            g.ops.push(op("SeqAct_Gate", vec![(3, 0, 0.0)]));
+            g.ops.push(op("SeqAct_Log", vec![(1, 2, 0.0), (1, 0, 0.0)]));
+            g.ops.push(KOp { class: "SeqAct_ToggleCinematicMode".into(), ..Default::default() });
+            let mut vm = Vm::new(Arc::new(g), &[]);
+            vm.activate(0, 0, false);
+            vm.pump();
+            vm.ai_fx.len()
+        };
+        // through the gate, then closed: once
+        assert_eq!(counted(vec![(1, 0, 0.0), (2, 0, 0.0)]), 1);
+        // closed first: not at all
+        assert_eq!(counted(vec![(2, 0, 0.0), (1, 0, 0.0)]), 0);
+    }
+
+    /// The scripts sending characters somewhere hear of the last there, and of each kept from it.
+    #[test]
+    fn a_go_to_is_done_once_the_last_is_there() {
+        let mut vm = switch("DisSeqAct_AIGoToActor", 4, &[]);
+        let told = |vm: &mut Vm| std::mem::take(&mut vm.queue).into_iter().map(|q| q.0 - 1).collect::<Vec<_>>();
+        vm.go_tos.insert(0, vec![7, 8, 9]);
+        vm.went(0, 7, 1);
+        assert!(told(&mut vm).is_empty());
+        // (one not of it)
+        vm.went(0, 5, 1);
+        vm.went(0, 8, 3);
+        assert_eq!(told(&mut vm), vec![3]);
+        vm.went(0, 9, 1);
+        assert_eq!(told(&mut vm), vec![1]);
+        vm.went(0, 9, 1);
+        assert!(told(&mut vm).is_empty() && vm.go_tos.is_empty());
     }
 
     #[test]
@@ -1596,6 +1642,9 @@ pub struct VmSave {
     item_triggers: HashMap<u32, bool>,
     #[serde(default)]
     collision: HashMap<u32, String>,
+    /// who is on their way where the scripts sent them
+    #[serde(default)]
+    go_tos: Vec<(u32, Vec<u32>)>,
 }
 
 /// Whether a collision the scripts set (`ECollisionType`, Dishonored's) stops the player and the
@@ -1603,6 +1652,18 @@ pub struct VmSave {
 /// ones, `BlockGameplay` (the old `BlockWeapons`) and `BlockNPCVision` let them through.
 pub fn collision_blocks(ct: &str) -> bool {
     matches!(ct, "COLLIDE_BlockAll" | "COLLIDE_BlockMovement" | "COLLIDE_BlockMovement_PlayerOnly" | "COLLIDE_CustomDefault")
+}
+
+/// Corvo's view turned to something by the scripts (`DisSeqAct_PlayerTrackTarget`): over how long,
+/// kept there till stopped or let go once there, how far he may look about it (degrees across, up
+/// and down); how long it has been turning, and from where.
+pub struct PlayerTrack {
+    pub target: Vec<Val>,
+    pub blend: f32,
+    pub hold: bool,
+    pub free: [f32; 2],
+    pub t: f32,
+    pub from: Option<(f32, f32)>,
 }
 
 /// What a conversation's speaker is doing that ends it (`DisConvoEndReasonEnum`: death,
@@ -1680,6 +1741,8 @@ pub struct Vm {
     vals: Vec<Val>,
     st: Vec<OpState>,
     queue: VecDeque<(u32, u32)>,
+    /// what the op being run reaches (`pump`)
+    reached: Option<Vec<(u32, u32)>>,
     timers: Vec<(f32, u32, u32)>,
     latent: Vec<Latent>,
     remote: HashMap<String, Vec<u32>>,
@@ -1847,6 +1910,9 @@ pub struct Vm {
     pub usable_stages: Vec<(u32, Option<i32>, bool)>,
     /// taps to run (`water`), by actor
     pub taps: Vec<u32>,
+    /// those the scripts sent somewhere who are still on their way (`DisSeqAct_AIGoToActor`'s op,
+    /// their spawners)
+    go_tos: HashMap<u32, Vec<u32>>,
     /// river krusts told to spit at something (`DisSeqAct_RiverKrustSpitAtTarget`): krust, where
     pub krust_spits: Vec<(u32, Vec3)>,
     /// Bend Time's desaturation as the trials set it (`DisSeqAct_DLC05_SetBendTimeDesaturation`:
@@ -1962,7 +2028,7 @@ pub struct Vm {
     pub collision: HashMap<u32, String>,
     /// sections' pins pulled before their scene plays, by its op (`SCT_<pin>`)
     pins_pulled: HashMap<u32, Vec<String>>,
-    /// characters (their actors) roused, fighting, fleeing or down: an ambient scene of theirs
+    /// characters (their actors) roused, fighting, fleeing, sent off or down: an ambient scene of theirs
     /// that holds them in a loop breaks off (`Interrupted`)
     pub disturbed: HashSet<u32>,
     /// how far each character (spawner) at a distractor is into its scene: the scripts' own
@@ -1978,14 +2044,15 @@ pub struct Vm {
     /// credits over, back to the main menu
     pub story_end: bool,
     /// the scripts stop Corvo's active power (`DisSeqAct_CancelPlayerActivePower`)
-    pub cancel_powers: bool,
+    pub cancel_powers: Vec<String>,
     /// scripted bent time (`DisSeqAct_BendTime`): the world's dilation, or the end of it
-    pub bend_time: Vec<Option<f32>>,
+    /// (none: ended), over how long
+    pub bend_time: Vec<(Option<(f32, f32, bool)>, f32)>,
     /// characters to vanish once out of sight (`DisSeqAct_NPCMarkForVanish`): targets, op,
     /// marked (else cancelled)
     pub vanish: Vec<(Vec<Val>, u32, bool)>,
     /// Corvo's view held on something (`DisSeqAct_PlayerTrackTarget`): target, blend time
-    pub player_track: Option<(Vec<Val>, f32)>,
+    pub player_track: Option<PlayerTrack>,
     /// pickups hung on characters (`DisSeqAct_AttachPickup`): targets, pickups, attach (else
     /// detach)
     pub attach_pickups: Vec<(Vec<Val>, Vec<Val>, bool)>,
@@ -2158,6 +2225,7 @@ impl Vm {
             vals: g.vars.iter().map(initial_value).collect(),
             st: vec![OpState::default(); n_ops],
             queue: VecDeque::new(),
+            reached: None,
             timers: Vec::new(),
             latent: Vec::new(),
             remote: HashMap::new(),
@@ -2248,6 +2316,7 @@ impl Vm {
             possessed: None,
             usable_stages: Vec::new(),
             taps: Vec::new(),
+            go_tos: HashMap::new(),
             krust_spits: Vec::new(),
             post_effects: Vec::new(),
             bend_desaturation: None,
@@ -2305,7 +2374,7 @@ impl Vm {
             squads_back: None,
             ending: None,
             story_end: false,
-            cancel_powers: false,
+            cancel_powers: Vec::new(),
             bend_time: Vec::new(),
             vanish: Vec::new(),
             player_track: None,
@@ -2673,18 +2742,31 @@ impl Vm {
     /// Activate the links of an op's output (each input's own delay added, a disabled input
     /// taking nothing).
     fn fire(&mut self, op: u32, out: usize) {
-        let Some(o) = self.g.ops[op as usize].outputs.get(out) else { return };
+        let g = self.g.clone();
+        let Some(o) = g.ops[op as usize].outputs.get(out) else { return };
         for &(t, i, d) in &o.links {
-            let input = self.g.ops.get(t as usize).and_then(|x| x.inputs.get(i as usize));
+            let input = g.ops.get(t as usize).and_then(|x| x.inputs.get(i as usize));
             if input.is_some_and(|x| x.disabled) {
                 continue;
             }
             let d = d + input.map_or(0.0, |x| x.delay);
             if d > 0.0 {
                 self.timers.push((d, t, i));
+            } else if let Some(c) = &mut self.reached {
+                c.push((t, i));
             } else {
-                self.queue.push_back((t, i));
+                self.activate(t, i, false);
             }
+        }
+    }
+
+    /// Give an op an impulse: on the stack of ops to run, at its top or its bottom, or, already on
+    /// it, where it is (0x006e5050, as roshan's r614/blink research decoded it).
+    fn activate(&mut self, op: u32, input: u32, top: bool) {
+        match self.queue.iter().rposition(|q| q.0 == op) {
+            Some(k) => self.queue.insert(k + 1, (op, input)),
+            None if top => self.queue.push_front((op, input)),
+            None => self.queue.push_back((op, input)),
         }
     }
 
@@ -2728,9 +2810,12 @@ impl Vm {
         if let Some(v) = instigator {
             self.write(ev, "Instigator", v);
         }
+        // (an event's go to the bottom of the stack, whatever set it off)
+        let reached = self.reached.take();
         for &o in outs {
             self.fire(ev, o);
         }
+        self.reached = reached;
         true
     }
 
@@ -2802,6 +2887,14 @@ impl Vm {
             Toucher::Npc { .. } => &["dishonorednpcpawn", "dishonoredpawn", "pawn", "actor"],
         };
         if matches!(who, Toucher::Npc { .. }) && !leaving && self.pb(ev, "bPlayerOnly").unwrap_or(true) {
+            return false;
+        }
+        // (possessing someone, neither he nor they, where it says so)
+        let ignored = match who {
+            Toucher::Player { proxy } => (proxy || self.possessed.is_some()) && self.pb(ev, "m_bIgnorePossessingPawn") == Some(true),
+            Toucher::Npc { spawner, .. } => self.possessed == Some(spawner) && self.pb(ev, "m_bIgnorePossessedPawn") == Some(true),
+        };
+        if ignored && !leaving {
             return false;
         }
         let down = matches!(who, Toucher::Npc { down: true, .. });
@@ -2876,6 +2969,73 @@ impl Vm {
                     let who = self.spawner_actor.get(&s).map(|x| Val::Actor(*x));
                     self.event(ev, 0, who);
                 }
+            }
+        }
+    }
+
+    /// Characters (by spawner) sent to a `DisSeqAct_AIGoToActor`'s destination, as it says: at a
+    /// run, not to be interrupted, turned its way once there, making it their home, after it if it
+    /// moves.
+    fn send(&mut self, op: u32, who: Vec<u32>) {
+        // (or shooting, `DisSeqAct_AIShoot`: a save taken as they were)
+        if self.g.ops[op as usize].class == "DisSeqAct_AIShoot" {
+            // (its "Out" already told)
+            self.reached = Some(Vec::new());
+            self.exec(op, 0);
+            self.reached = None;
+            return;
+        }
+        let Some(to) = self.read(op, "Destination").into_iter().next().filter(|_| !who.is_empty()) else { return };
+        let flag = |k: &str| self.read_b(op, k, k, true);
+        // (a spawner named itself is a spot; its character would come by a `DisSeqVar_SpawnerPawn`)
+        let spot = self.link_vars(op, "Destination").first().is_some_and(|v| {
+            let var = &self.g.vars[*v as usize];
+            var.class == "SeqVar_Object" && matches!((&to, var.props.get("ObjValue")), (Val::Actor(a), Some(KVal::Actor(b))) if a == b)
+        });
+        self.ai_fx.push(crate::script_world::AiFx::GoTo {
+            op,
+            who: who.clone(),
+            to,
+            run: self.ps(op, "m_DesiredMovementSpeed").is_some_and(|s| s.ends_with("Run")),
+            firm: !flag("m_bInterruptable"),
+            align: flag("m_bAlignRotation"),
+            home: flag("m_bSetNewHomeActor"),
+            track: flag("m_bTrackMovingTarget"),
+            spot,
+            tries: 0,
+        });
+        self.go_tos.insert(op, who);
+    }
+
+    /// One the scripts sent somewhere has got there (1), found no way (2) or been kept from it (3):
+    /// those two are told of each, the first once the last of them has done with it.
+    pub fn went(&mut self, op: u32, spawner: u32, out: usize) {
+        let Some(who) = self.go_tos.get_mut(&op) else { return };
+        let n = who.len();
+        who.retain(|s| *s != spawner);
+        if who.len() == n {
+            return;
+        }
+        let last = who.is_empty();
+        if last {
+            self.go_tos.remove(&op);
+        }
+        if last || out != 1 {
+            self.fire(op, out);
+        }
+    }
+
+    /// The actor a character is to the scripts, by its spawner.
+    pub fn actor_of(&self, spawner: u32) -> Option<u32> {
+        self.spawner_actor.get(&spawner).copied()
+    }
+
+    /// One of them isn't there to be sent.
+    pub fn never_went(&mut self, op: u32, spawner: u32) {
+        if let Some(who) = self.go_tos.get_mut(&op) {
+            who.retain(|s| *s != spawner);
+            if who.is_empty() {
+                self.go_tos.remove(&op);
             }
         }
     }
@@ -3233,7 +3393,13 @@ impl Vm {
         }
     }
 
-    /// Run queued activations (bounded, in case of loops).
+    /// Run queued activations (bounded, in case of loops), as the engine's `ExecuteActiveOps` does
+    /// (0x00700740, as roshan's r614/blink research decoded it): the top op of the stack with every
+    /// input it has been given, then what its outputs reach on top of the rest, the first link of the
+    /// first output next. Whatever an op leads to is thus done before its neighbour's turn, and one
+    /// given the same input twice in the meantime takes the second once that is done. (Before, all of
+    /// one step ran before any of the next, each activation by itself: Lord Shaw's duel was counted
+    /// down twice over, its gate let through again before it was told to close.)
     fn pump(&mut self) {
         let mut steps = 0;
         while let Some((op, input)) = self.queue.pop_front() {
@@ -3246,16 +3412,43 @@ impl Vm {
             if self.is_inert(op) {
                 continue;
             }
-            self.exec(op, input);
+            let mut inputs = vec![input];
+            let mut again = Vec::new();
+            while let Some((_, i)) = self.queue.pop_front_if(|q| q.0 == op) {
+                if inputs.contains(&i) { &mut again } else { &mut inputs }.push(i);
+            }
+            for i in again.into_iter().rev() {
+                self.queue.push_front((op, i));
+            }
+            if inputs.len() > 1 {
+                let class = self.g.ops[op as usize].class.as_str();
+                match class {
+                    // (opened, closed or turned over before what comes in is let through)
+                    "SeqAct_Gate" => inputs.sort_by_key(|i| if *i == 0 { 9 } else { *i }),
+                    // (on, else off, else the other)
+                    "SeqAct_Toggle" | "SeqAct_ToggleCinematicMode" | "SeqAct_ToggleInput" | "SeqAct_ToggleHUD" | "DisSeqAct_SetStoryFlag" => {
+                        inputs.sort();
+                        inputs.truncate(1);
+                    }
+                    _ => inputs.sort(),
+                }
+            }
+            self.reached = Some(Vec::new());
+            for i in inputs {
+                self.exec(op, i);
+            }
+            for (t, i) in self.reached.take().unwrap_or_default().into_iter().rev() {
+                self.activate(t, i, true);
+            }
         }
     }
 
-    /// An op of a streamed sublevel that isn't loaded.
     /// A streamed level that's out (its scripts asleep).
     pub fn level_out(&self, name: &str) -> bool {
         self.inert.iter().any(|(_, _, n)| n.eq_ignore_ascii_case(name))
     }
 
+    /// An op of a streamed sublevel that isn't loaded.
     fn is_inert(&self, op: u32) -> bool {
         self.inert.iter().any(|(a, b, _)| op >= *a && op < *b)
     }
@@ -3800,14 +3993,17 @@ impl Vm {
             }
             "SeqAct_ToggleCinematicMode" | "DisSeqAct_DLC05_ToggleCinematicMode" => {
                 let f = |k: &str| self.pb(op, k).unwrap_or(true);
-                let (hide_hud, hold) = (f("bHideHUD"), f("bDisableMovement") && f("bDisableInput"));
                 let on = match input {
                     0 => Some(true),
                     1 => Some(false),
                     _ => None,
                 };
-                let hide_player = f("bHidePlayer");
-                self.ai_fx.push(crate::script_world::AiFx::Cinematic { on, hide_hud, hold, hide_player });
+                self.ai_fx.push(crate::script_world::AiFx::Cinematic {
+                    on,
+                    held: crate::script_world::Held { walk: f("bDisableMovement"), look: f("bDisableTurning"), buttons: f("bDisableInput") },
+                    hide_player: f("bHidePlayer"),
+                    stripes: !self.pb(op, "m_bHideLetterbox").unwrap_or(false),
+                });
                 self.fire(op, 0);
             }
             "SeqAct_ActorFactory" | "SeqAct_ActorFactoryEx" if self.prop(op, "factory_pool_actors").is_some() => {
@@ -3904,8 +4100,10 @@ impl Vm {
                 let loudness = self.ps(op, "m_eNoiseLoudness").unwrap_or_else(|| "EAINoiseLoudness1".into());
                 let kind = crate::gameplay::NoiseKind::of_context(&self.ps(op, "m_eNoiseContext").unwrap_or_default());
                 let (maker, at) = (self.read(op, "NoiseMaker"), self.read(op, "NoiseLocation"));
+                // (its own reach, `EAINoise_CUSTOM_KISMET_SPECIFIED`: the ferry's horn 1,500 m)
+                let radius = self.pf(op, "m_fCustomSoundRadius").filter(|_| loudness.contains("CUSTOM")).map(|r| r * 0.01);
                 if let Some(kind) = kind {
-                    self.ai_fx.push(crate::script_world::AiFx::Noise { maker, at, loudness, kind });
+                    self.ai_fx.push(crate::script_world::AiFx::Noise { maker, at, loudness, radius, kind });
                 }
                 self.fire(op, 0);
             }
@@ -3947,7 +4145,7 @@ impl Vm {
             }
             "DisSeqAct_AIClearAttention" => {
                 let (targets, from) = (self.read(op, "Target"), self.read(op, "Attention Target"));
-                self.ai_fx.push(crate::script_world::AiFx::ClearAttention { targets, from, secs: self.pf(op, "m_fForHowLong").unwrap_or(0.0) });
+                self.ai_fx.push(crate::script_world::AiFx::ClearAttention { targets, from, secs: self.pf(op, "m_fForHowLong").unwrap_or(10.0) });
                 self.fire(op, 0);
             }
             "DisSeqAct_AIPsychicAttention" => {
@@ -3964,13 +4162,18 @@ impl Vm {
             "DisSeqAct_AIShoot" => {
                 if input == 0 {
                     let (shooters, target) = (self.read(op, "Target"), self.read(op, "ShotTarget"));
-                    let shots = self.pi(op, "m_iMaxNumShots").unwrap_or(1).max(1) as u32;
+                    // (none given, or less than one: till told to stop, 0x00b63d00 as roshan's
+                    // r614/blink research decoded it; before, a single shot)
+                    let shots = self.pi(op, "m_iMaxNumShots").filter(|n| *n > 0).map(|n| n as u32);
                     let accuracy = if self.pb(op, "m_bOverrideAccuracy").unwrap_or(false) { self.pf(op, "m_fOverrideAccuracyPercentage").unwrap_or(0.5) } else { 0.8 };
-                    self.ai_fx.push(crate::script_world::AiFx::Shoot { shooters, target, shots, accuracy });
+                    let who = shooters.iter().filter_map(|v| if let Val::Actor(a) = v { g.actors.get(*a as usize).and_then(|a| a.spawner) } else { None }).collect();
+                    self.ai_fx.push(crate::script_world::AiFx::Shoot { op, shooters, target, shots, accuracy });
+                    self.go_tos.insert(op, who);
                     self.fire(op, 0);
-                    self.latent.push(Latent::After { op, out: 1, left: 0.6 * shots as f32 + 0.3 });
                 } else {
-                    self.fire(op, 3);
+                    // (no more: nothing said of it)
+                    self.go_tos.remove(&op);
+                    self.ai_fx.push(crate::script_world::AiFx::HoldFire { op });
                 }
             }
             "DisSeqAct_AIDoFollow" => {
@@ -4378,12 +4581,17 @@ impl Vm {
                 self.fire(op, 0);
             }
             "DisSeqAct_CancelPlayerActivePower" => {
-                self.cancel_powers = true;
+                self.cancel_powers.push(self.ps(op, "m_pPowerClass").unwrap_or_default());
                 self.fire(op, 0);
             }
             "DisSeqAct_BendTime" => {
                 // start (0) / stop (1): the world slowed (stopped by default), Corvo not
-                self.bend_time.push((input == 0).then(|| self.pf(op, "m_fWorldTimeDilation").unwrap_or(0.0)));
+                // (over `m_fTransitionDuration`, Corvo's own pace too, `m_fPlayerTimeDilation`, under
+                // his Bend Time's grade if it's to look so, `BTET_PlayerEffect`)
+                let secs = self.pf(op, "m_fTransitionDuration").unwrap_or(0.0);
+                let look = self.ps(op, "m_EffectToUse").is_some_and(|e| e.ends_with("PlayerEffect"));
+                let to = (input == 0).then(|| (self.pf(op, "m_fWorldTimeDilation").unwrap_or(0.0), self.pf(op, "m_fPlayerTimeDilation").unwrap_or(1.0), look));
+                self.bend_time.push((to, secs));
                 self.fire(op, 0);
             }
             "DisSeqAct_EquipItemType" => {
@@ -4411,7 +4619,15 @@ impl Vm {
                 // start (0) / stop (1)
                 self.player_track = if input == 0 {
                     let target = self.read(op, "TrackedTarget");
-                    (!target.is_empty()).then(|| (target, self.pf(op, "m_fBlendTime").unwrap_or(1.0)))
+                    (!target.is_empty()).then(|| PlayerTrack {
+                        target,
+                        // (unset: at once)
+                        blend: self.pf(op, "m_fBlendTime").unwrap_or(0.0),
+                        hold: self.pb(op, "m_bHoldUntilStopped").unwrap_or(false),
+                        free: [self.pf(op, "m_fRotationFreedomYaw").unwrap_or(20.0), self.pf(op, "m_fRotationFreedomPitch").unwrap_or(20.0)],
+                        t: 0.0,
+                        from: None,
+                    })
                 } else {
                     None
                 };
@@ -4531,7 +4747,8 @@ impl Vm {
             "DisSeqAct_NPCTrackTarget" => {
                 // start (0), stop (1), reset (2): the character's head follows the target
                 let (npcs, target) = (self.read_or_own(op, "NPC", "m_pNPC"), self.read_or_own(op, "TrackedTarget", "m_pTrackedTarget"));
-                self.ai_fx.push(crate::script_world::AiFx::Track { npcs, target, on: input == 0 });
+                let turn = self.pb(op, "m_UseFaceTo").unwrap_or(true);
+                self.ai_fx.push(crate::script_world::AiFx::Track { npcs, target, on: input == 0, turn });
                 self.fire(op, 0);
             }
             "DisSeqAct_SetIgnoreDeath" => {
@@ -4653,7 +4870,9 @@ impl Vm {
                                 self.moved.insert(a, Vec3::from(d.position));
                             }
                         }
-                        self.effects.push(Effect::Teleport(t, Vec3::from(d.position), d.yaw));
+                        // (turned as it is, unless told not to: `bUpdateRotation`)
+                        let yaw = self.pb(op, "bUpdateRotation").unwrap_or(true).then_some(d.yaw);
+                        self.effects.push(Effect::Teleport(t, Vec3::from(d.position), yaw));
                     }
                 }
                 self.fire(op, 0);
@@ -4924,7 +5143,8 @@ impl Vm {
                         let targets = self.read(op, "Target");
                         let targets = if targets.is_empty() { vec![Val::Player] } else { targets };
                         for t in targets {
-                            self.effects.push(Effect::Teleport(t, Vec3::from(d.position), d.yaw));
+                            let yaw = self.pb(op, "m_bUpdateRotation").unwrap_or(true).then_some(d.yaw);
+                            self.effects.push(Effect::Teleport(t, Vec3::from(d.position), yaw));
                         }
                         self.fire(op, 0);
                     }
@@ -4936,12 +5156,13 @@ impl Vm {
                 // `m_fDuration`); Stop BendTime
                 if input == 0 {
                     self.fire(op, 0);
-                    let dur = self.pf(op, "m_fDuration").unwrap_or(1.5);
-                    self.bend_time.push(Some(self.pf(op, "m_fWorldTimeDilation").unwrap_or(0.2)));
+                    let dur = self.pf(op, "m_fDuration").unwrap_or(2.0);
+                    let own = self.pf(op, "m_fPlayerTimeDilation").unwrap_or(1.0);
+                    self.bend_time.push((Some((self.pf(op, "m_fWorldTimeDilation").unwrap_or(0.2), own, false)), self.pf(op, "m_fTransitionDuration").unwrap_or(0.0)));
                     self.challenge_fx.push(crate::challenge::ChallengeFx::WaveBendTime { op, secs: dur });
                     self.fire(op, 1);
                 } else {
-                    self.bend_time.push(None);
+                    self.bend_time.push((None, 0.3));
                     self.fire(op, 2);
                 }
             }
@@ -5230,8 +5451,8 @@ impl Vm {
             "DisSeqAct_SetRainEmitter" => {
                 // (its "Rain Start" / "Rain Stop" come from the world as Corvo walks in and out)
                 let target = self.read(op, "Target");
-                let drops = self.pi(op, "m_NumRainDrops").unwrap_or(40).max(1) as u32;
-                let delay = self.pf(op, "m_fRainStartDelay").unwrap_or(0.0);
+                let drops = self.pi(op, "m_NumRainDrops").unwrap_or(15).max(1) as u32;
+                let delay = self.pf(op, "m_fRainStartDelay").unwrap_or(1.0);
                 self.rain = Some((op, target, drops, delay));
             }
             "DisSeqAct_ToggleTutorial" => {
@@ -5275,7 +5496,15 @@ impl Vm {
                 });
                 // (or a string linked to it)
                 let linked = ["m_TutorialMessage", "m_Message"].into_iter().flat_map(|d| self.read(op, d)).find_map(|v| if let Val::Str(s) = v { Some(clean_text(&s)).filter(|s| !s.is_empty()) } else { None });
-                if let Some(t) = linked.or(text) {
+                // (the pad's own words with a pad in hand)
+                let own = match self.ps(op, "m_TutorialMessage") {
+                    Some(m) => {
+                        let pad = self.ps(op, "m_TutorialMessage_Gamepad").filter(|m| !m.is_empty() && crate::pad::using());
+                        Some(clean_text(&pad.unwrap_or(m)))
+                    }
+                    None => text,
+                };
+                if let Some(t) = linked.or(own) {
                     if class == "DisSeqAct_SetTutorialMessage" {
                         // shown (0) for its `m_fDuration` on screen, unset: until hidden (1), as
                         // the HUD's tutorial stack keeps it (by the op's `m_TutorialID`)
@@ -5484,7 +5713,7 @@ impl Vm {
             "DisSeqAct_DLC05_DarkVision" => {
                 // Enable, Disable -> Enabled, Disabled
                 let on = input == 0;
-                self.effects.push(Effect::DarkVision(on.then(|| self.pf(op, "m_fDuration").unwrap_or(10.0))));
+                self.effects.push(Effect::DarkVision(on.then(|| self.pf(op, "m_fDuration").unwrap_or(15.0))));
                 self.fire(op, if on { 0 } else { 1 });
             }
             "DisSeqAct_DLC05_PlayerBusted" => {
@@ -5849,15 +6078,16 @@ impl Vm {
                 self.fire(op, 0);
             }
             "DisSeqAct_AIGoToActor" | "DisSeqAct_DLC05_AIGoToActor" => {
+                // Start (0) sends them ("Out" at once, the rest as they get there, `went`),
+                // Abort (1) lets them off and says nothing (0x00b90530, as roshan's r614/blink
+                // research decoded it)
                 if input == 0 {
-                    let dest = self.read(op, "Destination").into_iter().find_map(|v| if let Val::Actor(a) = v { g.actors.get(a as usize) } else { None });
-                    if let Some(d) = dest {
-                        for t in self.read(op, "Target") {
-                            self.effects.push(Effect::GoTo(t, Vec3::from(d.position)));
-                        }
-                    }
+                    let who = self.read(op, "Target").into_iter().filter_map(|v| if let Val::Actor(a) = v { g.actors.get(a as usize).and_then(|a| a.spawner) } else { None }).collect();
                     self.fire(op, 0);
-                    self.latent.push(Latent::After { op, out: 1, left: 4.0 });
+                    self.send(op, who);
+                } else {
+                    self.go_tos.remove(&op);
+                    self.ai_fx.push(crate::script_world::AiFx::StopGoing { op });
                 }
             }
 
@@ -5919,7 +6149,9 @@ impl Vm {
                 if options.is_empty() {
                     self.fire(op, 0);
                 } else {
-                    self.effects.push(Effect::Choice(op, options));
+                    // (its title, `m_Title` with `m_bUseTitle`: "Your Orders?")
+                    let title = self.ps(op, "m_Title").filter(|t| self.pb(op, "m_bUseTitle") == Some(true) && !t.trim().is_empty()).unwrap_or_default();
+                    self.effects.push(Effect::Choice(op, options, title));
                 }
             }
 
@@ -6361,7 +6593,7 @@ impl Vm {
                         if self.trace {
                             info!("kismet: conversation choice: actor {} {:?}", c.0, opts);
                         }
-                        self.effects.push(Effect::Choice(CONV_CHOICE | c.0, opts));
+                        self.effects.push(Effect::Choice(CONV_CHOICE | c.0, opts, String::new()));
                         c.3 = steps.len();
                         c.4 = 30.0;
                         continue;
@@ -6414,7 +6646,7 @@ impl Vm {
                         let mut ops = Vec::new();
                         for (i, op) in g.ops.iter().enumerate() {
                             if op.class == "SeqAct_Interp" && matches!(op.props.get("m_MatineeGUID"), Some(KVal::Str(x)) if x == guid) {
-                                self.queue.push_back((i as u32, 0));
+                                self.activate(i as u32, 0, false);
                                 ops.push(i as u32);
                             }
                         }
@@ -6883,6 +7115,7 @@ impl Vm {
             queue: self.queue.iter().copied().collect(),
             timers: self.timers.clone(),
             latent: self.latent.clone(),
+            go_tos: self.go_tos.iter().map(|(op, who)| (*op, who.clone())).collect(),
             flags: self.flags.clone(),
             objectives: self.objectives.clone(),
             tasks: self.tasks.clone(),
@@ -6985,6 +7218,11 @@ impl Vm {
         self.collision = s.collision;
         for (a, ct) in &self.collision {
             self.ai_fx.push(crate::script_world::AiFx::Collision { targets: vec![Val::Actor(*a)], block: collision_blocks(ct) });
+        }
+        // (those on their way sent again)
+        let ops = self.g.ops.len() as u32;
+        for (op, who) in s.go_tos.into_iter().filter(|(op, _)| *op < ops) {
+            self.send(op, who);
         }
         if let Some(i) = s.inert {
             self.inert = i;
@@ -7174,7 +7412,7 @@ impl Vm {
 
     pub fn activate_op(&mut self, op: u32, input: u32) {
         if (op as usize) < self.g.ops.len() {
-            self.queue.push_back((op, input));
+            self.activate(op, input, false);
         }
     }
 
@@ -7319,7 +7557,7 @@ impl Vm {
             }
         });
         for d in due {
-            self.queue.push_back(d);
+            self.activate(d.0, d.1, false);
         }
         let mut done: Vec<(u32, usize)> = Vec::new();
         let mut dialogs: Vec<(u32, String)> = Vec::new();
@@ -7353,8 +7591,11 @@ impl Vm {
                 // a scene held in its sections' loops breaks off when one of its characters is
                 // roused or down (a guard at his smoke hears Daud): `Interrupted`
                 if let Some(m) = matinee.and_then(|m| g.matinees.get(m as usize)) {
+                    // (and so does one of low priority, `m_AIBehaviorPriority`, or a distractor's; and
+                    // for one of them sent somewhere: Lord Shaw's idling by the pistols)
                     let looped = m.groups.iter().any(|gr| gr.tracks.iter().any(|tr| matches!(tr, dhcook::format::KTrack::Pins(p) if !p.is_empty())));
-                    let roused = looped
+                    let low = matches!(g.ops[*op as usize].props.get("m_AIBehaviorPriority"), Some(KVal::Str(p)) if p == "ESAP_LowPriority" || p == "ESAP_Distractor");
+                    let roused = (looped || low)
                         && m.groups.iter().enumerate().any(|(gi, gr)| !gr.stage_mark.is_empty() && !gr.player && binds.iter().any(|b| b.0 == gi as u32 && b.1.iter().any(|a| disturbed.contains(a))));
                     if roused {
                         ended.push((*op, *t));
@@ -7847,6 +8088,14 @@ fn setup(
         vm.touch.len(),
         g.objectives.len()
     );
+    // a map change the campaign made: its scripts carry on here, before the new level's own (they are
+    // the persistent level's: the engine runs its sequence ahead of the streamed ones'). Before, they
+    // came after: `Changelevel_FadeIn` ended the cinematic mode the level had just begun in
+    // (Coldridge's interrogation, the boats) and Corvo had his HUD in it
+    if let (Some((oo, _)), Some(r)) = (merged, campaign.resume.take()) {
+        vm.fire(oo + r, 0);
+        vm.pump();
+    }
     // the level has loaded (the campaign's own level events ran when the game started)
     let level_ops = merged.map(|m| m.0 as usize).unwrap_or(g.ops.len());
     for (i, op) in g.ops.iter().enumerate().take(level_ops) {
@@ -7861,10 +8110,6 @@ fn setup(
             }
             _ => {}
         }
-    }
-    // a map change the campaign made: its scripts carry on here
-    if let (Some((oo, _)), Some(r)) = (merged, campaign.resume.take()) {
-        vm.fire(oo + r, 0);
     }
     commands.insert_resource(vm);
     commands.insert_resource(ScriptUi::default());
@@ -8738,7 +8983,7 @@ fn world_events(
         }
         let now = (npc.mode, npc.alert, npc.health, npc.sees_player);
         seen.insert(e, now);
-        if npc.is_down() || (npc.enemy && npc.alert != Alert::Unaware) || matches!(npc.mode, Mode::Investigate | Mode::Search | Mode::Combat | Mode::Flee | Mode::Choked) {
+        if npc.is_down() || npc.go.is_some() || (npc.enemy && npc.alert != Alert::Unaware) || matches!(npc.mode, Mode::Investigate | Mode::Search | Mode::Combat | Mode::Flee | Mode::Choked) {
             if let Some(&a) = vm.spawner_actor.get(&from.0) {
                 vm.disturbed.insert(a);
             }
@@ -9483,8 +9728,8 @@ pub fn apply_effects(
             Effect::Store(tweak, op) => {
                 store.write(crate::store::OpenStore(tweak, Some(op)));
             }
-            Effect::Choice(op, options) => {
-                choice.ask(op, options);
+            Effect::Choice(op, options, title) => {
+                choice.ask(op, options, title);
             }
             Effect::Hud(el, on) => {
                 if on {
@@ -9636,7 +9881,7 @@ pub fn apply_effects(
                         // (UE3 finds the pawn a spot out of the floor: points sit at or a little
                         // under it - the Prison cell's is 0.26 m down; the feet start 0.35 m up)
                         t.translation = pos + Vec3::Y * (crate::player::STAND_HALF + crate::player::RADIUS + 0.35);
-                        p.yaw = yaw;
+                        p.yaw = yaw.unwrap_or(p.yaw);
                         p.velocity = Vec3::ZERO;
                     }
                 }
@@ -9645,6 +9890,7 @@ pub fn apply_effects(
                     for (_, mut npc, from, mut t) in &mut npcs {
                         if from.0 == s {
                             t.translation = pos + Vec3::Y * (crate::npc::NPC_CENTER + 0.05);
+                            let yaw = yaw.unwrap_or(npc.yaw);
                             npc.yaw = yaw;
                             // (turned too: one a scene holds isn't turned to its yaw by its own
                             // steering, and the Empress's death played facing where she had
@@ -9766,15 +10012,7 @@ pub fn apply_effects(
                 ui.fade = Some((ui.alpha, to, time.max(0.01), 0.0));
                 (ui.fade_color, ui.fade_gone) = (color, !keep);
             }
-            Effect::GoTo(v, pos) => {
-                let Some(s) = actor(&v).and_then(|a| a.spawner) else { continue };
-                for (_, mut npc, from, _) in &mut npcs {
-                    if from.0 == s && !npc.is_down() {
-                        npc.target = Some(pos);
-                        npc.home = pos;
-                    }
-                }
-            }
+
             // the travel destination: a player start of this map (where a map change the
             // campaign made arrives); else, without the campaign's scripts, the map that has it
             Effect::Velocity(v, vel) => match v {

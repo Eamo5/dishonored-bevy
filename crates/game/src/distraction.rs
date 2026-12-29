@@ -153,7 +153,8 @@ fn distract(
             let m = d.matinee.and_then(|i| matinees.get(i as usize));
             let group = m.and_then(|m| pawn_group(m).map(|g| &m.groups[g]));
             let length = m.map(|m| m.length).unwrap_or(4.0);
-            let alarmed = npc.is_down() || npc.alert != Alert::Unaware || npc.mode == Mode::Combat;
+            // (or sent somewhere by the scripts)
+            let alarmed = npc.is_down() || npc.alert != Alert::Unaware || npc.mode == Mode::Combat || npc.go.is_some();
             let walked_off = dz.walking.is_some_and(|w| w > if dz.sent { 60.0 } else { 10.0 });
             if alarmed || dz.t >= length || group.is_none() || walked_off {
                 commands.entity(e).try_remove::<(Distracted, ScriptedAnim)>();
@@ -272,7 +273,7 @@ fn distract(
             continue;
         }
         // ---- passing by
-        if scripted || npc.is_down() || npc.mode != Mode::Patrol || npc.kind == Kind::Story || npc.alert == Alert::Combat {
+        if scripted || npc.is_down() || npc.go.is_some() || npc.mode != Mode::Patrol || npc.kind == Kind::Story || npc.alert == Alert::Combat {
             continue;
         }
         let route = npc.patrol.route.and_then(|r| scene.routes.get(r)).map(|r| r.name.as_str());

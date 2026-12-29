@@ -563,7 +563,7 @@ fn player_look(
     (wheel, zoom, aim, paused): (Res<crate::wheel::Wheel>, Res<crate::zoom::Zoom>, Res<crate::aim::Aim>, Res<Paused>),
     mut last: Local<Vec2>,
     pad: Option<Res<crate::pad::Pad>>,
-    (peek, game_settings, vm): (Option<Res<crate::keyhole::Peek>>, Option<Res<crate::settings::Settings>>, Option<Res<crate::kismet::Vm>>),
+    (peek, game_settings, vm, cine): (Option<Res<crate::keyhole::Peek>>, Option<Res<crate::settings::Settings>>, Option<Res<crate::kismet::Vm>>, Option<Res<crate::script_world::Cinematic>>),
     (data, over): (Option<Res<crate::gamedata::Data>>, Option<Res<crate::crosshair::OverEnemy>>),
     mut slowed: Local<bool>,
     (lean_view, choking, time, scene): (Option<Res<LeanView>>, Query<&crate::combat::Choking>, Res<Time>, Option<Res<crate::matinee::MatineeState>>),
@@ -600,7 +600,9 @@ fn player_look(
         friction_scale(Vec2::new(data.pawn("input.m_fFrictionMult_Horiz", 0.5), data.pawn("input.m_fFrictionMult_Vert", 0.5)), strength)
     };
     // the wheel takes the mouse while it's open; the lens slows the aim
-    if !paused.0 && cursor.grab_mode != CursorGrabMode::None && scripted.is_none() && !wheel.open {
+    // (nor where the scripts' cinematics have him look nowhere else)
+    let kept = cine.is_some_and(|c| c.holds_look());
+    if !paused.0 && cursor.grab_mode != CursorGrabMode::None && scripted.is_none() && !wheel.open && !kept {
         let raw = motion.delta;
         let d = if settings.smoothing { (raw + *last) * 0.5 } else { raw };
         *last = if settings.smoothing { raw } else { Vec2::ZERO };
@@ -616,7 +618,7 @@ fn player_look(
     }
     // the pad's right stick (`pad`: its turn and look this frame), the lens slowing it too
     let pad_look = pad.as_ref().map_or(Vec2::ZERO, |p| p.look);
-    if !paused.0 && !wheel.open && pad_look != Vec2::ZERO {
+    if !paused.0 && !wheel.open && !kept && pad_look != Vec2::ZERO {
         let k = pad_cap / zoom.factor.max(1.0);
         let f = friction(true);
         if std::env::var("DH_AIM_LOG").is_ok() && (f != Vec2::ONE) != *slowed {

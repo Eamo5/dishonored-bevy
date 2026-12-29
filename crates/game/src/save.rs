@@ -701,7 +701,7 @@ pub(crate) fn save_game(
         krusts: krusts.dead.iter().map(|(k, v)| (*k, *v)).collect(),
         traps: traps.state.iter().map(|(k, v)| (*k, *v)).collect(),
         overrides: overrides.save(),
-        cinematic: cine.on.then_some((cine.hide_hud, cine.hold, cine.hide_player)),
+        cinematic: cine.on.then_some((cine.stripes, cine.held.walk, cine.hide_player)),
         hud_hidden: script_ui.map(|u| u.hud_hidden.iter().cloned().collect()),
         hub_taken: campaign.hub_taken.iter().cloned().collect(),
         tutorials: msgs.stack.clone(),
@@ -1065,7 +1065,7 @@ fn apply_pending(
         // (the start-up's cinematic, e.g. waking in the cell, gives way to the save's)
         matinee.restore_player_ride(s.player_ride);
         *cine = match s.cinematic {
-            Some((hide_hud, hold, hide_player)) => crate::script_world::Cinematic { on: true, hide_hud, hold, hide_player, since: 0.0, input_off: false, director: false },
+            Some((stripes, walk, hide_player)) => crate::script_world::Cinematic { on: true, stripes, held: crate::script_world::Held { walk, look: false, buttons: walk }, hide_player, since: 0.0, input_off: false, director: false },
             None => crate::script_world::Cinematic::default(),
         };
         if let Some(mut ui) = script_ui {

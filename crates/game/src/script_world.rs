@@ -24,7 +24,9 @@ impl Plugin for ScriptWorldPlugin {
             .add_systems(OnEnter(GameState::InGame), |mut o: ResMut<SpawnerOverrides>| *o = SpawnerOverrides::default())
             .add_systems(OnEnter(GameState::InGame), |mut c: ResMut<Cinematic>| *c = Cinematic::default())
             .init_resource::<crate::kismet::ScriptSwitches>()
-            .add_systems(Update, (apply_ai_fx.after(crate::kismet::apply_effects), apply_overrides, follow_and_sense, track_targets, cinematic_hud, scripted_shots, script_time, vanish_unseen, player_track, behaviors, beg, script_blasts, npc_materials).chain().run_if(in_state(GameState::InGame)))
+            .add_systems(Update, went.after(crate::npc::npc_brain).run_if(in_state(GameState::InGame)))
+        .add_systems(PreUpdate, mute_buttons.after(crate::bindings::update_acts))
+        .add_systems(Update, (apply_ai_fx.after(crate::kismet::apply_effects), apply_overrides, follow_and_sense, track_targets, cinematic_hud, scripted_shots, script_time, vanish_unseen, player_track, behaviors, beg, script_blasts, npc_materials).chain().run_if(in_state(GameState::InGame)))
             .add_systems(Update, (sync_switches, scripted_severs, scripted_heads, script_traces, spawn_props, foreground_npcs).after(crate::kismet::apply_effects).run_if(in_state(GameState::InGame)));
     }
 }
@@ -60,7 +62,7 @@ pub enum AiFx {
     /// the giving op (its cooked pickup)
     GivePickup(u32),
     /// a noise at a place (or its maker), heard so far, in alarm or not
-    Noise { maker: Vec<Val>, at: Vec<Val>, loudness: String, kind: crate::gameplay::NoiseKind },
+    Noise { maker: Vec<Val>, at: Vec<Val>, loudness: String, radius: Option<f32>, kind: crate::gameplay::NoiseKind },
     /// go and look at something (`DisSeqAct_AIStartDistraction`)
     Distract { targets: Vec<Val>, to: Vec<Val> },
     /// suspicious (true) or calm
@@ -79,30 +81,52 @@ pub enum AiFx {
     /// a level swarm goes to a place (`DisSeqAct_SetRatSwarmCustomBehavior`)
     RatsGo { swarms: Vec<Val>, to: Vec<Val> },
     /// characters shoot at someone (`DisSeqAct_AIShoot`): shots, accuracy
-    Shoot { shooters: Vec<Val>, target: Vec<Val>, shots: u32, accuracy: f32 },
+    /// (none: till told to stop), and the op told when they have done
+    Shoot { op: u32, shooters: Vec<Val>, target: Vec<Val>, shots: Option<u32>, accuracy: f32 },
+    /// those shooting for this op stop
+    HoldFire { op: u32 },
     /// a factory's pickup appears (`scene.pickups`, at its spawn point)
     /// a pickup a factory made, and the scripts' actor standing for it (the point it was made at)
     SpawnPickup { pickup: u32, at: Vec3, actor: Option<u32> },
     /// things carried by others (`SeqAct_AttachToActor`): emitters follow a character or a prop
     Attach { targets: Vec<Val>, attachments: Vec<Val>, detach: bool },
-    /// cinematic mode on (`Some(on)`) or toggled, hiding the HUD, holding Corvo
-    Cinematic { on: Option<bool>, hide_hud: bool, hold: bool, hide_player: bool },
+    /// cinematic mode on (`Some(on)`) or toggled, holding Corvo, hiding him, between the stripes
+    Cinematic { on: Option<bool>, held: Held, hide_player: bool, stripes: bool },
     /// a weapon given to or taken from characters (`DisSeqAct_AddInventoryItem` /
     /// `RemoveInventoryItem`): the item's tweak or class path
     Arm { targets: Vec<Val>, item: String, add: bool },
+    /// go somewhere, or to someone (`DisSeqAct_AIGoToActor`): the op told as they get there; looked
+    /// for a while if they aren't there yet
+    /// (`spot`: where the actor itself is, not its character)
+    GoTo { op: u32, who: Vec<u32>, to: Val, run: bool, firm: bool, align: bool, home: bool, track: bool, spot: bool, tries: u16 },
+    /// those sent by this op let off
+    StopGoing { op: u32 },
     /// go and ring the alarm (`DisSeqAct_AIRingAlarm`), about someone or somewhere
     RingAlarm { targets: Vec<Val>, at: Vec<Val> },
-    /// characters follow someone with their eyes (`DisSeqAct_NPCTrackTarget`), or stop
-    Track { npcs: Vec<Val>, target: Vec<Val>, on: bool },
+    /// characters follow someone with their eyes (`DisSeqAct_NPCTrackTarget`), or stop; turning to
+    /// them where they stand too
+    Track { npcs: Vec<Val>, target: Vec<Val>, on: bool, turn: bool },
 }
 
-/// The scripts' cinematic mode (`SeqAct_ToggleCinematicMode`): the HUD hidden, Corvo held.
-/// (Held a minute at most, should a script never let go.)
+/// What a cinematic keeps from Corvo: walking (`bDisableMovement`), looking (`bDisableTurning`), his
+/// buttons (`bDisableInput`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Held {
+    pub walk: bool,
+    pub look: bool,
+    pub buttons: bool,
+}
+
+/// The scripts' cinematic mode (`SeqAct_ToggleCinematicMode`): the HUD hidden (its mask for it
+/// hides all but the stripes, the subtitles and the choice whatever `bHideHUD` says, as roshan's
+/// r614/blink research decoded it), Corvo held.
+/// (Held four minutes at most, should a script never let go.)
 #[derive(Resource, Default)]
 pub struct Cinematic {
     pub on: bool,
-    pub hide_hud: bool,
-    pub hold: bool,
+    pub held: Held,
+    /// the picture between the black stripes (not with `m_bHideLetterbox`)
+    pub stripes: bool,
     /// Corvo's arms and weapons hidden (`bHidePlayer`)
     pub hide_player: bool,
     pub since: f32,
@@ -116,13 +140,22 @@ pub struct Cinematic {
 
 impl Cinematic {
     fn live(&self) -> bool {
-        self.on && self.since < 60.0
+        self.on && self.since < 240.0
     }
     pub fn holds_movement(&self) -> bool {
-        self.live() && self.hold || self.input_off
+        self.live() && self.held.walk || self.input_off
+    }
+    pub fn holds_look(&self) -> bool {
+        self.live() && self.held.look || self.input_off
+    }
+    pub fn mutes_buttons(&self) -> bool {
+        self.live() && self.held.buttons
     }
     pub fn hides_hud(&self) -> bool {
-        self.director || self.live() && self.hide_hud
+        self.director || self.live()
+    }
+    pub fn striped(&self) -> bool {
+        self.live() && self.stripes
     }
     pub fn hides_player(&self) -> bool {
         self.director || self.live() && self.hide_player
@@ -132,6 +165,14 @@ impl Cinematic {
 fn cinematic_hud(time: Res<Time>, mut cine: ResMut<Cinematic>) {
     if cine.on {
         cine.since += time.delta_secs();
+    }
+}
+
+/// A cinematic's `bDisableInput`: Corvo's buttons do nothing (his skipping of it apart).
+fn mute_buttons(cine: Res<Cinematic>, mut bind: ResMut<crate::bindings::Bindings>) {
+    let mute = cine.mutes_buttons();
+    if bind.muted != mute {
+        bind.muted = mute;
     }
 }
 
@@ -243,7 +284,18 @@ fn apply_overrides(o: Res<SpawnerOverrides>, mut npcs: Query<(&mut Npc, &FromSpa
 /// Shots the scripts ordered: (shooter's spawner, target: Corvo or a spawner's character,
 /// shots left, until the next, accuracy).
 #[derive(Resource, Default)]
-pub struct ScriptedShots(Vec<(u32, Option<u32>, u32, f32, f32)>);
+pub struct ScriptedShots(Vec<ScriptedShot>);
+
+/// One told to shoot (`DisSeqAct_AIShoot`): the op, who (a spawner), at whom (none: Corvo), how many
+/// more (none: till told to stop), the time to the next, how surely.
+struct ScriptedShot {
+    op: u32,
+    who: u32,
+    at: Option<u32>,
+    left: Option<u32>,
+    wait: f32,
+    accuracy: f32,
+}
 
 #[allow(clippy::too_many_arguments)]
 fn scripted_shots(
@@ -257,28 +309,33 @@ fn scripted_shots(
         MessageWriter<crate::npc::NpcShot>,
         MessageWriter<crate::gameplay::Noise>,
     ),
+    vm: Option<ResMut<Vm>>,
 ) {
     if queue.0.is_empty() {
         return;
     }
+    let Some(mut vm) = vm else { return };
     let dt = time.delta_secs();
     let ppos = player.single().map(|t| t.translation).ok();
     let spots: Vec<(Entity, u32, Vec3, bool)> = npcs.iter().map(|(e, n, f, t)| (e, f.0, t.translation, n.is_down())).collect();
     for q in queue.0.iter_mut() {
-        q.3 -= dt;
-        if q.3 > 0.0 || q.2 == 0 {
+        q.wait -= dt;
+        if q.wait > 0.0 || q.left == Some(0) {
             continue;
         }
-        let Some((se, mut sn, _, st)) = npcs.iter_mut().find(|(_, n, f, _)| f.0 == q.0 && !n.is_down()) else {
-            q.2 = 0;
+        let Some((se, mut sn, _, st)) = npcs.iter_mut().find(|(_, n, f, _)| f.0 == q.who && !n.is_down()) else {
+            q.left = Some(0);
+            vm.went(q.op, q.who, 3);
             continue;
         };
-        let target = match q.1 {
+        let target = match q.at {
             None => ppos.map(|p| (None, p)),
             Some(s) => spots.iter().find(|x| x.1 == s && !x.3).map(|x| (Some(x.0), x.2)),
         };
+        // (whom it shoots at down: it has done)
         let Some((te, at)) = target else {
-            q.2 = 0;
+            q.left = Some(0);
+            vm.went(q.op, q.who, 1);
             continue;
         };
         let from = st.translation + Vec3::Y * 0.5;
@@ -286,7 +343,7 @@ fn scripted_shots(
         if flat.length() > 0.1 {
             sn.yaw = (-flat.x).atan2(-flat.z);
         }
-        let hit = rand::random::<f32>() < q.4;
+        let hit = rand::random::<f32>() < q.accuracy;
         shots.write(crate::npc::NpcShot { from, to: at, bow: sn.ranged >= 2, miss: !hit, saw: false });
         noise.write(crate::gameplay::Noise { corvo: false, pos: from, radius: 40.0, kind: crate::gameplay::NoiseKind::Danger });
         if hit {
@@ -301,11 +358,19 @@ fn scripted_shots(
                 }
             }
         }
-        q.2 -= 1;
-        q.3 = 0.6;
+        q.left = q.left.map(|n| n - 1);
+        // (its pistol's own pace between them)
+        q.wait = SHOT_EVERY;
+        if q.left == Some(0) {
+            vm.went(q.op, q.who, 1);
+        }
     }
-    queue.0.retain(|q| q.2 > 0);
+    queue.0.retain(|q| q.left != Some(0));
 }
+
+/// How long a character told to shoot takes over each shot (s): aiming (`m_fAimTime` 0.75) and
+/// firing; the reload comes on top in the original.
+const SHOT_EVERY: f32 = 1.5;
 
 /// Is a DLC (`eDisDLC_05`) installed with the game?
 pub fn dlc_installed(kind: &str) -> bool {
@@ -545,8 +610,8 @@ fn apply_ai_fx(
                 }
             }
             AiFx::GivePickup(op) => give_pickup(&g.ops[op as usize].props, &data, &attrs, &mut stats, &mut plog, &mut vm),
-            AiFx::Noise { maker, at, loudness, kind } => {
-                let radius = data.0.noise_loudness.get(&loudness).copied().unwrap_or(5.0);
+            AiFx::Noise { maker, at, loudness, radius, kind } => {
+                let radius = radius.or(data.0.noise_loudness.get(&loudness).copied()).unwrap_or(5.0);
                 if let Some(pos) = at.iter().chain(maker.iter()).find_map(|v| place(v)) {
                     noise.write(crate::gameplay::Noise { corvo: false, pos, radius, kind });
                 }
@@ -827,7 +892,8 @@ fn apply_ai_fx(
                     }
                 }
             }
-            AiFx::Shoot { shooters, target, shots: n, accuracy } => {
+            AiFx::HoldFire { op } => shots.0.retain(|s| s.op != op),
+            AiFx::Shoot { op, shooters, target, shots: n, accuracy } => {
                 let at = target.iter().find_map(|v| match v {
                     Val::Player => Some(None),
                     Val::Actor(a) => g.actors.get(*a as usize).and_then(|a| a.spawner).map(Some),
@@ -835,7 +901,13 @@ fn apply_ai_fx(
                 });
                 let Some(at) = at else { continue };
                 for s in spawners(&shooters) {
-                    shots.0.push((s, at, n.max(1), 0.2, accuracy));
+                    // (one shooting for another op gives that up)
+                    for old in shots.0.extract_if(.., |x| x.who == s) {
+                        if old.op != op {
+                            vm.went(old.op, s, 3);
+                        }
+                    }
+                    shots.0.push(ScriptedShot { op, who: s, at, left: n, wait: 0.75, accuracy });
                 }
             }
             AiFx::Attach { targets, attachments, detach } => {
@@ -865,9 +937,9 @@ fn apply_ai_fx(
                     }
                 }
             }
-            AiFx::Cinematic { on, hide_hud, hold, hide_player } => {
+            AiFx::Cinematic { on, held, hide_player, stripes } => {
                 let on = on.unwrap_or(!cine.on);
-                *cine = Cinematic { on, hide_hud, hold, hide_player, since: 0.0, input_off: cine.input_off, director: cine.director };
+                *cine = Cinematic { on, held, stripes, hide_player, since: 0.0, input_off: cine.input_off, director: cine.director };
             }
             AiFx::Arm { targets, item, add } => {
                 // the kind of weapon by its tweak or class (`Twk_Inv_SwordThug`, `DishonoredWepSword`,
@@ -912,7 +984,7 @@ fn apply_ai_fx(
                     }
                 }
             }
-            AiFx::Track { npcs: who, target, on } => {
+            AiFx::Track { npcs: who, target, on, turn } => {
                 let at = target.iter().find_map(|v| match v {
                     Val::Player => Some(None),
                     Val::Actor(a) => g.actors.get(*a as usize).and_then(|a| a.spawner).map(Some),
@@ -925,10 +997,68 @@ fn apply_ai_fx(
                     }
                     match (on, at) {
                         (true, Some(at)) => {
-                            commands.entity(e).try_insert(Tracking(at));
+                            commands.entity(e).try_insert(Tracking(at, turn));
                         }
                         _ => {
                             commands.entity(e).try_remove::<(Tracking, crate::npc::SceneLook)>();
+                        }
+                    }
+                }
+            }
+            AiFx::GoTo { op, who, to, run, firm, align, home, track, spot, tries } => {
+                let Some(at) = actor(&to).filter(|_| spot).map(|a| Vec3::from(a.position)).or_else(|| place(&to)) else {
+                    for s in who {
+                        vm.went(op, s, 2);
+                    }
+                    continue;
+                };
+                let mover = match &to {
+                    Val::Player => Some(u32::MAX),
+                    v => actor(v).and_then(|a| a.spawner),
+                }
+                .filter(|_| track && !spot);
+                let (yaw, nav_point) = match actor(&to).filter(|a| spot || a.spawner.is_none()) {
+                    Some(a) => (align.then_some(a.yaw), (home && a.class == "DishonoredNavPoint").then_some(if let Val::Actor(a) = &to { *a } else { 0 })),
+                    None => (None, None),
+                };
+                let mut missing = Vec::new();
+                for s in who {
+                    let mut there = false;
+                    for (mut n, from, _) in &mut npcs {
+                        if from.0 != s {
+                            continue;
+                        }
+                        there = true;
+                        if n.is_down() {
+                            vm.went(op, s, 3);
+                            continue;
+                        }
+                        // (one order at a time: the last one given)
+                        if let Some(old) = n.go.replace(crate::npc::GoTo { op, to: at, mover, yaw, run, firm, home, nav_point, t: 0.0, slow: 0.0, turning: 0.0 }).filter(|old| old.op != op) {
+                            vm.went(old.op, s, 3);
+                        }
+                        n.halted = false;
+                    }
+                    if !there {
+                        missing.push(s);
+                    }
+                }
+                // (just being spawned: a moment)
+                if tries < 90 && !missing.is_empty() {
+                    vm.ai_fx.push(AiFx::GoTo { op, who: missing, to, run, firm, align, home, track, spot, tries: tries + 1 });
+                } else {
+                    for s in missing {
+                        vm.never_went(op, s);
+                    }
+                }
+            }
+            AiFx::StopGoing { op } => {
+                for (mut n, _, t) in &mut npcs {
+                    if n.go.as_ref().is_some_and(|g| g.op == op) {
+                        n.go = None;
+                        n.target = None;
+                        if !n.patrol.on {
+                            n.home = t.translation;
                         }
                     }
                 }
@@ -966,6 +1096,7 @@ fn script_time(
     mut stats: ResMut<PlayerStats>,
     data: Res<crate::gamedata::Data>,
     settings: Res<crate::settings::Settings>,
+    mut possession: ResMut<crate::possession::Possession>,
 ) {
     if let Some((_, t)) = tc.scripted.as_mut() {
         *t += time.delta_secs();
@@ -973,9 +1104,14 @@ fn script_time(
             tc.scripted = None;
         }
     }
+    tc.step_script(time.delta_secs());
     let Some(mut vm) = vm else { return };
-    for b in std::mem::take(&mut vm.bend_time) {
-        tc.scripted = b.map(|d| (d.max(0.0), 0.0));
+    for (to, secs) in std::mem::take(&mut vm.bend_time) {
+        tc.scripted = to.map(|(world, _, _)| (world.max(0.0), 0.0));
+        tc.script_secs = secs.max(0.0);
+        if let Some((_, own, look)) = to {
+            (tc.script_own, tc.script_look) = (own.clamp(0.0, 1.0), look);
+        }
     }
     // health and mana set, elixirs and upgrades given, keys taken
     for (h, m) in std::mem::take(&mut vm.vitals) {
@@ -1049,9 +1185,19 @@ fn script_time(
             powers.selected = l;
         }
     }
-    if std::mem::take(&mut vm.cancel_powers) {
-        tc.bend_remaining = 0.0;
-        powers.dark_vision = false;
+    // (the power named, `m_pPowerClass`, or all; before, any stopped Bend Time and Dark Vision and
+    // none let go of whom he possessed)
+    for class in std::mem::take(&mut vm.cancel_powers) {
+        let is = |p: &str| class.is_empty() || class.ends_with(p);
+        if is("_BendTime") {
+            tc.bend_remaining = 0.0;
+        }
+        if is("_DarkVision") {
+            powers.dark_vision = false;
+        }
+        if is("_Possess") && possession.host.is_some() {
+            possession.exit_requested = true;
+        }
     }
     // Daud carried from one story to the next: kept at The Knife of Dunwall's end, taken up
     // at The Brigmore Witches' start (his powers, upgrades, charms, money and gear; whole in
@@ -1491,13 +1637,15 @@ fn behaviors(
     }
 }
 
-/// The scripts hold Corvo's view on something (`DisSeqAct_PlayerTrackTarget`): it turns
-/// there over the blend time and stays.
-fn player_track(vm: Option<Res<Vm>>, time: Res<Time<Real>>, mut player: Query<(&Transform, &mut crate::player::Player)>, npcs: Query<(&FromSpawner, &Transform), With<Npc>>) {
-    let Some(vm) = vm else { return };
-    let Some((target, blend)) = &vm.player_track else { return };
+/// The scripts turn Corvo's view to something (`DisSeqAct_PlayerTrackTarget`): there over the
+/// blend time, then let go, or, held till stopped, no farther off it than its freedom
+/// (`m_bHoldUntilStopped`, `m_fRotationFreedomYaw`, `_Pitch`, as roshan's r614/blink research
+/// decoded them; before, held fast on it till stopped, or for good).
+fn player_track(vm: Option<ResMut<Vm>>, time: Res<Time<Real>>, mut player: Query<(&Transform, &mut crate::player::Player)>, npcs: Query<(&FromSpawner, &Transform), With<Npc>>) {
+    let Some(mut vm) = vm else { return };
+    let Some(track) = &vm.player_track else { return };
     let Ok((t, mut p)) = player.single_mut() else { return };
-    let at = target.iter().find_map(|v| match v {
+    let at = track.target.iter().find_map(|v| match v {
         Val::Actor(a) => vm.g.actors.get(*a as usize).map(|ka| match ka.spawner.and_then(|s| npcs.iter().find(|(f, _)| f.0 == s)) {
             Some((_, nt)) => nt.translation + Vec3::Y * 0.7,
             None => Vec3::from(ka.position),
@@ -1512,10 +1660,23 @@ fn player_track(vm: Option<Res<Vm>>, time: Res<Time<Real>>, mut player: Query<(&
     }
     let yaw = (-to.x).atan2(-to.z);
     let pitch = (to.y / to.with_y(0.0).length().max(1e-3)).atan();
-    let k = (time.delta_secs() / blend.max(0.05) * 3.0).min(1.0);
-    let dy = (yaw - p.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-    p.yaw += dy * k;
-    p.pitch += (pitch - p.pitch) * k;
+    let off = |a: f32, b: f32| (a - b + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    let Some(track) = vm.player_track.as_mut() else { return };
+    let (y0, p0) = *track.from.get_or_insert((p.yaw, p.pitch));
+    track.t += time.delta_secs();
+    let k = (track.t / track.blend.max(0.05)).min(1.0);
+    if k < 1.0 {
+        let k = k * k * (3.0 - 2.0 * k);
+        p.yaw = y0 + off(yaw, y0) * k;
+        p.pitch = p0 + (pitch - p0) * k;
+    } else if track.hold {
+        let [y, x] = track.free.map(f32::to_radians);
+        p.yaw = yaw + off(p.yaw, yaw).clamp(-y, y);
+        p.pitch = pitch + (p.pitch - pitch).clamp(-x, x);
+    } else {
+        (p.yaw, p.pitch) = (yaw, pitch);
+        vm.player_track = None;
+    }
 }
 
 /// Characters marked to vanish (`DisSeqAct_NPCMarkForVanish`) go once Corvo hasn't seen them
@@ -1554,9 +1715,12 @@ fn vanish_unseen(
         let Some(mut v) = v else { continue };
         let need = vm.g.ops.get(v.op as usize).and_then(|o| o.props.get("m_fOffscreenTimeRequired")).and_then(|p| if let KVal::Float(f) = p { Some(*f) } else { None }).unwrap_or(8.0);
         let to = t.translation + Vec3::Y * 0.8 - eye;
-        let seen = to.length() < 40.0 && to.normalize_or_zero().dot(fwd) > 0.5;
-        // (not while fighting or searching)
-        let busy = matches!(n.mode, Mode::Combat | Mode::Search);
+        // (nor nearer than it's to be, `m_fRequiredDistance`)
+        let own = |k: &str| vm.g.ops.get(v.op as usize).and_then(|o| o.props.get(k)).cloned();
+        let near = matches!(own("m_fRequiredDistance"), Some(KVal::Float(d)) if to.length() < d * 0.01);
+        let seen = near || to.length() < 40.0 && to.normalize_or_zero().dot(fwd) > 0.5;
+        // (not while fighting or searching, unless that's no matter: `m_bRespectSearchAndCombat`)
+        let busy = matches!(n.mode, Mode::Combat | Mode::Search) && !matches!(own("m_bRespectSearchAndCombat"), Some(KVal::Bool(false)));
         v.unseen = if seen || busy { 0.0 } else { v.unseen + dt };
         if v.unseen >= need {
             let op = v.op;
@@ -1569,27 +1733,53 @@ fn vanish_unseen(
 /// A character the scripts have following someone with its eyes: Corvo (`None`) or a
 /// spawner's character.
 #[derive(Component)]
-pub struct Tracking(pub Option<u32>);
+pub struct Tracking(pub Option<u32>, pub bool);
 
 fn track_targets(
     mut commands: Commands,
-    trackers: Query<(Entity, &Tracking, &Npc)>,
-    others: Query<(&FromSpawner, &Transform, &Npc)>,
+    mut trackers: Query<(Entity, &Tracking, &mut Npc)>,
+    spots: Query<(&FromSpawner, &Transform)>,
     player: Query<&Transform, With<crate::player::Player>>,
+    time: Res<Time>,
 ) {
     let ppos = player.single().map(|t| t.translation).ok();
-    for (e, tr, n) in &trackers {
+    let down: std::collections::HashSet<u32> = trackers.iter().filter(|(_, _, n)| n.is_down()).map(|(_, _, n)| n.spawner).collect();
+    for (e, tr, mut n) in &mut trackers {
         if n.is_down() {
             commands.entity(e).try_remove::<(Tracking, crate::npc::SceneLook)>();
             continue;
         }
         let at = match tr.0 {
             None => ppos.map(|p| p + Vec3::Y * 0.6),
-            Some(s) => others.iter().find(|(f, _, o)| f.0 == s && !o.is_down()).map(|(_, t, _)| t.translation + Vec3::Y * 0.6),
+            Some(s) => spots.iter().find(|(f, _)| f.0 == s && !down.contains(&s)).map(|(_, t)| t.translation + Vec3::Y * 0.6),
         };
         if let Some(at) = at {
             commands.entity(e).try_insert(crate::npc::SceneLook { target: at, weight: 1.0 });
+            // (turning to them where it stands, `m_UseFaceTo`, once they are well to its side)
+            let free = tr.1 && !n.staged && n.go.is_none() && n.target.is_none() && matches!(n.mode, Mode::Idle) && n.velocity.with_y(0.0).length() < 0.1;
+            if let Some((_, t)) = spots.get(e).ok().filter(|_| free) {
+                let to = at - t.translation;
+                let off = ((-to.x).atan2(-to.z) - n.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                if off.abs() > 50f32.to_radians() {
+                    n.yaw += off.clamp(-4.0 * time.delta_secs(), 4.0 * time.delta_secs());
+                }
+            }
         }
+    }
+}
+
+/// Those the scripts sent somewhere and are done with it (`npc::GoTo`): their op told; there for
+/// good at a route's point, they walk that route from it (the brain's home actor, our reading).
+fn went(vm: Option<ResMut<Vm>>, mut done: MessageReader<crate::npc::Went>) {
+    let Some(mut vm) = vm else {
+        done.clear();
+        return;
+    };
+    for w in done.read() {
+        if let (1, Some(a), Some(me)) = (w.out, w.nav_point, vm.actor_of(w.spawner)) {
+            vm.ai_fx.push(AiFx::Patrol { targets: vec![Val::Actor(me)], start: Some(a), stop: false });
+        }
+        vm.went(w.op, w.spawner, w.out);
     }
 }
 
@@ -1602,7 +1792,7 @@ fn follow_and_sense(mut npcs: Query<(&mut Npc, &Transform, &FromSpawner)>, playe
         if n.is_down() {
             continue;
         }
-        if let Some(who) = n.follow {
+        if let Some(who) = n.follow.filter(|_| n.go.is_none()) {
             let lead = if who == u32::MAX { ppos } else { leaders.iter().find(|l| l.0 == who).map(|l| l.1) };
             if let Some(l) = lead {
                 if n.mode != Mode::Combat {

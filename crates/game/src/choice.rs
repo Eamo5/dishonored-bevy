@@ -35,6 +35,8 @@ impl Plugin for ChoicePlugin {
 #[derive(Resource, Default)]
 pub struct Choice {
     pub pending: Option<(u32, Vec<(usize, String)>)>,
+    /// its title ("Your Orders?"), or none
+    title: String,
     sel: usize,
     at: Option<Vec3>,
     /// answered: the option, and the time before the answer goes to the script
@@ -69,8 +71,9 @@ mod tests {
 }
 
 impl Choice {
-    pub fn ask(&mut self, op: u32, options: Vec<(usize, String)>) {
+    pub fn ask(&mut self, op: u32, options: Vec<(usize, String)>, title: String) {
         self.pending = Some((op, options));
+        self.title = title;
         self.sel = 0;
         self.at = None;
         self.confirmed = None;
@@ -219,13 +222,7 @@ mod ui {
         root: Option<Entity>,
         shown: Vec<String>,
         sel: Option<usize>,
-        /// the letterbox while a choice is up (the choice state's `m_bUseLetterboxing`: the
-        /// HUD movie's `hud_blackStripes`, 70 stage units top and bottom)
-        stripes: Option<Entity>,
     }
-
-    #[derive(Component)]
-    pub struct Stripes;
 
     #[derive(Component)]
     pub struct Menu;
@@ -242,18 +239,14 @@ mod ui {
         mut timelines: ResMut<MovieTimelines>,
         window: Query<&Window, With<PrimaryWindow>>,
         hud: Query<Entity, With<crate::hud::HudRoot>>,
-        mut menus: Query<(&mut FlashClip, &mut Node), (With<Menu>, Without<Button>, Without<Label>, Without<Stripes>)>,
-        mut buttons: Query<(&Button, &mut FlashClip, &mut Node), (Without<Menu>, Without<Label>, Without<Stripes>)>,
-        mut labels: Query<(&Label, &mut TextFont, &mut Node), (Without<Menu>, Without<Button>, Without<Stripes>)>,
-        (stripes, mut bars): (Query<&Children, With<Stripes>>, Query<&mut Node, (Without<Stripes>, Without<Menu>, Without<Button>, Without<Label>)>),
+        mut menus: Query<(&mut FlashClip, &mut Node), (With<Menu>, Without<Button>, Without<Label>)>,
+        mut buttons: Query<(&Button, &mut FlashClip, &mut Node), (Without<Menu>, Without<Label>)>,
+        mut labels: Query<(&Label, &mut TextFont, &mut Node), (Without<Menu>, Without<Button>)>,
     ) {
         let options: Vec<String> = choice.pending.as_ref().map(|p| p.1.iter().map(|(_, t)| t.trim().trim_start_matches('[').trim_end_matches(']').trim().to_string()).collect()).unwrap_or_default();
         // a new set of options: the menu built afresh (`SetMenu`)
         if options != ui.shown {
             if let Some(r) = ui.root.take() {
-                commands.entity(r).try_despawn();
-            }
-            if let Some(r) = ui.stripes.take() {
                 commands.entity(r).try_despawn();
             }
             ui.shown = options.clone();
@@ -263,24 +256,19 @@ mod ui {
                 return;
             }
             let (Ok(h), Some(tl)) = (hud.single(), timelines.get(MOVIE)) else { return };
-            // (its two stripes are plain black fills, 1280 x 70 at the stage's top and bottom)
-            ui.stripes = Some(
-                commands
-                    .spawn((Stripes, Node { position_type: PositionType::Absolute, ..default() }, ZIndex(-1), Pickable::IGNORE, ChildOf(h), DespawnOnExit(GameState::InGame)))
-                    .with_children(|r| {
-                        for _ in 0..2 {
-                            r.spawn((Node { position_type: PositionType::Absolute, ..default() }, BackgroundColor(Color::BLACK), Pickable::IGNORE));
-                        }
-                    })
-                    .id(),
-            );
             let Some(menu) = Clip::export(&tl, "hud_playerChoice") else { return };
             let root = commands
                 .spawn((Node { position_type: PositionType::Absolute, ..default() }, Pickable::IGNORE, ChildOf(h), DespawnOnExit(GameState::InGame)))
                 .with_children(|r| {
-                    let mut m = FlashClip::new(MOVIE, tl.clone(), menu);
-                    // (no title: only the arc)
-                    m.set_visible("_title_mc.ttip", false);
+                    let mut m = FlashClip::new(MOVIE, tl.clone(), menu).with_texts();
+                    // (its title left of the arc, ending 50 units short of it, on its brush stroke:
+                    // `PlayerChoice.SetMenu`; without one, only the arc)
+                    m.set_visible("_title_mc.ttip", !choice.title.is_empty());
+                    m.set_text("_title_mc.txt", choice.title.clone());
+                    let x = -50.0 - m.text_width("_title_mc.txt").unwrap_or(0.0);
+                    for part in ["_title_mc.txt", "_title_mc.ttip"] {
+                        m.set(part, crate::flash::PropsTo::default().x(x));
+                    }
                     r.spawn((Menu, m, Node { position_type: PositionType::Absolute, ..default() }, Pickable::IGNORE));
                     for (i, o) in options.iter().enumerate() {
                         if let Some(b) = Clip::export(&tl, "hud_plC_button") {
@@ -314,20 +302,7 @@ mod ui {
         // decoded the HUD's layout)
         let p = off + Vec2::new(AT.x, 720.0 - crate::hud::STRIPE_H) * (s / SCALE);
         commands.entity(root).insert(Node { position_type: PositionType::Absolute, left: Val::Px(p.x), top: Val::Px(p.y), ..default() });
-        // the letterbox across the window, at the stage's 0 and 650 (70 tall), each out to the
-        // window's edge over what is seen beyond the stage (`BlackStripes.SetStripesPosition`:
-        // 70 + the empty space high)
-        if let Some(kids) = ui.stripes.and_then(|e| stripes.get(e).ok()) {
-            let h = crate::hud::STRIPE_H * s / SCALE;
-            for (i, k) in kids.iter().enumerate() {
-                if let Ok(mut n) = bars.get_mut(k) {
-                    n.left = Val::Px(0.0);
-                    n.width = Val::Px(w.width());
-                    n.height = Val::Px(h + off.y);
-                    n.top = Val::Px(if i == 0 { 0.0 } else { w.height() - off.y - h });
-                }
-            }
-        }
+
         if let Ok((mut m, mut mn)) = menus.single_mut() {
             m.scale = s;
             // `_title_mc` sits at the buttons' middle

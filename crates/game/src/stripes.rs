@@ -4,6 +4,12 @@
 //! the journal, a note, a store, the mission statistics) is up on a screen wider or narrower than
 //! 16:9, the empty space either side of the 1280x720 stage is black; the menus are pillarboxed
 //! or letterboxed, not drawn over the game.
+//!
+//! And the HUD movie's own over a cinematic (`blackStripes_mc`, 70 stage units top and bottom, each
+//! out to the window's edge: `BlackStripes.SetStripesPosition`), while the scripts' cinematic mode
+//! is on (`SeqAct_ToggleCinematicMode`, but with `m_bHideLetterbox`) or a choice is put to Corvo (its
+//! state's `m_bUseLetterboxing`), fading in and out over a quarter of a second (`Open`, `Close`:
+//! `Strong.easeOut`).
 
 use crate::GameState;
 use bevy::prelude::*;
@@ -13,7 +19,56 @@ pub struct StripesPlugin;
 
 impl Plugin for StripesPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn).add_systems(Update, stripes.run_if(in_state(GameState::InGame)));
+        app.add_systems(Startup, spawn).add_systems(Update, (stripes, letterbox).run_if(in_state(GameState::InGame))).add_systems(OnExit(GameState::InGame), |mut q: Query<&mut Visibility, With<Bar>>| q.iter_mut().for_each(|mut v| *v = Visibility::Hidden));
+    }
+}
+
+/// The cinematic's: 0 the upper, 1 the lower.
+#[derive(Component)]
+struct Bar(u8);
+
+/// How long they take to come and go (s).
+const BAR_FADE: f32 = 0.25;
+
+fn letterbox(
+    time: Res<Time<Real>>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    cine: Res<crate::script_world::Cinematic>,
+    choice: Res<crate::choice::Choice>,
+    mut q: Query<(&Bar, &mut Node, &mut BackgroundColor, &mut Visibility)>,
+    // (up or not, from what, for how long)
+    mut st: Local<(bool, f32, f32)>,
+) {
+    let Ok(w) = window.single() else { return };
+    let want = cine.striped() || choice.pending.is_some();
+    let shown = |st: &(bool, f32, f32)| {
+        let x = 1.0 - (st.2 / BAR_FADE).min(1.0);
+        let k = 1.0 - x.powi(5);
+        st.1 + ((st.0 as u8 as f32) - st.1) * k
+    };
+    if want != st.0 {
+        *st = (want, shown(&st), 0.0);
+    }
+    st.2 += time.delta_secs();
+    let alpha = shown(&st);
+    let ms = crate::hud::MovieSpace::of(w);
+    let h = crate::hud::STRIPE_H * ms.s + ms.off.y;
+    for (b, mut n, mut c, mut v) in &mut q {
+        let vis = if alpha > 0.0 { Visibility::Inherited } else { Visibility::Hidden };
+        if *v != vis {
+            *v = vis;
+        }
+        if alpha <= 0.0 {
+            continue;
+        }
+        let want = Color::BLACK.with_alpha(alpha);
+        if c.0 != want {
+            c.0 = want;
+        }
+        let top = Val::Px(if b.0 == 0 { 0.0 } else { w.height() - h });
+        if n.top != top || n.height != Val::Px(h) || n.width != Val::Px(w.width()) {
+            (n.top, n.height, n.width, n.left) = (top, Val::Px(h), Val::Px(w.width()), Val::Px(0.0));
+        }
     }
 }
 
@@ -23,6 +78,8 @@ struct Stripe(u8);
 
 fn spawn(mut commands: Commands) {
     for k in 0..2 {
+        // (under the HUD, over what fades the picture)
+        commands.spawn((Bar(k), Node { position_type: PositionType::Absolute, ..default() }, BackgroundColor(Color::BLACK), GlobalZIndex(-1), Visibility::Hidden, Pickable::IGNORE));
         commands.spawn((Stripe(k), Node { position_type: PositionType::Absolute, ..default() }, BackgroundColor(Color::BLACK), GlobalZIndex(89), Visibility::Hidden, Pickable::IGNORE));
     }
 }

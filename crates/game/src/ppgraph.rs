@@ -255,7 +255,8 @@ fn update_graph(
     let off = std::env::var("DH_NO_PPG").is_ok();
     // Bend Time: the post effect warms up and cools down (`m_PpPerLevelParameters`)
     let bend_level = stats.power("BendTime").max(1);
-    let bending = tc.bend_remaining > 0.0;
+    // (the scripts' too, where theirs is to look like his)
+    let bending = tc.bend_remaining > 0.0 || tc.scripted.is_some() && tc.script_look;
     let bend_in = data.power_f("BendTime", bend_level, "m_fPostEffectWarmupTime", 0.5).max(0.01);
     let bend_out = data.power_f("BendTime", bend_level, "m_fPostEffectCooldownTime", 0.5).max(0.01);
     tl.bend = if bending { (tl.bend + dt / bend_in).min(1.0) } else { (tl.bend - dt / bend_out).max(0.0) };

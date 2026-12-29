@@ -817,6 +817,12 @@ pub struct TimeControl {
     pub wheel: f32,
     /// the level scripts' bent time (`DisSeqAct_BendTime`): the world's dilation, how long
     pub scripted: Option<(f32, f32)>,
+    /// and how it comes in and goes out: Corvo's own pace in it (`m_fPlayerTimeDilation`), over how
+    /// long (`m_fTransitionDuration`), whether under Bend Time's grade; the world's and his now
+    pub script_own: f32,
+    pub script_secs: f32,
+    pub script_look: bool,
+    pub script_now: [f32; 2],
     /// a finisher's slow motion (1: none)
     pub finisher: f32,
     /// Daud's Blink aimed standing still: the world, and he, held (0) or let go (1)
@@ -851,7 +857,7 @@ pub const PROJECTILE_WAKE: f32 = 0.25;
 
 impl Default for TimeControl {
     fn default() -> Self {
-        Self { bend_remaining: 0.0, world_dilation: 0.0, wheel: 1.0, scripted: None, finisher: 1.0, aim_freeze: 1.0, player_dilation: 1.0, bend_lag: 0.0, bend_on: false, ramp_in: 0.15, ramp_out: 0.25, blink_layer: 1.0, blink_rate: 0.0, drama: [1.0, 1.0], scene: 1.0 }
+        Self { bend_remaining: 0.0, world_dilation: 0.0, wheel: 1.0, scripted: None, script_own: 1.0, script_secs: 0.0, script_look: false, script_now: [1.0; 2], finisher: 1.0, aim_freeze: 1.0, player_dilation: 1.0, bend_lag: 0.0, bend_on: false, ramp_in: 0.15, ramp_out: 0.25, blink_layer: 1.0, blink_rate: 0.0, drama: [1.0, 1.0], scene: 1.0 }
     }
 }
 
@@ -878,12 +884,20 @@ impl TimeControl {
         // multiply, as the engine's time-dilation helper folds its layers each tick: the world's
         // the product of every layer's, 0x009FCBC0, decoded for this rewrite)
         let bent = 1.0 + (self.world_dilation - 1.0) * self.bend_ramp();
-        let scripted = self.scripted.map(|s| s.0).unwrap_or(1.0);
-        bent * scripted * self.finisher * self.aim_freeze * self.blink_layer * self.wheel * self.drama[0] * self.scene
+        bent * self.script_now[0] * self.finisher * self.aim_freeze * self.blink_layer * self.wheel * self.drama[0] * self.scene
     }
     /// Corvo's pace through his bent time (`m_PlayerDilation`, as it comes in).
     pub fn player_rate(&self) -> f32 {
-        1.0 + (self.player_dilation - 1.0) * self.bend_ramp()
+        (1.0 + (self.player_dilation - 1.0) * self.bend_ramp()) * self.script_now[1]
+    }
+    /// The scripts' bent time a moment on: the world's pace and Corvo's towards theirs, over its
+    /// transition.
+    pub fn step_script(&mut self, dt: f32) {
+        let to = self.scripted.map_or([1.0; 2], |s| [s.0, self.script_own]);
+        let step = if self.script_secs > 0.0 { dt / self.script_secs } else { 1.0 };
+        for (now, to) in self.script_now.iter_mut().zip(to) {
+            *now += (to - *now).clamp(-step, step);
+        }
     }
     /// The time scale of what goes on through bent time (Corvo's own: his pace in it, a
     /// finisher's and the wheel's slow motion).
@@ -1263,7 +1277,11 @@ mod time_tests {
     #[test]
     fn characters_out_of_bent_time_keep_corvos_time() {
         // (the scripts stop the world, as the trials' Daud does for his duel)
-        let mut tc = TimeControl { scripted: Some((0.0, 0.0)), ..Default::default() };
+        let mut tc = TimeControl { scripted: Some((0.0, 0.0)), script_secs: 2.0, ..Default::default() };
+        // (over its transition)
+        tc.step_script(1.0);
+        assert_eq!(tc.world_scale(), 0.5);
+        tc.step_script(5.0);
         assert_eq!(tc.world_scale(), 0.0);
         assert_eq!(tc.npc_scale(false), 0.0);
         assert_eq!(tc.npc_scale(true), 1.0);

@@ -691,7 +691,7 @@ fn tick(mut ch: ResMut<Challenge>, vm: Option<ResMut<crate::kismet::Vm>>, time: 
     bend.retain_mut(|(op, left)| {
         *left -= dt;
         if *left <= 0.0 {
-            vm.bend_time.push(None);
+            vm.bend_time.push((None, 0.3));
             vm.signal(*op, 2);
             false
         } else {

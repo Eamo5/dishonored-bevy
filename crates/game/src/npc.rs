@@ -47,6 +47,8 @@ impl Plugin for NpcPlugin {
             .init_resource::<ArrivalTimer>()
             .add_message::<SpawnRequest>()
             .add_message::<SpawnOutcome>()
+            .add_message::<Went>()
+            .add_systems(Update, mark_staged.before(npc_brain).run_if(in_state(GameState::InGame)))
             .init_resource::<SpawnQueue>()
             .add_message::<NpcFinisher>()
             .add_message::<NpcSpawned>()
@@ -566,6 +568,10 @@ pub struct Npc {
     pub heedless: f32,
     /// the scripts sent it to ring the alarm (`DisSeqAct_AIRingAlarm`)
     pub sent_to_ring: bool,
+    /// where the scripts sent it (`DisSeqAct_AIGoToActor`)
+    pub go: Option<GoTo>,
+    /// a scene has it (`ScriptedAnim`)
+    pub staged: bool,
     /// its type (`scene.npc_types`): its sight and attention tweaks
     pub npc_type: Option<u32>,
     /// the original's attention level (0 unaware, 1 head track, 2 turn to face, 3 investigate,
@@ -986,6 +992,36 @@ impl Npc {
             self.stuck = 0.0;
         }
     }
+}
+
+/// Somewhere the scripts sent a character (`DisSeqAct_AIGoToActor`, its brain's `DisBehaviorGoTo`):
+/// the op to tell; where, or whom (a spawner, `u32::MAX` Corvo) it goes after; the way it turns once
+/// there; at a run, whatever it notices, for good (a route's point: its route walked from there); how
+/// long it has been at it, and of that how long without getting on.
+#[derive(Clone, Debug)]
+pub struct GoTo {
+    pub op: u32,
+    pub to: Vec3,
+    pub mover: Option<u32>,
+    pub yaw: Option<f32>,
+    pub run: bool,
+    pub firm: bool,
+    pub home: bool,
+    pub nav_point: Option<u32>,
+    pub t: f32,
+    pub slow: f32,
+    /// turning at its end so long
+    pub turning: f32,
+}
+
+/// One the scripts sent somewhere has done with it: got there (1), found no way (2), or been kept
+/// from it (3); and the route's point it is at for good.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct Went {
+    pub op: u32,
+    pub spawner: u32,
+    pub out: usize,
+    pub nav_point: Option<u32>,
 }
 
 /// Visual root (child of the NPC) carrying the skeleton; tilted when the body falls.
@@ -2417,6 +2453,15 @@ fn scripted_upper(mut q: Query<&mut Animator, (With<ScriptedAnim>, With<Npc>)>) 
     }
 }
 
+/// Whether a scene has each of them, for their minds (`Npc::staged`).
+fn mark_staged(mut q: Query<(&mut Npc, Has<ScriptedAnim>)>) {
+    for (mut n, staged) in &mut q {
+        if n.staged != staged {
+            n.staged = staged;
+        }
+    }
+}
+
 /// Characters a scene holds don't go on with their last step (the controller keeps its
 /// translation until it is cleared).
 fn hold_scripted(mut q: Query<&mut KinematicCharacterController, With<ScriptedAnim>>) {
@@ -3098,6 +3143,8 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
         psychic_foes: Vec::new(),
         heedless: 0.0,
         sent_to_ring: false,
+        go: None,
+        staged: false,
         npc_type: Some(tid),
         attn_level: 0,
         attn_fill: 0.0,
@@ -5041,7 +5088,7 @@ pub(crate) fn npc_brain(
     (mut noise, mut shots): (MessageWriter<Noise>, MessageWriter<NpcShot>),
     player: Query<(Entity, &Transform, Option<&crate::combat::Sword>, &Player)>,
     mut npcs: Query<(Entity, &mut Npc, &Transform), (Without<Player>, Without<crate::possession::Possessed>)>,
-    (level, mut npc_hits, ai, mut fled): (Option<Res<LevelInfo>>, MessageWriter<NpcHit>, Res<crate::aiworld::AiWorld>, MessageWriter<crate::aiworld::FleePointReached>),
+    (level, mut npc_hits, ai, mut fled, mut went): (Option<Res<LevelInfo>>, MessageWriter<NpcHit>, Res<crate::aiworld::AiWorld>, MessageWriter<crate::aiworld::FleePointReached>, MessageWriter<Went>),
     (stances, settings, mut grab_inhibit, mut inhibited, powers, mut last_swing): (
         Res<crate::script_world::SpawnerOverrides>,
         Res<crate::settings::Settings>,
@@ -5063,6 +5110,7 @@ pub(crate) fn npc_brain(
     ),
 ) {
     let (dt_world, dt_own) = (time.delta_secs() * tc.world_scale(), time.delta_secs() * tc.own_scale());
+    let goto_log = std::env::var_os("DH_GOTO_LOG").is_some();
     // (the spots searchers looked over last frame, and those this frame)
     let spots_looked_over = std::mem::take(&mut *looked_over);
     let mut looked_now: Vec<Vec3> = Vec::new();
@@ -5123,6 +5171,10 @@ pub(crate) fn npc_brain(
             npc.attack_t = None;
             continue;
         }
+        // (DH_GOTO_LOG: those on their way somewhere, each second)
+        if let Some(go) = npc.go.as_ref().filter(|_| goto_log && (time.elapsed_secs() % 1.0) < time.delta_secs()) {
+            info!("go-to: {} at {pos:.1} on its way to {:.1} ({:?}, {:?}, staged {}, {:.1} s, slow {:.1}, target {:?})", npc.name, go.to, npc.mode, npc.alert, npc.staged, go.t, go.slow, npc.target);
+        }
         npc.mode_timer += dt;
         npc.attack_cd = (npc.attack_cd - dt).max(0.0);
         npc.check_cd = (npc.check_cd - dt).max(0.0);
@@ -5149,6 +5201,11 @@ pub(crate) fn npc_brain(
             }
         }
         if npc.is_down() || npc.mode == Mode::Choked || npc.floored {
+            if npc.is_down() {
+                if let Some(go) = npc.go.take() {
+                    went.write(Went { op: go.op, spawner: npc.spawner, out: 3, nav_point: None });
+                }
+            }
             npc.target = None;
             continue;
         }
@@ -5194,7 +5251,7 @@ pub(crate) fn npc_brain(
             continue;
         }
         // feuds: an enemy faction's NPC in sight gets fought (Corvo comes first)
-        if npc.mode != Mode::Combat && npc.kind != Kind::Story {
+        if npc.mode != Mode::Combat && npc.kind != Kind::Story && npc.go.as_ref().is_none_or(|g| !g.firm) {
             npc.feud_scan -= dt;
             let no_enemies = Vec::new();
             let enemies = factions.and_then(|f| f.get(&npc.faction)).unwrap_or(&no_enemies);
@@ -5328,6 +5385,71 @@ pub(crate) fn npc_brain(
             npc.target = Some(bell);
             npc.attack_t = None;
             continue;
+        }
+        // sent somewhere by the scripts (`DisBehaviorGoTo`): there, up to the spot itself (the
+        // move's accurate stop) or to whom it goes after, then turned as the spot is
+        // (`m_bAlignRotation`); roused on the way it is kept from it, unless it isn't to be
+        // interrupted (`m_bInterruptable`), when it goes whatever happens. Its workings as roshan's
+        // r614/blink research decoded them (0x00ae4de0, 0x00aedc00); before, it was told to have got
+        // there after 4 s wherever it was, walked there at best, and one on its rounds never went
+        // (a scene's meanwhile, it waits)
+        let free = !npc.staged;
+        if let Some(mut go) = npc.go.take_if(|_| free) {
+            let roused = npc.alert != Alert::Unaware || !matches!(npc.mode, Mode::Idle | Mode::Patrol | Mode::Return);
+            if roused && !go.firm {
+                info!("go-to: {} is kept from getting to {:.1} ({:?})", npc.name, go.to, npc.mode);
+                went.write(Went { op: go.op, spawner: npc.spawner, out: 3, nav_point: None });
+            } else {
+                match go.mover {
+                    Some(u32::MAX) => go.to = ppos,
+                    Some(s) => go.to = others.iter().find(|o| o.4 == s).map_or(go.to, |o| o.1),
+                    None => {}
+                }
+                let left = (go.to - pos).with_y(0.0).length();
+                go.t += dt;
+                go.slow = if npc.velocity.with_y(0.0).length() < 0.3 { go.slow + dt } else { (go.slow - dt).max(0.0) };
+                let mut there = left < if go.mover.is_some() { 1.3 } else { 0.4 };
+                npc.attack_t = None;
+                npc.aim = None;
+                npc.target = (!there).then_some(go.to);
+                // (the navigation mesh has no way there: "Failed", as the original's path request
+                // tells it, 0x00ae8600: a weeper by the Boyles' canal; before, taken as there)
+                if !there && go.slow > 1.0 && npc.nav.lost && npc.nav.goal.is_some_and(|g| g.distance(go.to) < 0.75) {
+                    info!("go-to: {} has no way to {:.1}", npc.name, go.to);
+                    npc.target = None;
+                    went.write(Went { op: go.op, spawner: npc.spawner, out: 2, nav_point: None });
+                    continue;
+                }
+                if !there && go.slow > 6.0 {
+                    // (our navigation failing it, not the original's: taken as there)
+                    warn!("go-to: {} gets no nearer to {:.1} than {pos:.1}, {left:.1} m off, in {:.0} s ({:?}, path {:?}, wish {:.1}, barred {})", npc.name, go.to, go.t, npc.mode, npc.path, npc.wish.length(), npc.nav.barred);
+                    npc.target = None;
+                    (there, go.yaw) = (true, None);
+                }
+                if let Some(yaw) = go.yaw.filter(|_| there) {
+                    let turn = (yaw - npc.yaw + PI).rem_euclid(TAU) - PI;
+                    npc.yaw += turn.clamp(-4.0 * dt, 4.0 * dt);
+                    // (one kept facing whom it talks with has turned enough)
+                    go.turning += dt;
+                    there = turn.abs() < 0.05 || go.turning > 1.5;
+                }
+                if there {
+                    info!("go-to: {} gets to {:.1} after {:.1} s", npc.name, go.to, go.t);
+                    if go.home {
+                        npc.home = pos;
+                        if go.nav_point.is_none() {
+                            npc.patrol.stop(&mut patrols);
+                            if matches!(npc.mode, Mode::Patrol | Mode::Return) {
+                                npc.set_mode(Mode::Idle);
+                            }
+                        }
+                    }
+                    went.write(Went { op: go.op, spawner: npc.spawner, out: 1, nav_point: go.nav_point });
+                } else {
+                    npc.go = Some(go);
+                }
+                continue;
+            }
         }
         // what caught its eye (the turn-to-face level): it stops and turns to look
         if npc.attn_level == 2 && npc.alert == Alert::Unaware && matches!(npc.mode, Mode::Idle | Mode::Patrol | Mode::Return) {
@@ -6799,6 +6921,7 @@ pub(crate) fn npc_move(
         let pos = t.translation;
         let speed = match npc.mode {
             _ if npc.alarm_run.is_some() || npc.escape.is_some() || npc.plague_escape.is_some() => npc.gait[2],
+            _ if npc.go.is_some() => npc.gait[if npc.go.as_ref().is_some_and(|g| g.run) { 2 } else { 0 }],
             // (a weeper walks after Corvo, but for the few that run)
             Mode::Combat if npc.arms.plague.is_some() && !npc.weep_run => npc.gait[0],
             Mode::Combat => npc.gait[2],
@@ -9583,7 +9706,7 @@ fn npc_select_anim(
                 let way = (-npc.wish.x).atan2(-npc.wish.z);
                 let ahead = npc.wish.length_squared() > 0.01 && ((way - npc.yaw + PI).rem_euclid(TAU) - PI).abs() <= 22.5f32.to_radians();
                 let next = npc.stride * 0.5;
-                if let Some(c) = foot.and_then(|f| set.walk_stop[f]).filter(|_| ahead && left < UNACCURACY && left - WALK_STRAIGHT < next * 0.5) {
+                if let Some(c) = foot.and_then(|f| set.walk_stop[f]).filter(|_| ahead && npc.go.is_none() && left < UNACCURACY && left - WALK_STRAIGHT < next * 0.5) {
                     let len = lib.duration(c);
                     let v0 = npc.velocity.with_y(0.0).length().max(0.3);
                     // (down from its pace to a stop as far as the clip goes)

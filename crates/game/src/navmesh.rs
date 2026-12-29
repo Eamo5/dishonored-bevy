@@ -57,6 +57,8 @@ pub struct NavState {
     pub age: f32,
     /// the way there runs only through walls it may not enter: it waits
     pub barred: bool,
+    /// both ends on the mesh, no way between them
+    pub lost: bool,
 }
 
 /// A wall of light a path may not enter: world -> local matrix and local bounds.
@@ -464,6 +466,7 @@ pub fn steer_barred(grid: Option<&NavGrid>, budget: &mut PathBudget, nav: &mut N
         nav.next = 0;
         let path = grid.path_barred(feet, goal, barred);
         nav.barred = path.is_none() && !barred.is_empty() && grid.path(feet, goal).is_some();
+        nav.lost = path.is_none() && !nav.barred && grid.locate(feet).is_some() && grid.locate(goal).is_some();
         nav.points = path.unwrap_or_default();
     }
     if nav.barred {

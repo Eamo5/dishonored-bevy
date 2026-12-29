@@ -2042,7 +2042,9 @@ fields no longer show their stand-in "WW" behind the title.
   player as the HUD movie's `PlayerChoice` menu draws them (`hud_playerChoice`: the options
   stacked up from the bottom left of the middle, each a `hud_plC_button` with its circle, the
   arc beside them; the highlighted one plays `over`), the screen letterboxed meanwhile (the
-  choice state's `m_bUseLetterboxing`: `hud_blackStripes`). As the movie's menu takes them on
+  choice state's `m_bUseLetterboxing`: `hud_blackStripes`). One with a title (`m_Title`,
+  `m_bUseTitle`: Daud's "Your Orders?" over the last Overseers) has it left of the arc on its brush
+  stroke (`_title_mc`), as `PlayerChoice.SetMenu` lays it out. As the movie's menu takes them on
   PC (`InputsManager`, `SelectionHandler`, as roshan's r614/blink research decoded them), Up
   and Down move a line (`Move`; `Stop` at the ends, no wrap) and Enter answers (`Validation`,
   the answer reaching the script 150 ms on); the pad's D-pad or stick and A do the same, and
@@ -2402,7 +2404,20 @@ fields no longer show their stand-in "WW" behind the title.
   - `SeqAct_GetVelocity` reads 0: its one use, the mill's, feeds a debug log.
 - **Script-made pickups**: the level scripts' actor factories (`SeqAct_ActorFactory` + `DisActorFactoryTweakObj`) make runes, bone charms, coin pouches, elixirs and notes at their spawn points (the Hound Pits' tutorial rune, the Hub's rewards); each is cooked as a pickup with a hidden instance of its mesh that the script's spawn moves into place. Pickup names standing for their item ("`i", "`k") show the item's name.
 - **Whale oil tanks** (`DisWhaleOilBattery` + `DisTweaks_WhaleOilBattery`): physics props seated in their receptacles; picked up, carried and thrown like any prop, they burst on a hard knock or a blow (their break step's `m_pExplosion`: 8 m, 50 damage), and a receptacle runs its device only while a tank sits in its seat. Holding a tank at an empty receptacle: "[F] Insert Whale Oil Tank". Explosions reach only what they can see.
-- **Cinematic mode** (`SeqAct_ToggleCinematicMode`): the HUD hides (`bHideHUD`), Corvo is held (`bDisableMovement`/`bDisableInput`) and his arms hidden (`bHidePlayer`), each as the op says; released after a minute at most should a script never let go.
+- **Cinematic mode** (`SeqAct_ToggleCinematicMode`): the picture goes between the HUD movie's two
+  black stripes (`blackStripes_mc`: 70 stage units at the top and the bottom, each out to the
+  window's edge, coming and going over a quarter of a second, `Strong.easeOut`) unless the op says
+  not to (`m_bHideLetterbox`, 49 of the 387), and all of the HUD but the subtitles and the choices is
+  gone whatever `bHideHUD` says: the mode shows and hides by the HUD's own mask
+  (`eDisHUDMaskLevel_Cinematic`), as roshan's r614/blink research decoded it. What it keeps from
+  Corvo is each its own: walking (`bDisableMovement`), looking (`bDisableTurning`), his buttons
+  (`bDisableInput`; holding Use to skip and the quick save still work), his arms (`bHidePlayer`).
+  Released after four minutes at most should a script never let go. Before, there were no stripes in
+  the boats, the arrest or the duel, 84 kept the HUD up, looking was never held (216 hold it), and
+  one that held only his buttons held nothing.
+  A map change's own scripts (`Changelevel_FadeIn`, which ends the mode) now run ahead of the new
+  level's, being the persistent level's: Coldridge's interrogation and the boats begin in the mode
+  and stay in it. Before, they ended it as it began.
 - **The level's grade by its override flags**: a field of the level's settings
   (`WorldInfo.m_ArkDefaultPpSettings`, an `ArkUberPpParameters`) counts when its group's and its
   own override flags are set, each at the struct's default where the settings leave it (on, but
@@ -2487,6 +2502,43 @@ fields no longer show their stand-in "WW" behind the title.
     `m_pStartActor`, `DisSeqAct_UpdateTaskTarget`'s `m_pTargetActor`, a message or a fade's time by
     variable, an abstract item's `m_Quantity`, and what Griff drops when struck in the Back Alley
     Brawl (a linked `m_pPickup`: elixirs, bullets, bolts, a spring razor; before, nothing).
+  - What an op leaves unset, against each class's own defaults (`Default__DisSeqAct_...`):
+    `DisSeqAct_AIShoot` shoots till told to stop, not once (Lord Shaw in his duel), and is heard of
+    when it has done, or been kept from it, not after a time of ours; `DisSeqAct_AIClearAttention`
+    lasts 10 s; rain starts with 15 drops a second on, not 40 at once; the trials' Dark Vision lasts
+    15 s and their wave's banner 2; a view turned with no `m_fBlendTime` turns at once.
+  - `DisSeqAct_PlayerTrackTarget` turns Corvo's view over its time and lets it go, or, with
+    `m_bHoldUntilStopped`, keeps it within `m_fRotationFreedomYaw` and `_Pitch` of what it is on (45
+    degrees about Daud as he gives in, 8 as Samuel takes Sokolov off, none where Corvo meets Piero).
+    Before, all of them held it fast, for good where no stop followed.
+  - `DisSeqAct_BendTime` comes and goes over `m_fTransitionDuration`, slows Corvo too
+    (`m_fPlayerTimeDilation`: 0.375 as Daud gives in, 0.3 as the Empress is struck down) and
+    looks like his own Bend Time where told to (`BTET_PlayerEffect`).
+  - `DisSeqAct_CancelPlayerActivePower` ends the power it names (`m_pPowerClass`: 22 of the 68
+    Possession, whose host is left), not Bend Time and Dark Vision whichever was meant.
+  - `DisSeqAct_NPCTrackTarget` turns the character to face whom it follows (`m_UseFaceTo`), not its
+    head alone; `DisSeqAct_NPCMarkForVanish` minds its `m_fRequiredDistance` and
+    `m_bRespectSearchAndCombat`; `DisSeqAct_AINoise` has its own reach (`m_fCustomSoundRadius`, the
+    ship's horn 1,500 m); `SeqAct_Teleport` leaves the facing be where told to (`bUpdateRotation`,
+    171 of them); touch volumes leave out Corvo or his host while he possesses someone
+    (`m_bIgnorePossessingPawn`, `m_bIgnorePossessedPawn`); a tutorial has the pad's own words
+    (`m_TutorialMessage_Gamepad`) with one in hand.
+- **What order the scripts run in**: as the engine's `ExecuteActiveOps` runs its stack (0x00700740,
+  0x006e5050, as roshan's r614/blink research decoded it): the op on top with every input it has been
+  given, then what its outputs reach, the first link of the first output next, so that all an op leads
+  to is done before its neighbour's turn. A gate told to close as something comes in is closed first,
+  and one given the same input again takes it once that is done. Before, all of one step ran before
+  any of the next, each input by itself: Lord Shaw's duel was counted down twice over.
+- **Characters sent somewhere** (`DisSeqAct_AIGoToActor`, `DisBehaviorGoTo`; 780 in the maps, its
+  workings as roshan's r614/blink research decoded them, 0x00ae4de0, 0x00aedc00, 0x00b4abb0): they
+  walk or run there (`m_DesiredMovementSpeed`), up to the spot itself, after it if it moves
+  (`m_bTrackMovingTarget`), turn as it is turned (`m_bAlignRotation`) and make it their home
+  (`m_bSetNewHomeActor`; on a route's nav point they take up its rounds). "Success" is told once the
+  last of them is there, "Failed" of one with no way there over the navigation mesh, "Interrupted" of
+  one roused on the way, unless it isn't to be (`m_bInterruptable`); one in a scene goes once it is
+  over, and a scene of low priority (`ESAP_LowPriority`, `ESAP_Distractor`) breaks off for it. Those
+  on their way are kept in saves. Before, "Success" came 4 s after being told, wherever they were,
+  they walked at best, and one on its rounds never went. `DH_GOTO_LOG` follows them.
 - **Level-script world actions**: patrols (`DisSeqAct_AISetPatrol`, from a route's nav point; see Patrols), routes switched on and off (`SeqAct_Toggle`), senses (`DisSeqAct_AISetSenses`: blind, deaf), dispositions (`DisSeqAct_SetDisposition`: ally / neutral / enemy, reciprocated or one way, set, cleared or all cleared, between Corvo, factions and characters; kept in saves; a side not linked is the op's own list, `Targets` or `m_Recipients`: 60 of the maps' 380 name one so, 20 of them in the Tower's return, and before did nothing; characters already fighting stop once the scripts make peace between them, where before a foe once picked was fought to the death: the slaughterhouse's Overseers killed Billie Lurk so, and the mission stood still), `DisSeqAct_LimitPawnMinHealth` (an unset `m_MinimumHealth`, the class's 0, lifts the limit, as the scripts do after wounding someone to 1: before, it kept them at 1 for good; an assassination, a finisher or fire takes the one it holds down to its minimum, not past it: Brigmore's dream Corvo, held at 10, gives way to the real one once an assassination or a blow brings him to it; before, such a blow went nowhere and the dream never ended), `SeqAct_ChangeCollision`, the security devices (`DisSeqAct_WallofLightControl` off/on/toggle/polarity, `DisSeqAct_AlarmBell`, `DisSeqAct_PlugWhaleOilBattery`), `DisSeqAct_GivePickup` (its tweak's ammunition, coins, runes, charms, items and tutorial notes, cooked onto the op) and `DisSeqAct_GameOver` (the original's "Game Over" with the script's reason). Also object lists (`SeqAct_ModifyObjectList`, `SeqAct_IsInObjectList`), `SeqAct_Timer`, `DisSeqAct_GetAbstractItemQuantity` (how many rat viscera Corvo carries), `DisSeqAct_BendTime` (the scripts' own stopped time), `DisSeqAct_CancelPlayerActivePower`, `DisSeqAct_NPCMarkForVanish` (characters gone once out of sight), matinee fog tracks (`DisFogComponent.Opacity`, planes, height), `SeqAct_SetMaterial` (the new material cooked onto the op and made for each target surface at load, with that surface's lighting), `SeqAct_SetMatInstScalarParam` (the material instance's parameter slot, by its cooked name, in every material made from it: the Outsider's shrines fade in, Corvo's mark glows), `DisSeqAct_ToggleHUDElement` (the HUD's health, mana, equipment and crosshair: the Tower's opening shows none), `DisSeqAct_NPCTrackTarget` (heads follow Corvo), `SeqAct_GetDistance`, `DisSeqAct_Add/RemoveInventoryItem` (characters' swords and guns; Corvo starts the Tower unarmed and is handed a sword when the assassins strike), `DisSeqAct_Lock` on usable objects (and their keys), `DisSeqAct_SetIgnoreDeath` (the targets' deaths go unnoticed, by everyone or by its "Optional Ignorer"s, and are kept in saves: Lord Shaw's in the duel the party allows, the guards' in the Flooded District's gatehouse, the weepers' at the Hound Pits; before, it kept them from dying, so Shaw's duel could not be won and the Hatters holding Thalia in The Knife of Dunwall could not all be put down), `DisSeqAct_AIRingAlarm`, `DisSeqAct_RemoveAbstractItem`, `DisSeqAct_PlayerTrackTarget` (Corvo's view turned and held on someone), `DisSeqAct_EquipItemType` (empty hands in the Hound Pits: attacking or blocking draws the sword with its equip clip; a pistol, crossbow or the Heart selected), `DisSeqAct_AttachPickup` (a key hung on someone's belt, pickpocketable), `DisSeqAct_ToggleTutorial` (see the game's own tutorials), `DisSeqAct_SpawnCameraLensEffect` (the effect tweak's particle system cooked onto the op, held before the eye and turning with it at a third of UE3's 90-unit distance, nearer or further for the view's field of view as `EmitterCameraLensEffectBase` does (made for 80 degrees): rain on the lens, the Hound Pits sickness, water after a dive; looping ones run until "Stop Looping" or their life span, then "Finished"), `DisSeqAct_SetRainEmitter` (see Rain), matinee light `Brightness` tracks (the light's passes, its characters' passes and its Bevy light; the dominant sun's colour for the Lighthouse's lightning); events for line of sight (`SeqEvent_LOS`), patrol points reached ("From Patrol Behavior" on a character's rounds, "From Guard Behavior" for one keeping its post there: Streets1's posted guards start their idle scenes by it; older points' lone "Out" only from patrols and passers-by), possession started / finished, props picked up, broken and knocked about (`SeqEvent_RigidBodyCollision`, over its `MinCollisionVelocity`), characters' behaviours starting (`DisSeqEvent_BehaviorStarted`: the class in the highest of the brain's slots taken, matched exactly, each time one becomes the current behaviour, a patrol resumed after each fright, a search after a fight, as the original's behaviour selection does, 0x00B17100: escaping a blast or a plague cloud, panic, Corvo's magic, an alarm run, the type's own combat class, rats, a remark (`DisBehaviorReact`), a scene (`DisBehaviorSoiree`: the Flooded District's gang have their lines' gestures switched off in one and on again as their rounds resume), search (the people's in place), noticing, the scripts' search (`DisBehaviorPatrolSearch`) and patrol), whale oil receptacles plugged / unplugged, and characters' attention stepping up or down (`DisSeqEvent_AttentionIncreasedTo` / `DecreasedTo`: one event per level passed, head track and turn to face too, as the original's level stepper fires them, 0x00B26B30. The trials' scripts, Mystery Man's and Thief's, watch for being noticed). Named variables resolve within their own sequence first (each prefab's). Events take their
   class's trigger limit when the level leaves it unset (`MaxTriggerCount`, cooked from the
   class default: remote events and dialogue outputs are unlimited; at UE3's base of 1 a

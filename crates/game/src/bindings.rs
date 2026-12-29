@@ -285,11 +285,13 @@ pub struct Bindings {
     /// the actions the pad holds this frame and the frame before (`pad::pad_input`)
     pad: [bool; N],
     pad_prev: [bool; N],
+    /// the scripts' cinematics take Corvo's buttons (`bDisableInput`)
+    pub muted: bool,
 }
 
 impl Default for Bindings {
     fn default() -> Self {
-        Bindings { binds: Act::ALL.map(Act::default_bind), state: [0; N], pad: [false; N], pad_prev: [false; N] }
+        Bindings { binds: Act::ALL.map(Act::default_bind), state: [0; N], pad: [false; N], pad_prev: [false; N], muted: false }
     }
 }
 
@@ -308,12 +310,22 @@ impl Bindings {
 
     /// Held this frame.
     pub fn pressed(&self, a: Act) -> bool {
+        self.held_anyway(a) && !self.mutes(a)
+    }
+
+    /// Held this frame, a cinematic or not.
+    pub fn held_anyway(&self, a: Act) -> bool {
         self.state[a.index()] & HELD != 0
     }
 
     /// Pressed this frame.
     pub fn just_pressed(&self, a: Act) -> bool {
-        self.state[a.index()] & PRESSED != 0
+        self.state[a.index()] & PRESSED != 0 && !self.mutes(a)
+    }
+
+    /// A cinematic takes Corvo's buttons (`muted`), not the game's own.
+    fn mutes(&self, a: Act) -> bool {
+        self.muted && !matches!(a, Act::QuickSave | Act::QuickLoad)
     }
 
     /// Let go this frame.
