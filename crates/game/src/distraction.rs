@@ -11,7 +11,8 @@ use crate::anim::Animator;
 use crate::audio::PostEvent;
 use crate::interact::Interaction;
 use crate::level::LevelInfo;
-use crate::npc::{Alert, Kind, Mode, Npc, ScriptedAnim};
+use crate::matinee::play_group;
+use crate::npc::{Alert, Kind, Mode, Npc, NpcAnim, SceneLook, ScriptedAnim};
 use crate::player::Player;
 use crate::GameState;
 use bevy::prelude::*;
@@ -67,6 +68,8 @@ pub struct Distracted {
     home_was: Vec3,
     /// sent by the scripts (it walks there however far)
     sent: bool,
+    /// the scripts play its scene too: its sounds are theirs
+    scripted: bool,
 }
 
 /// The character group of a scene (its `DistractedPawn`; else the first with animations).
@@ -88,6 +91,7 @@ fn distract(
     player: Query<&Transform, (With<Player>, Without<Npc>)>,
     mut used: MessageWriter<Interaction>,
     mut sfx: MessageWriter<PostEvent>,
+    (mut vm, looks): (Option<ResMut<crate::kismet::Vm>>, Query<(&NpcAnim, Has<SceneLook>)>),
 ) {
     let Some(level) = level else { return };
     let scene = &level.scene;
@@ -127,7 +131,7 @@ fn distract(
             // (from anywhere: the spot on the distractor's own floor)
             npc.home = Vec3::from(d.position);
             npc.set_mode(Mode::Idle);
-            commands.entity(e).try_insert(Distracted { d: di, t: 0.0, key: None, repeats, from: pos, settle: 0.0, walking: Some(0.0), home_was, sent: true });
+            commands.entity(e).try_insert(Distracted { d: di, t: 0.0, key: None, repeats, from: pos, settle: 0.0, walking: Some(0.0), home_was, sent: true, scripted: false });
             just_sent.insert(e);
             if std::env::var("DH_DISTRACT_LOG").is_ok() {
                 info!("distraction: {} sent to {} from {pos:.2}", npc.name, d.name);
@@ -148,6 +152,9 @@ fn distract(
             let walked_off = dz.walking.is_some_and(|w| w > if dz.sent { 60.0 } else { 10.0 });
             if alarmed || dz.t >= length || group.is_none() || walked_off {
                 commands.entity(e).try_remove::<(Distracted, ScriptedAnim)>();
+                if looks.get(e).is_ok_and(|l| l.1) {
+                    commands.entity(e).try_remove::<SceneLook>();
+                }
                 // back to its rounds
                 npc.home = dz.home_was;
                 if !alarmed && npc.patrol.on {
@@ -169,6 +176,7 @@ fn distract(
                 }
                 dz.walking = None;
                 dz.from = tf.translation;
+                dz.scripted = vm.as_ref().is_some_and(|vm| vm.plays_distraction(&d.name, Vec3::from(d.position)));
                 commands.entity(e).try_insert(ScriptedAnim);
                 // (Start: on arriving, 0x00b84d60 -> 0x00b84750 / 0x00b84670)
                 used.write(Interaction::Distracted { distractor: d.name.clone(), at: Vec3::from(d.position), spawner: npc.spawner, out: "Distracted Start" });
@@ -201,17 +209,30 @@ fn distract(
                 }
             }
             let t = dz.t;
+            if let Some(vm) = &mut vm {
+                vm.leads.insert(npc.spawner, t);
+            }
             // onto the spot, facing the way the scene wants
             dz.settle = (dz.settle + dt / 0.4).min(1.0);
             let spot = Vec3::new(d.position[0], tf.translation.y, d.position[2]);
             tf.translation = dz.from.lerp(spot, dz.settle);
             let mut face = d.yaw;
+            let target = |to: &str| if to.eq_ignore_ascii_case("Player") { ppos } else { d.marks.iter().find(|mk| mk.0.eq_ignore_ascii_case(to)).map(|mk| Vec3::from(mk.1)) };
+            let (stand, looking) = looks.get(e).map_or((None, false), |(a, l)| (a.stand_clip(&animator), l));
+            dz.key = play_group(group, t, &mut animator, dz.key, stand);
+            // (its head to what the scene has it look at, easing in and out over the key)
+            let look = group.tracks.iter().find_map(|tr| if let KTrack::LookAt(k) = tr { k.iter().find(|k| t >= k.0 && t < k.0 + k.1.max(0.3)) } else { None });
+            if let Some((at, (start, len, _))) = look.and_then(|k| target(&k.2).map(|at| (at, k))) {
+                let weight = ((t - start) / 0.4).min((start + len - t) / 0.4).clamp(0.0, 1.0);
+                commands.entity(e).try_insert(SceneLook { target: at, weight });
+            } else if looking {
+                commands.entity(e).try_remove::<SceneLook>();
+            }
             for tr in &group.tracks {
                 match tr {
                     KTrack::FaceTo(keys) => {
                         if let Some(k) = keys.iter().rev().find(|k| t >= k.0 && t <= k.0 + k.1.max(0.1)) {
-                            let at = if k.2.eq_ignore_ascii_case("Player") { ppos } else { d.marks.iter().find(|mk| mk.0.eq_ignore_ascii_case(&k.2)).map(|mk| Vec3::from(mk.1)) };
-                            if let Some(at) = at {
+                            if let Some(at) = target(&k.2) {
                                 let to = (at - tf.translation).with_y(0.0);
                                 if to.length() > 0.05 {
                                     face = (-to.x).atan2(-to.z);
@@ -219,19 +240,7 @@ fn distract(
                             }
                         }
                     }
-                    KTrack::Anim(keys) => {
-                        if let Some(k) = keys.iter().rposition(|k| k.0 <= t + 1e-4) {
-                            if dz.key != Some(k) {
-                                let (start, seq, offset, rate, looping) = &keys[k];
-                                if let Some(clip) = animator.lib.find(seq) {
-                                    animator.restart(clip, *looping, rate.max(0.01), 0.2);
-                                    animator.seek(offset + (t - start).max(0.0) * rate);
-                                }
-                                dz.key = Some(k);
-                            }
-                        }
-                    }
-                    KTrack::Sound(keys) => {
+                    KTrack::Sound(keys) if !dz.scripted => {
                         for (kt, ev) in keys {
                             if prev < *kt && t >= *kt {
                                 sfx.write(PostEvent::named(ev, Some(tf.translation)));
@@ -310,7 +319,7 @@ fn distract(
             let home_was = npc.home;
             npc.home = Vec3::new(at.x, pos.y, at.z);
             npc.set_mode(Mode::Idle);
-            commands.entity(e).try_insert(Distracted { d: di, t: 0.0, key: None, repeats, from: pos, settle: 0.0, walking: Some(0.0), home_was, sent: false });
+            commands.entity(e).try_insert(Distracted { d: di, t: 0.0, key: None, repeats, from: pos, settle: 0.0, walking: Some(0.0), home_was, sent: false, scripted: false });
             if std::env::var("DH_DISTRACT_LOG").is_ok() {
                 info!("distraction: {} stops at {} ({:.1} m) from {pos:.2}, the spot {at:.2}", npc.name, d.name, flat);
             }

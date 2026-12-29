@@ -1532,6 +1532,38 @@ fn run_script(
                 }
             });
         }
+        "distract" => {
+            // (tests) distract GROUP [NAME]: the nearest distractor whose scene has a group of
+            // this name (`cigarette`) takes the nearest calm character (whose name or pawn holds
+            // NAME), stood beside it, and Corvo two metres off, watching
+            let at = t.translation;
+            let group = cmd.get(1).cloned().unwrap_or_default().to_ascii_lowercase();
+            let named = cmd.get(2).cloned().unwrap_or_default();
+            commands.queue(move |w: &mut World| {
+                let Some(scene) = w.get_resource::<crate::level::LevelInfo>().map(|l| l.scene.clone()) else { return };
+                let holds = |d: &dhcook::format::Distractor| d.matinee.and_then(|m| scene.kismet.matinees.get(m as usize)).is_some_and(|m| m.groups.iter().any(|g| g.name.to_ascii_lowercase().contains(&group)));
+                let near = |p: [f32; 3]| Vec3::from(p).distance(at);
+                let Some((di, d)) = scene.distractors.iter().enumerate().filter(|(_, d)| holds(d)).min_by(|a, b| near(a.1.position).total_cmp(&near(b.1.position))) else {
+                    info!("script: no distractor with a {group}");
+                    return;
+                };
+                let spot = Vec3::from(d.position);
+                let mut q = w.query::<(&Npc, &mut Transform)>();
+                let Some((n, mut nt)) = q.iter_mut(w).filter(|(n, _)| !n.is_down() && (n.name.contains(&named) || n.pawn.contains(&named))).min_by(|a, b| a.1.translation.distance(spot).total_cmp(&b.1.translation.distance(spot))) else { return };
+                nt.translation = spot + Vec3::Y * crate::npc::NPC_CENTER;
+                let (spawner, name) = (n.spawner, n.name.clone());
+                info!("script: {name} to {} at {spot:.1}, yaw {:.2}", d.name, d.yaw);
+                w.resource_mut::<crate::distraction::ScriptDistractions>().0.push((spawner, di));
+                let ahead = Quat::from_rotation_y(d.yaw) * Vec3::NEG_Z;
+                let mut q = w.query::<(&mut Player, &mut Transform)>();
+                for (mut p, mut pt) in q.iter_mut(w) {
+                    pt.translation = spot + ahead * 2.0 + Vec3::Y * 1.0;
+                    p.yaw = d.yaw + std::f32::consts::PI;
+                    p.pitch = 0.0;
+                    p.velocity = Vec3::ZERO;
+                }
+            });
+        }
         "slay" => {
             // (tests) slay [NAME]: the nearest standing character (whose name or pawn holds NAME;
             // `NAME$`: whose pawn ends with it) run through by Corvo's blade, wherever it is (its

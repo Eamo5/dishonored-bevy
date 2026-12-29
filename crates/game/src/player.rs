@@ -566,9 +566,10 @@ fn player_look(
     (peek, game_settings, vm): (Option<Res<crate::keyhole::Peek>>, Option<Res<crate::settings::Settings>>, Option<Res<crate::kismet::Vm>>),
     (data, over): (Option<Res<crate::gamedata::Data>>, Option<Res<crate::crosshair::OverEnemy>>),
     mut slowed: Local<bool>,
-    (lean_view, choking, time): (Option<Res<LeanView>>, Query<&crate::combat::Choking>, Res<Time>),
+    (lean_view, choking, time, scene): (Option<Res<LeanView>>, Query<&crate::combat::Choking>, Res<Time>, Option<Res<crate::matinee::MatineeState>>),
 ) {
     let Ok((mut p, mut t)) = q.single_mut() else { *last = Vec2::ZERO; return };
+    let looked = (p.yaw, p.pitch);
     if p.is_added() { *last = Vec2::ZERO; }
     // the look's sensitivity held down while peeking through a keyhole or sprinting
     // (`DisTweaks_PlayerInput`: `m_fLimitedMouseSensitivity_Keyhole` 7 and `_Sprint` 10 against
@@ -662,6 +663,10 @@ fn player_look(
                 p.pitch = p.pitch.clamp(tp - lp, tp + lp);
             }
         }
+    }
+    // (in a scene: about the way it faces him, as far as it lets him, `matinee::SceneLook`)
+    if let Some(l) = scene.as_ref().and_then(|s| s.look) {
+        (p.yaw, p.pitch) = l.held(looked, (p.yaw, p.pitch), time.delta_secs());
     }
     t.rotation = Quat::from_rotation_y(p.yaw);
     if let Ok(mut ct) = cam.single_mut() {

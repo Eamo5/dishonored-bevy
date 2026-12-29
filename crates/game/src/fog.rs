@@ -99,7 +99,7 @@ impl Material for FogMaterial {
 pub struct FogState {
     pub enabled: Vec<bool>,
     /// layers' properties the scenes animate: (layer, `Opacity` / `NearPlane` / `FarPlane` /
-    /// `Height`), value (UE units)
+    /// `Height` / `LightColor.r`, `.g`, `.b`), value (UE units)
     pub overrides: std::collections::HashMap<(usize, String), f32>,
     indoors: bool,
     probe_t: f32,
@@ -181,6 +181,10 @@ fn update_fog(
                 }
                 match field.as_str() {
                     "Opacity" => l.opacity = *v,
+                    // (a colour track's, one for each channel)
+                    "LightColor.r" => l.color[0] = *v,
+                    "LightColor.g" => l.color[1] = *v,
+                    "LightColor.b" => l.color[2] = *v,
                     "NearPlane" => l.near = v * 0.01,
                     "FarPlane" => l.far = v * 0.01,
                     "Height" => {

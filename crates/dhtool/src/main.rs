@@ -342,6 +342,38 @@ fn main() -> Result<()> {
                 }
             }
         }
+        Some("animfit") => {
+            // dhtool animfit <pkg>...: the anim sets with sequences of fewer Edge joints than the
+            // set has tracks: how many of each, and the tracks in the set's order
+            init_classes();
+            for name in &args[2..] {
+                let pkg = upk::Package::open(&pkg_path(name))?;
+                for i in pkg.exports_of_class("AnimSet").collect::<Vec<_>>() {
+                    let Ok(od) = upk::read_object(&pkg, i) else { continue };
+                    let mut tracks = Vec::new();
+                    if let Some((n, offset, _)) = od.props.array("TrackBoneNames") {
+                        let mut r = upk::Reader::at(&pkg.data, offset);
+                        for _ in 0..n {
+                            tracks.push(pkg.read_name(&mut r)?);
+                        }
+                    }
+                    let mut count: std::collections::BTreeMap<usize, Vec<String>> = Default::default();
+                    for s in upk::props::object_array(&pkg, &od.props, "Sequences") {
+                        let Ok(so) = upk::read_object(&pkg, s) else { continue };
+                        let mut r = so.reader;
+                        let (Ok(_), Ok(len)) = (r.i32(), r.i32()) else { continue };
+                        let Ok(blob) = r.bytes(len.max(0) as usize) else { continue };
+                        let Ok(a) = dhcook::edge::EdgeAnim::decode(blob) else { continue };
+                        count.entry(a.num_joints).or_default().push(so.props.name("SequenceName").unwrap_or("").to_string());
+                    }
+                    if count.keys().any(|n| *n != tracks.len()) {
+                        println!("{} tracks {} joints {:?}", pkg.obj_path(i), tracks.len(), count.iter().map(|(n, s)| (*n, s.len(), s.first().cloned().unwrap_or_default())).collect::<Vec<_>>());
+                        println!("    {}", tracks.join(" "));
+                        println!("    {}", count.iter().flat_map(|(n, s)| s.iter().map(move |s| format!("{s}={n}"))).collect::<Vec<_>>().join(" "));
+                    }
+                }
+            }
+        }
         Some("animscan") => {
             // dhtool animscan <pkg>...: decode every Edge AnimSequence, report odd channels
             init_classes();
@@ -1349,6 +1381,123 @@ fn main() -> Result<()> {
                     std::fs::write(&tmp, serde_json::to_vec(&scene)?)?;
                     std::fs::rename(&tmp, &path)?;
                 }
+            }
+        }
+        Some("patch-matinees") => {
+            // dhtool patch-matinees <dir> [map...]: the cooked maps' scenes given the tracks the
+            // cook once passed by (the player's look, the AI's control, materials, colours, sound
+            // parameters, slow motion, moves split by axis, their animations' weights), from their level
+            // packages under
+            // <dir>: each scene that is the one the cook took from them before
+            init_classes();
+            let found = package_index(&PathBuf::from(&args[2]))?;
+            let root = PathBuf::from("cache").join("maps");
+            for m in cooked_maps(&root, &args[3..])? {
+                let path = root.join(format!("{m}.json"));
+                let mut scene: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+                let names: Vec<String> = scene["packages"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                let levels: Vec<std::sync::Arc<upk::Package>> = names
+                    .iter()
+                    .filter_map(|n| found.get(&n.to_ascii_lowercase()).and_then(|p| std::fs::read(p).ok().and_then(|b| upk::Package::from_bytes(n.clone(), p.clone(), b).ok())))
+                    .map(std::sync::Arc::new)
+                    .collect();
+                // (through the same types, so their numbers compare alike)
+                let mut fresh: std::collections::HashMap<String, serde_json::Value> = Default::default();
+                for (old, new) in dhcook::kismet::matinees_of(&levels) {
+                    // (one given them already is itself; one without its animations' weights,
+                    // as those cooked before them)
+                    let bare = |m: &dhcook::format::KMatinee| {
+                        let mut m = m.clone();
+                        for g in &mut m.groups {
+                            g.tracks.retain(|t| !matches!(t, dhcook::format::KTrack::AnimWeight(_)));
+                        }
+                        serde_json::to_string(&m)
+                    };
+                    let (given, had, old) = (serde_json::to_string(&new)?, bare(&new)?, bare(&old)?);
+                    let new = serde_json::to_value(&new)?;
+                    for k in [given, had, old] {
+                        fresh.entry(k).or_insert(new.clone());
+                    }
+                }
+                let Some(all) = scene["kismet"]["matinees"].as_array_mut() else { continue };
+                let (mut given, mut same, mut unlike) = (0, 0, 0);
+                for x in all.iter_mut() {
+                    let Ok(old) = serde_json::from_value::<dhcook::format::KMatinee>(x.clone()) else { continue };
+                    match fresh.get(&serde_json::to_string(&old)?) {
+                        Some(new) if serde_json::to_string(new)? == serde_json::to_string(&serde_json::to_value(&old)?)? => same += 1,
+                        Some(new) => {
+                            *x = new.clone();
+                            given += 1;
+                        }
+                        None => unlike += 1,
+                    }
+                }
+                println!("{m}: {given} scenes given their tracks, {same} have none to give, {unlike} not found so ({} in the packages)", fresh.len());
+                if given > 0 {
+                    let tmp = path.with_extension("json.tmp");
+                    std::fs::write(&tmp, serde_json::to_vec(&scene)?)?;
+                    std::fs::rename(&tmp, &path)?;
+                }
+            }
+        }
+        Some("patch-anims") => {
+            // dhtool patch-anims <dir> [map...]: the cooked maps' animations with fewer joints than
+            // their set has tracks (the guards' postures, Corvo's bare-handed walk) put on the
+            // bones they were made for, from the packages under <dir>
+            init_classes();
+            let found = package_index(&PathBuf::from(&args[2]))?;
+            let root = PathBuf::from("cache").join("maps");
+            let mut done: std::collections::HashSet<String> = Default::default();
+            // (those of the packages every map has, sought in all of them after)
+            let mut elsewhere: std::collections::BTreeMap<String, (String, String)> = Default::default();
+            for m in cooked_maps(&root, &args[3..])? {
+                let scene: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join(format!("{m}.json")))?)?;
+                let names: Vec<String> = scene["packages"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                let levels: Vec<upk::Package> = names.iter().filter_map(|n| found.get(&n.to_ascii_lowercase()).and_then(|p| std::fs::read(p).ok().and_then(|b| upk::Package::from_bytes(n.clone(), p.clone(), b).ok()))).collect();
+                let (Some(sets), Some(types), Some(skeletons)) = (scene["anim_sets"].as_array(), scene["npc_types"].as_array(), scene["skeletons"].as_array()) else { continue };
+                let (mut files, mut clips, mut lost) = (0, 0, 0);
+                for (i, s) in sets.iter().enumerate() {
+                    let (Some(name), Some(file)) = (s["name"].as_str(), s["file"].as_str()) else { continue };
+                    if done.contains(file) {
+                        continue;
+                    }
+                    let Some(bone) = types
+                        .iter()
+                        .find(|t| t["anim_sets"].as_array().is_some_and(|a| a.iter().any(|x| x.as_u64() == Some(i as u64))))
+                        .and_then(|t| skeletons.get(t["skeleton"].as_u64()? as usize))
+                        .and_then(|k| k["bones"][0]["name"].as_str())
+                    else {
+                        continue;
+                    };
+                    let Some((pkg, set)) = levels.iter().find_map(|p| p.find_export(name).filter(|e| p.exports[*e as usize - 1].size > 0 && p.class_name(*e) == "AnimSet").map(|e| (p, e))) else {
+                        lost += 1;
+                        elsewhere.entry(file.to_string()).or_insert((name.to_string(), bone.to_string()));
+                        continue;
+                    };
+                    done.insert(file.to_string());
+                    let n = dhcook::refit_anim_set(pkg, set, bone, &PathBuf::from("cache").join(file))?;
+                    if n > 0 {
+                        files += 1;
+                        clips += n;
+                    }
+                }
+                println!("{m}: {clips} animations of {files} sets put on their bones ({lost} sets not in its packages)");
+            }
+            elsewhere.retain(|f, _| !done.contains(f));
+            for p in found.values() {
+                if elsewhere.is_empty() {
+                    break;
+                }
+                let Ok(pkg) = std::fs::read(p).map_err(anyhow::Error::from).and_then(|b| upk::Package::from_bytes(String::new(), p.clone(), b)) else { continue };
+                let here: Vec<String> = elsewhere.iter().filter(|(_, (n, _))| pkg.find_export(n).is_some_and(|e| pkg.exports[e as usize - 1].size > 0 && pkg.class_name(e) == "AnimSet")).map(|(f, _)| f.clone()).collect();
+                for file in here {
+                    let Some((name, bone)) = elsewhere.remove(&file) else { continue };
+                    let n = dhcook::refit_anim_set(&pkg, pkg.find_export(&name).unwrap_or(0), &bone, &PathBuf::from("cache").join(&file))?;
+                    println!("{name}: {n} animations put on their bones");
+                }
+            }
+            for (file, (name, _)) in &elsewhere {
+                println!("{name} ({file}) not found");
             }
         }
         Some("patch-usables") => {

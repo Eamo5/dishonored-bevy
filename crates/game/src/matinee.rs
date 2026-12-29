@@ -89,6 +89,103 @@ pub struct MatineeState {
     player_held: bool,
     /// that scene let him go this frame (to stand him where it left his eye)
     player_released: bool,
+    /// how far he may look in the scene that has him (`DisInterpTrackAllowPlayerLook`)
+    pub look: Option<SceneLook>,
+    /// the way he faced as each scene (op) with no mark to face him began
+    look_from: HashMap<u32, f32>,
+    /// the heading of what carries him, last frame: he turns with it
+    ride_yaw: Option<f32>,
+    /// material parameters the scenes' tracks set (material instance, parameter, value, whether a
+    /// colour), and the value last set by each track (matinee, group, track)
+    pub mat_params: Vec<(String, String, [f32; 3], bool)>,
+    mat_last: HashMap<(u32, usize, usize), [f32; 3]>,
+    /// the characters whose hands a scene fills, and the shots fired (op, group, key)
+    hands: HashSet<Entity>,
+    fired: HashSet<(u32, usize, usize)>,
+}
+
+/// Corvo's look in a scene: the way it faces him, and how far from it he may turn and look up
+/// and down (radians, the engine's: least and most yaw, then pitch).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneLook {
+    pub yaw: f32,
+    pub limits: [f32; 4],
+}
+
+impl SceneLook {
+    /// Eased back within the limits at this rate (rad/s) where he starts outside them.
+    const EASE: f32 = 2.5;
+
+    /// From a key's degrees (yaw to the right, UE's way).
+    fn new(yaw: f32, d: [f32; 4]) -> Self {
+        SceneLook { yaw, limits: [-d[1], -d[0], d[2], d[3]].map(f32::to_radians) }
+    }
+
+    /// The look (yaw, pitch) he comes to, from what it was before his input and what that made
+    /// of it: kept within the limits; outside them it comes back of itself, his input waiting.
+    pub fn held(&self, before: (f32, f32), now: (f32, f32), dt: f32) -> (f32, f32) {
+        let wrap = |a: f32| (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        let keep = |before: f32, now: f32, lo: f32, hi: f32| {
+            if before >= lo - 1e-3 && before <= hi + 1e-3 {
+                now.clamp(lo, hi)
+            } else {
+                before + (before.clamp(lo, hi) - before).clamp(-Self::EASE * dt, Self::EASE * dt)
+            }
+        };
+        let [ylo, yhi, plo, phi] = self.limits;
+        (self.yaw + keep(wrap(before.0 - self.yaw), wrap(now.0 - self.yaw), ylo, yhi), keep(before.1, now.1, plo, phi))
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    /// A scene's tracks each show as their weights have them, in their order: a posture coming
+    /// up, a gesture over it once it is there, and neither past its going down.
+    #[test]
+    fn a_scenes_tracks_show_by_their_weights() {
+        let key = |t: f32, v: f32| KCurvePoint { t, v: [v, 0.0, 0.0], ..Default::default() };
+        let anim = |t: f32, name: &str| KTrack::Anim(vec![(t, name.into(), 0.0, 1.0, false)]);
+        let group = dhcook::format::KInterpGroup {
+            tracks: vec![
+                anim(1.0, "Posture_IdleLeft"),
+                KTrack::AnimWeight(vec![key(1.0, 0.0), key(1.5, 1.0), key(9.0, 1.0), key(9.5, 0.0)]),
+                KTrack::Sound(vec![]),
+                anim(0.0, "Gesture_Smoke"),
+                KTrack::AnimWeight(vec![key(0.0, 0.0), key(3.0, 0.0), key(4.0, 1.0), key(8.0, 1.0), key(9.0, 0.0)]),
+                anim(6.0, "Gesture_Flick"),
+            ],
+            ..Default::default()
+        };
+        let on = |t: f32| playing(&group, t).iter().map(|p| (p.key.1.clone(), (p.weight * 100.0).round() as i32, p.rising)).collect::<Vec<_>>();
+        assert!(on(0.5).is_empty());
+        assert_eq!(on(1.25), [("Posture_IdleLeft".to_string(), 50, true)]);
+        assert_eq!(on(3.5), [("Posture_IdleLeft".to_string(), 100, false), ("Gesture_Smoke".to_string(), 50, true)]);
+        // (a track with no weight of its own shows whole from its first key)
+        assert_eq!(on(6.0).last().unwrap(), &("Gesture_Flick".to_string(), 100, false));
+        assert_eq!(on(10.0), [("Gesture_Flick".to_string(), 100, false)]);
+    }
+
+    /// Within a scene's limits the look is his; at their edge it stops, and from outside them it
+    /// comes back whatever he does.
+    #[test]
+    fn a_scene_keeps_the_look_within_its_limits() {
+        // (20 degrees left, 40 right, 10 down, 30 up, about a heading of 3 rad)
+        let l = SceneLook::new(3.0, [-20.0, 40.0, -10.0, 30.0]);
+        let deg = |d: f32| d.to_radians();
+        let (y, p) = l.held((3.0, 0.0), (3.0 + deg(15.0), deg(5.0)), 0.016);
+        assert!((y - 3.0 - deg(15.0)).abs() < 1e-4 && (p - deg(5.0)).abs() < 1e-4);
+        // (to the left is the engine's positive yaw)
+        assert!((l.held((3.0, 0.0), (3.0 + deg(90.0), 0.0), 0.016).0 - 3.0 - deg(20.0)).abs() < 1e-4);
+        assert!((l.held((3.0, 0.0), (3.0 - deg(90.0), 0.0), 0.016).0 - 3.0 + deg(40.0)).abs() < 1e-4);
+        assert!((l.held((3.0, 0.0), (3.0, deg(-60.0)), 0.016).1 - deg(-10.0)).abs() < 1e-4);
+        // (begun looking away: eased back, his input waiting)
+        let (y, _) = l.held((3.0 + deg(80.0), 0.0), (3.0 + deg(100.0), 0.0), 0.1);
+        assert!((y - 3.0 - deg(80.0) + 0.25).abs() < 1e-4);
+        // (locked: no look of his own)
+        assert_eq!(SceneLook::new(1.0, [0.0; 4]).held((1.0, 0.0), (1.3, 0.2), 0.016), (1.0, 0.0));
+    }
 }
 
 impl MatineeState {
@@ -290,72 +387,127 @@ fn camera_transform(m: Mat4) -> Transform {
     Transform::from_translation(pos).looking_to(fwd, up)
 }
 
-/// The first animation track of a group, and the stretch of its keys (`KTrack::AnimStretch`
-/// right after it), if laid out.
-fn anim_track(group: &dhcook::format::KInterpGroup) -> Option<(&Vec<(f32, String, f32, f32, bool)>, Option<&Vec<Option<dhcook::format::KStretch>>>)> {
-    let i = group.tracks.iter().position(|tr| matches!(tr, KTrack::Anim(_)))?;
-    let KTrack::Anim(keys) = &group.tracks[i] else { return None };
-    let stretch = match group.tracks.get(i + 1) {
-        Some(KTrack::AnimStretch(s)) if s.len() == keys.len() => Some(s),
-        _ => None,
-    };
-    Some((keys, stretch))
+/// A key of a scene's animation track: start, sequence, start offset, rate, looping.
+type AnimKey = (f32, String, f32, f32, bool);
+
+/// An animation track of a group's playing into its scene.
+struct Playing<'a> {
+    /// track and key (`track * 10_000 + key`)
+    id: usize,
+    key: &'a AnimKey,
+    laid: Option<&'a dhcook::format::KStretch>,
+    /// where its sequence is, at what pace, whether looping
+    at: (f32, f32, bool),
+    /// how much of it shows over what lies beneath
+    weight: f32,
+    /// it came up to that rather than starting so
+    rising: bool,
 }
 
-/// The key a group's character plays `t` into its scene, of all its animation tracks (not its
-/// face's): the one started last that still plays (a shake or a cough over the scene's long
-/// clip, the accusation's start between its other keys); none playing, the last one started,
-/// past its end. Its identity (track, key), the key, its stretch and where it plays.
-#[allow(clippy::type_complexity)]
-fn active_key(group: &dhcook::format::KInterpGroup, t: f32) -> Option<(usize, &(f32, String, f32, f32, bool), Option<&dhcook::format::KStretch>, Option<(f32, f32, bool)>)> {
-    let mut best: Option<(usize, &(f32, String, f32, f32, bool), Option<&dhcook::format::KStretch>, Option<(f32, f32, bool)>)> = None;
-    for (i, tr) in group.tracks.iter().enumerate() {
-        let KTrack::Anim(keys) = tr else { continue };
-        if keys.is_empty() || keys.iter().all(|k| k.1.to_ascii_lowercase().ends_with("_face")) {
-            continue;
-        }
-        let stretch = match group.tracks.get(i + 1) {
-            Some(KTrack::AnimStretch(s)) if s.len() == keys.len() => Some(s),
-            _ => None,
-        };
-        let Some(k) = keys.iter().rposition(|k| k.0 <= t + 1e-4) else { continue };
-        let laid = stretch.and_then(|s| s[k].as_ref());
-        let at = key_time(&keys[k], laid, t);
-        let better = match &best {
-            None => true,
-            Some((_, bk, _, bat)) => (at.is_some(), keys[k].0) > (bat.is_some(), bk.0),
-        };
-        if better {
-            best = Some((i * 10_000 + k, &keys[k], laid, at));
-        }
-    }
-    best
-}
-
-/// The other animation tracks' keys playing `t` into the scene whose clips key part of the body,
-/// stacked over the base track's in the tracks' order (the original's `MatineeStackNode`: the
-/// Outsider's head bobs and gestures over his float): clip, time.
-fn stacked(group: &dhcook::format::KInterpGroup, t: f32, base_track: usize, lib: &crate::anim::CharAnims) -> Vec<(crate::anim::ClipId, f32)> {
+/// What a group's animation tracks play `t` into their scene, in the tracks' order: each with
+/// its weight (`KTrack::AnimWeight`; all of it without one), none that shows nothing or whose
+/// laid out key is past its end.
+fn playing(group: &dhcook::format::KInterpGroup, t: f32) -> Vec<Playing<'_>> {
     let mut out = Vec::new();
     for (i, tr) in group.tracks.iter().enumerate() {
         let KTrack::Anim(keys) = tr else { continue };
-        if i == base_track {
-            continue;
+        let (mut stretch, mut curve) = (None, None);
+        for tr in &group.tracks[i + 1..] {
+            match tr {
+                KTrack::AnimStretch(s) if s.len() == keys.len() => stretch = Some(s),
+                KTrack::AnimWeight(p) => curve = Some(p),
+                _ => break,
+            }
         }
-        let stretch = match group.tracks.get(i + 1) {
-            Some(KTrack::AnimStretch(s)) if s.len() == keys.len() => Some(s),
-            _ => None,
-        };
+        let weight = |t: f32| curve.and_then(|p| eval(p, t)).map_or(1.0, |v| v[0].clamp(0.0, 1.0));
         let Some(k) = keys.iter().rposition(|k| k.0 <= t + 1e-4) else { continue };
-        let Some(clip) = lib.find(&keys[k].1).filter(|c| lib.partial(*c)) else { continue };
-        let Some((s, _, looping)) = key_time(&keys[k], stretch.and_then(|s| s[k].as_ref()), t) else { continue };
-        let len = lib.duration(clip).max(1e-3);
-        // (a clip played through holds its last frame, as a track's key does past its end)
-        out.push((clip, if looping { s.rem_euclid(len) } else { s.min(len) }));
+        let laid = stretch.and_then(|s| s[k].as_ref());
+        let Some(at) = key_time(&keys[k], laid, t) else { continue };
+        let w = weight(t);
+        if w > 1e-3 {
+            out.push(Playing { id: i * 10_000 + k, key: &keys[k], laid, at, weight: w, rising: weight(t - 0.1) < WHOLE });
+        }
     }
     out
 }
 
+/// A clip with this much weight hides what lies beneath it.
+const WHOLE: f32 = 0.999;
+
+/// `play_group`'s key for a character standing by itself beneath its scene's clips.
+const STANDING: usize = usize::MAX;
+
+/// A character's pose `t` into its scene, as the original's `MatineeStackNode` makes it: its
+/// group's tracks in their order, each over those before it as strongly as its weight has it and
+/// on the joints its clip keys, and beneath them all the character standing (`idle`). The
+/// topmost whole-body clip that hides the rest is its animator's own clip, those above it are
+/// stacked on it. `was`: the key it had for its own (none: not yet the scene's); returns the key
+/// now, or none if its sets have none of the clips.
+pub(crate) fn play_group(group: &dhcook::format::KInterpGroup, t: f32, animator: &mut crate::anim::Animator, was: Option<usize>, idle: Option<crate::anim::ClipId>) -> Option<usize> {
+    let lib = animator.lib.clone();
+    // (a clip played through holds its last frame, as a track's key does past its end)
+    let time = |clip, (s, _, looping): (f32, f32, bool)| {
+        let len = lib.duration(clip).max(1e-3);
+        if looping { s.rem_euclid(len) } else { s.min(len) }
+    };
+    let on: Vec<(Playing, crate::anim::ClipId)> = playing(group, t).into_iter().filter_map(|p| lib.find(&p.key.1).map(|c| (p, c))).collect();
+    let base = on.iter().rposition(|(p, c)| p.weight >= WHOLE && !lib.partial(*c));
+    animator.stack = on[base.map_or(0, |b| b + 1)..].iter().map(|(p, c)| (*c, time(*c, p.at), p.weight)).collect();
+    if let Some((p, clip)) = base.map(|b| &on[b]) {
+        let (s, pace, looping) = p.at;
+        if was != Some(p.id) {
+            animator.restart(*clip, looping, pace, if p.rising { 0.0 } else { 0.2 });
+            animator.seek(s);
+        } else if p.laid.is_some() {
+            // (stretched: kept to the key's place along its sequence, a loop starting over, a
+            // stretch at its pace)
+            animator.play(*clip, false, pace, 0.2);
+            if animator.current().is_some_and(|c| (c.t - s).abs() > 0.08) {
+                animator.seek(s);
+            }
+        }
+        return Some(p.id);
+    }
+    // nothing of its whole body: standing, beneath whatever plays on parts of it
+    let covered = on.iter().any(|(p, c)| p.weight > 0.5 && !lib.partial(*c));
+    match idle {
+        Some(idle) if !on.is_empty() || weighted(group) => {
+            if was != Some(STANDING) {
+                animator.play(idle, true, 1.0, if covered { 0.0 } else { 0.25 });
+            }
+            Some(STANDING)
+        }
+        // past a laid out key's end: its last frame held, the character still the scene's
+        _ => {
+            let last = group
+                .tracks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, tr)| if let KTrack::Anim(keys) = tr { keys.iter().rposition(|k| k.0 <= t + 1e-4).map(|k| (i * 10_000 + k, &keys[k])) } else { None })
+                .filter(|(_, k)| !k.1.to_ascii_lowercase().ends_with("_face"))
+                .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0))?;
+            let clip = lib.find(&last.1 .1)?;
+            if was != Some(last.0) {
+                animator.restart(clip, false, 0.0, 0.2);
+                animator.seek(lib.duration(clip));
+            } else {
+                animator.play(clip, false, 0.0, 0.2);
+            }
+            Some(last.0)
+        }
+    }
+}
+
+/// Whether a group's animations come and go by weights of their own.
+fn weighted(group: &dhcook::format::KInterpGroup) -> bool {
+    group.tracks.iter().any(|t| matches!(t, KTrack::AnimWeight(_)))
+}
+
+/// What Corvo's arms play `t` into a scene of his: the topmost of his group's clips that shows
+/// (its key, sequence, place, pace and whether it loops).
+fn arms_key(group: &dhcook::format::KInterpGroup, t: f32) -> Option<(usize, &AnimKey, (f32, f32, bool))> {
+    playing(group, t).into_iter().filter(|p| p.weight > 0.01 && !p.key.1.to_ascii_lowercase().ends_with("_face")).max_by(|a, b| (a.weight > 0.5).cmp(&(b.weight > 0.5)).then(a.id.cmp(&b.id))).map(|p| (p.id, p.key, p.at))
+}
 /// Where a key plays its sequence `t` into the scene: the sequence's time, its pace and whether
 /// it loops (stretched along its markers, else from its start offset at its rate); none past a
 /// laid out key's end.
@@ -387,12 +539,15 @@ fn play_matinees(
     ),
     mut lights: Query<(&LevelLight, &mut Visibility), Without<LevelInstance>>,
     mut emitters: Query<(Entity, &mut ParticleEmitter)>,
-    (time, mut player, mut fog_state, mut light_levels, mut scene_arms): (
+    (time, mut player, mut fog_state, mut light_levels, mut scene_arms, mut tc, mut rtpcs, mut shots): (
         Res<Time>,
         Query<(&mut Transform, &mut Player), (Without<crate::npc::Npc>, Without<LevelInstance>)>,
         ResMut<crate::fog::FogState>,
         ResMut<crate::fxlight::LightLevels>,
         ResMut<SceneArms>,
+        ResMut<crate::gameplay::TimeControl>,
+        ResMut<crate::audio::Rtpcs>,
+        MessageWriter<crate::npc::NpcShot>,
     ),
     (rigs, globals, mut props, cine): (
         Query<(&crate::npc::FromSpawner, &crate::npc::NpcRig)>,
@@ -407,7 +562,12 @@ fn play_matinees(
     st.platforms.clear();
     scene_arms.0 = None;
     fade.0 = None;
+    st.look = None;
+    if tc.scene != 1.0 {
+        tc.scene = 1.0;
+    }
     let mut scripted: HashSet<Entity> = HashSet::new();
+    let mut handed: HashSet<Entity> = HashSet::new();
     let ppos = player.single().ok().map(|(t, _)| t.translation);
     if plays.is_empty() {
         // scenes over: their characters go back to their own behaviour
@@ -420,6 +580,15 @@ fn play_matinees(
         for e in st.lookers.drain() {
             commands.entity(e).try_remove::<crate::npc::SceneLook>();
         }
+        for e in st.hands.drain() {
+            if let Ok((.., mut npc, _)) = npcs.get_mut(e) {
+                npc.scene_hands = [None; 2];
+            }
+        }
+        st.look_from.clear();
+        st.ride_yaw = None;
+        st.mat_last.clear();
+        st.fired.clear();
         st.npc_walk.clear();
         st.staged.clear();
         st.ride_base.clear();
@@ -530,11 +699,11 @@ fn play_matinees(
                     let bone = owner
                         .spawner
                         .and_then(|s| rigs.iter().find(|(f, _)| f.0 == s))
-                        .and_then(|(_, rig)| rig.joint(&k.2))
-                        .and_then(|j| globals.get(j).ok())
-                        .map(|gt| {
+                        .and_then(|(_, rig)| rig.attachment(&k.2))
+                        .and_then(|(j, at)| globals.get(j).ok().map(|gt| (gt, at)))
+                        .map(|(gt, at)| {
                             let (_, r, p) = gt.to_scale_rotation_translation();
-                            Mat4::from_rotation_translation(r, p)
+                            Mat4::from_rotation_translation(r, p) * at.to_matrix()
                         })
                         .or_else(|| {
                             // A bound actor uses its initial transform to turn a
@@ -678,6 +847,14 @@ fn play_matinees(
                                 fog_state.overrides.insert((layer as usize, field), v[0]);
                             }
                         }
+                        // (and its colour: the sewers' fog as Granny Rags' lair opens)
+                        KTrack::Color { prop, points } if prop.starts_with("DisFogComponent") => {
+                            if let (Some(layer), Some(v)) = (ka.fog, eval(points, t)) {
+                                for (i, c) in ["LightColor.r", "LightColor.g", "LightColor.b"].iter().enumerate() {
+                                    fog_state.overrides.insert((layer as usize, c.to_string()), v[i]);
+                                }
+                            }
+                        }
                         // a light's brightness (flickers, lightning)
                         KTrack::Float { prop, points } if prop.ends_with(".Brightness") => {
                             if let Some(v) = eval(points, t) {
@@ -692,8 +869,8 @@ fn play_matinees(
                 group_tm.entry(*gi).or_insert((tm, fov));
                 // scripted scenes: the NPC of a spawner plays the group's animations
                 if let (true, Some(s)) = (drives_pawns && owner.get(&ka.spawner.unwrap_or(u32::MAX)).is_none_or(|o| *o == op), ka.spawner) {
-                    if anim_track(group).is_some() {
-                        for (e, from, mut animator, mut ntf, mut npc, _) in &mut npcs {
+                    if group.tracks.iter().any(|tr| matches!(tr, KTrack::Anim(_))) {
+                        for (e, from, mut animator, mut ntf, mut npc, nanim) in &mut npcs {
                             if from.0 != s || npc.is_down() {
                                 continue;
                             }
@@ -718,47 +895,32 @@ fn play_matinees(
                                     ntf.rotation = Quat::from_rotation_y(mark.yaw);
                                 }
                             }
-                            // (past a laid out key's end: its last frame held, the pawn still the
-                            // scene's)
-                            let Some((k, key, laid, at)) = active_key(group, t) else { continue };
-                            // (its other tracks' clips keying part of the body, stacked over it)
-                            let lib = animator.lib.clone();
-                            animator.stack = stacked(group, t, k / 10_000, &lib);
-                            if std::env::var("DH_MATINEE_LOG").is_ok() && !animator.stack.is_empty() && (t * 2.0).fract() < 0.02 {
-                                info!("matinee #{mi}: {} stacks {:?}", ka.name, animator.stack.iter().map(|(c, ct)| format!("{} {ct:.1}", lib.clip(*c).name)).collect::<Vec<_>>());
-                            }
-                            let seq = &key.1;
-                            if st.npc_keys.get(&e) == Some(&(mi, k)) {
-                                // (stretched: kept to the key's place along its sequence, a loop
-                                // starting over, a stretch at its pace)
-                                if let (Some(_), Some(clip)) = (laid, animator.lib.find(seq)) {
-                                    match at {
-                                        Some((s, pace, _)) => {
-                                            animator.play(clip, false, pace, 0.2);
-                                            if animator.current().is_some_and(|c| (c.t - s).abs() > 0.08) {
-                                                animator.seek(s);
-                                            }
-                                        }
-                                        None => animator.play(clip, false, 0.0, 0.2),
-                                    }
-                                }
-                                continue;
-                            }
-                            let Some(clip) = animator.lib.find(seq) else {
+                            let was = st.npc_keys.get(&e).filter(|k| k.0 == mi).map(|k| k.1);
+                            let idle = nanim.and_then(|n| n.stand_clip(&animator));
+                            let Some(k) = play_group(group, t, &mut animator, was, idle) else {
                                 // (a clip its sets don't have: the scene can't move it)
                                 if std::env::var("DH_MATINEE_LOG").is_ok() || std::env::var("DH_MISSING_CLIP_LOG").is_ok() {
-                                    if st.missing.insert((mi, seq.clone())) {
-                                        info!("matinee #{mi}: {} ({}, {} sets) has no clip {seq}", ka.name, npc.pawn, animator.lib.set_count());
+                                    for p in playing(group, t) {
+                                        let seq = &p.key.1;
+                                        if animator.lib.find(seq).is_none() && st.missing.insert((mi, seq.clone())) {
+                                            info!("matinee #{mi}: {} ({}, {} sets) has no clip {seq}", ka.name, npc.pawn, animator.lib.set_count());
+                                        }
                                     }
                                 }
                                 continue;
                             };
                             if std::env::var("DH_MATINEE_LOG").is_ok() {
-                                info!("matinee #{mi}: {} plays {seq} at t={t:.1}", ka.name);
+                                let lib = animator.lib.clone();
+                                if was != Some(k) {
+                                    info!("matinee #{mi}: {} plays {} at t={t:.1}", ka.name, animator.current().map(|c| lib.clip(c.clip).name.clone()).unwrap_or_default());
+                                }
+                                if !animator.stack.is_empty() && (t * 2.0).fract() < 0.02 {
+                                    info!("matinee #{mi}: {} stacks {:?}", ka.name, animator.stack.iter().map(|(c, ct, w)| format!("{} {ct:.1} x{w:.2}", lib.clip(*c).name)).collect::<Vec<_>>());
+                                }
                             }
-                            let (s, pace, looping) = at.unwrap_or((animator.lib.duration(clip), 0.0, false));
-                            animator.restart(clip, looping, pace, 0.2);
-                            animator.seek(s);
+                            if was == Some(k) {
+                                continue;
+                            }
                             st.npc_keys.insert(e, (mi, k));
                             commands.entity(e).try_insert(crate::npc::ScriptedAnim);
                         }
@@ -802,10 +964,66 @@ fn play_matinees(
                 }
             }
         }
+        // the scene's materials and sound parameters (`InterpTrackFloatMaterialParam` and its
+        // vector kind, `InterpTrackAkRTPC`), whatever its groups are bound to
+        for (gi, gr) in m.groups.iter().enumerate() {
+            for (ti, tr) in gr.tracks.iter().enumerate() {
+                match tr {
+                    KTrack::MatParam { materials, param, points, vector } => {
+                        let Some(v) = eval(points, t) else { continue };
+                        if st.mat_last.insert((mi, gi, ti), v) != Some(v) {
+                            let v = if *vector { v } else { [v[0]; 3] };
+                            st.mat_params.extend(materials.iter().map(|x| (x.clone(), param.clone(), v, *vector)));
+                        }
+                    }
+                    KTrack::Rtpc { name, points } => {
+                        if let Some(v) = eval(points, t) {
+                            rtpcs.0.insert(crate::audio::event_id(name), v[0]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // time itself (`InterpTrackSlomo`)
+        if let Some(v) = eval(&m.slomo, t) {
+            tc.scene = v[0].clamp(0.01, 4.0);
+        }
+        // what it has its characters hold, and fire (`InterpTrackAIControl`)
+        for (gi, actors) in binds.iter().filter(|_| drives_pawns) {
+            let Some(keys) = m.groups.get(*gi as usize).and_then(|gr| gr.tracks.iter().find_map(|tr| if let KTrack::AiControl(k) = tr { Some(k) } else { None })) else { continue };
+            let past = || keys.iter().filter(|k| k.0 <= t);
+            let hands = [past().filter_map(|k| k.1.primary).last(), past().filter_map(|k| k.1.secondary).last()];
+            for s in actors.iter().filter_map(|a| g.actors.get(*a as usize)?.spawner) {
+                for (e, from, _, ntf, mut npc, _) in &mut npcs {
+                    if from.0 != s || npc.is_down() {
+                        continue;
+                    }
+                    if npc.scene_hands != hands {
+                        npc.scene_hands = hands;
+                    }
+                    handed.insert(e);
+                    for (k, (at, key)) in keys.iter().enumerate() {
+                        let Some(target) = &key.fire else { continue };
+                        if *at > t || !st.fired.insert((op, *gi as usize, k)) || t - at > 0.5 {
+                            continue;
+                        }
+                        // (at the thing a group of the scene stands for, or at himself)
+                        let from = ntf.translation + Vec3::Y * 0.5;
+                        let there = m.groups.iter().position(|gr| gr.name.eq_ignore_ascii_case(target)).and_then(|i| binds.iter().find(|b| b.0 == i as u32)).and_then(|b| b.1.first()).and_then(|a| g.actors.get(*a as usize));
+                        let to = there.map(|a| Vec3::from(a.position)).unwrap_or(from + Vec3::Y * 0.25);
+                        shots.write(crate::npc::NpcShot { from, to, bow: false, miss: false, saw: false });
+                        if std::env::var("DH_MATINEE_LOG").is_ok() {
+                            info!("matinee #{mi} at {t:.2}: {} fires at {target}", npc.name);
+                        }
+                    }
+                }
+            }
+        }
         // Corvo's arms play the player group's animation keys
         if let Some(gr) = m.groups.iter().find(|gr| gr.player) {
             // (past a laid out key's end, none: he is himself again)
-            if let Some((k, key, _, Some((s, pace, looping)))) = active_key(gr, t) {
+            if let Some((k, key, (s, pace, looping))) = arms_key(gr, t) {
                 scene_arms.0 = Some((key.1.clone(), s, looping, pace.max(0.01), (mi, k)));
             }
         }
@@ -921,9 +1139,23 @@ fn play_matinees(
                 });
                 let new = Transform::from_matrix(delta * base.to_matrix());
                 pt.translation = new.translation;
+                // (and turns with it, his look about it kept)
+                let heading = new.rotation.to_euler(EulerRot::YXZ).0;
+                if let Some(was) = st.ride_yaw.replace(heading) {
+                    p.yaw += (heading - was + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                }
                 p.locked = true;
                 p.velocity = Vec3::ZERO;
                 player_rides = true;
+            }
+            // how far he may look about the way the scene has him face (none before its first
+            // key): the Empress's greeting 20 degrees, Samuel's boat all round, the branding's
+            // iron not at all
+            if let Some(keys) = m.groups[pg].tracks.iter().find_map(|tr| if let KTrack::Look(k) = tr { Some(k) } else { None }) {
+                let faced = if rides.contains_key(&(pg as u32)) { st.ride_yaw } else { st.player_stage.filter(|s| s.0 == op).map(|s| s.5) };
+                let now = player.single().map(|(_, p)| p.yaw).unwrap_or(0.0);
+                let yaw = faced.unwrap_or_else(|| *st.look_from.entry(op).or_insert(now));
+                st.look = Some(SceneLook::new(yaw, latest(keys, t).unwrap_or([0.0; 4])));
             }
         }
         // scene movement: characters walk to their marks and turn to face one another
@@ -1038,6 +1270,17 @@ fn play_matinees(
             p.locked = false;
         }
         st.player_released = true;
+    }
+    if !player_rides {
+        st.ride_yaw = None;
+    }
+    // (their hands their own again)
+    let done: Vec<Entity> = st.hands.difference(&handed).copied().collect();
+    st.hands = handed;
+    for e in done {
+        if let Ok((.., mut npc, _)) = npcs.get_mut(e) {
+            npc.scene_hands = [None; 2];
+        }
     }
     // characters whose scene ended return to their AI
     let ended: Vec<Entity> = st.npc_keys.keys().chain(st.scene_npcs.iter()).filter(|e| !scripted.contains(e)).copied().collect();

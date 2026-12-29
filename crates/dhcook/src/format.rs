@@ -514,6 +514,9 @@ pub struct KMatinee {
     pub cuts: Vec<(f32, String)>,
     /// director fade (amount: 0 clear .. 1 black)
     pub fade: Vec<KCurvePoint>,
+    /// how fast time goes (`InterpTrackSlomo`: 1 as ever)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slomo: Vec<KCurvePoint>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -641,6 +644,9 @@ pub enum KTrack {
     /// the stretched keys of the `Anim` track before it, one for each (`None`: its sequence
     /// wasn't found to lay it out)
     AnimStretch(Vec<Option<KStretch>>),
+    /// how much of the `Anim` track before it shows over what lies beneath (its `FloatTrack`:
+    /// the channel's weight on the original's `MatineeStackNode`; none: all of it)
+    AnimWeight(Vec<KCurvePoint>),
     /// spoken lines: (time, Wwise event, subtitle)
     Dialog(Vec<(f32, String, String)>),
     /// a character turns to face a target (group name, or "Player"): (start, length, target)
@@ -660,6 +666,36 @@ pub enum KTrack {
     /// (`ESBM_BreakImmediately`), and how many times it loops by itself (`m_LoopCount`; 0: till
     /// its pin is pulled)
     PinModes(Vec<(bool, bool, u32)>),
+    /// how far the player may look from where the scene faces him
+    /// (`DisInterpTrackAllowPlayerLook`): from each time on, yaw and pitch least and most
+    /// (degrees, yaw to the right, pitch up)
+    Look(Vec<(f32, [f32; 4])>),
+    /// what the scene asks of a character's AI (`InterpTrackAIControl`)
+    AiControl(Vec<(f32, KAiKey)>),
+    /// a material parameter (`InterpTrackFloatMaterialParam`, `..VectorMaterialParam`): the
+    /// material instances' paths, its name, its curve (a float's in `v[0]`), whether a vector
+    MatParam { materials: Vec<String>, param: String, points: Vec<KCurvePoint>, vector: bool },
+    /// a colour or vector property (`InterpTrackColorProp`: a fog's `LightColor`)
+    Color { prop: String, points: Vec<KCurvePoint> },
+    /// a game parameter of the sound's (`InterpTrackAkRTPC`)
+    Rtpc { name: String, points: Vec<KCurvePoint> },
+}
+
+/// A key of `InterpTrackAIControl`: what a character has in its right and left hands (its sword,
+/// its pistol: drawn or put away), whether it stands as for a fight, and whom it aims or fires
+/// at (a group's name, `Self`); none where the key leaves it be.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct KAiKey {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combat: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aim: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fire: Option<String>,
 }
 
 /// A curve key (UE3 FInterpCurvePoint); floats use `v[0]`.

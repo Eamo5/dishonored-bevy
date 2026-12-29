@@ -56,7 +56,7 @@ impl Plugin for NpcPlugin {
             .add_systems(Update, body_lights.before(npc_perception).run_if(in_state(GameState::InGame)))
             .add_systems(First, log_jumps.run_if(in_state(GameState::InGame)))
             .add_systems(Update, sticky_struck.before(npc_select_anim).run_if(in_state(GameState::InGame)))
-            .add_systems(Update, npc_faces.after(npc_select_anim).before(npc_animate).run_if(in_state(GameState::InGame)))
+            .add_systems(Update, (npc_faces, scene_hands).after(npc_select_anim).before(npc_animate).run_if(in_state(GameState::InGame)))
             .add_systems(PostUpdate, model_details.run_if(in_state(GameState::InGame)))
             .add_systems(PostUpdate, log_jumps.after(bevy_rapier3d::plugin::PhysicsSet::Writeback).run_if(in_state(GameState::InGame)))
             .add_systems(
@@ -324,6 +324,9 @@ pub struct Npc {
     /// held by a conversation (`m_bIsBlocking`: `DisBehaviorBlockingDialog`), standing, and who
     /// it faces: where the one it speaks with is
     pub held_talk: Option<Vec3>,
+    /// what a scene has in its hands (`InterpTrackAIControl`): its sword, its pistol, out or
+    /// put away; none where it leaves them be
+    pub scene_hands: [Option<bool>; 2],
     /// spawned dead in this pose (its spawner's `m_DeadPoseAnimName`)
     pub dead_pose: Option<String>,
     /// burnt (its skin charred: `Immolation_INST`)
@@ -1118,6 +1121,8 @@ pub struct NpcRig {
     bind_world: Vec<Quat>,
     parent: Vec<i32>,
     idx: RigIdx,
+    /// its mesh's sockets: name, joint, place on it
+    sockets: Vec<(String, Entity, Transform)>,
 }
 
 impl NpcRig {
@@ -1140,6 +1145,10 @@ impl NpcRig {
     /// The joint of a bone, by index.
     pub fn joint_at(&self, i: usize) -> Option<Entity> {
         self.joints.get(i).copied()
+    }
+    /// Where a socket or a bone of this name is: the joint and the place on it.
+    pub fn attachment(&self, name: &str) -> Option<(Entity, Transform)> {
+        self.sockets.iter().find(|s| s.0.eq_ignore_ascii_case(name)).map(|s| (s.1, s.2)).or_else(|| self.joint(name).map(|j| (j, Transform::IDENTITY)))
     }
     /// The joint of a bone, by name.
     pub fn joint(&self, name: &str) -> Option<Entity> {
@@ -2827,6 +2836,7 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
         stop_roll: std::array::from_fn(|_| rand::random::<f32>() * 2.0 - 1.0),
         in_convo: false,
         held_talk: None,
+        scene_hands: [None; 2],
         dead_pose: sp.dead_pose.clone(),
         charred: false,
         open: [false; 2],
@@ -3199,6 +3209,15 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
         bind_world,
         parent: bones.iter().map(|b| b.parent).collect(),
         idx,
+        sockets: vis
+            .skeleton
+            .sockets
+            .iter()
+            .filter_map(|s| {
+                let at = Transform::from_translation(Vec3::from(s.translation)).with_rotation(Quat::from_array(s.rotation).normalize());
+                find(&[s.bone.as_str()]).map(|i| (s.name.clone(), joints[i], at))
+            })
+            .collect(),
     };
     let e = commands
         .spawn((
@@ -7724,6 +7743,26 @@ enum GunPhase {
 }
 
 /// A weapon's parts hung from a joint (its socket's offset).
+/// A character in a scene draws its blade or its pistol, or puts it away, as the scene's keys
+/// ask (`InterpTrackAIControl`'s `m_DesiredPrimaryItem`, `m_DesiredSecondaryItem`): into its hand
+/// or back where it hangs. Its own behaviour takes over from there as the scene ends.
+fn scene_hands(mut commands: Commands, mut npcs: Query<(&Npc, &mut NpcAnim), With<ScriptedAnim>>) {
+    for (npc, mut st) in &mut npcs {
+        if let Some(out) = npc.scene_hands[0].filter(|o| *o != st.drawn && !st.sword.is_empty()) {
+            st.drawn = out;
+            st.draw_in = None;
+            st.holster_in = None;
+            let at = if out { st.hand } else { st.holster.or(st.hand) };
+            hang(&mut commands, &st.sword, at);
+        }
+        if let Some(out) = npc.scene_hands[1].filter(|o| *o != st.gun_out && !st.gun.is_empty()) {
+            st.gun_out = out;
+            let at = if out { st.gun_hand } else { st.gun_holster.or(st.gun_hand) };
+            hang(&mut commands, &st.gun, at);
+        }
+    }
+}
+
 fn hang(commands: &mut Commands, parts: &[Entity], at: Option<(Entity, Transform)>) {
     if let Some((j, t)) = at {
         for &p in parts {
@@ -7818,6 +7857,11 @@ impl NpcAnim {
 }
 
 impl NpcAnim {
+    /// How the character stands beneath a scene's clips: as it stands now, else relaxed.
+    pub fn stand_clip(&self, animator: &Animator) -> Option<ClipId> {
+        let now = animator.current().map(|c| c.clip);
+        now.filter(|c| self.clips.loco.iter().any(|l| l.idle == Some(*c))).or(self.clips.idle)
+    }
     /// The character's walk (or run) cycle, for scripted scenes.
     pub fn gait_clip(&self, run: bool) -> Option<ClipId> {
         if run {

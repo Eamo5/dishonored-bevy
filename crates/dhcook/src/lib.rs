@@ -9358,6 +9358,8 @@ impl PendingAnims {
 struct AnimLayout {
     /// bone name of each Edge joint
     names: Vec<String>,
+    /// the same bones in the set's own order (`TrackBoneNames`), those added to it last at its end
+    tracks: Vec<String>,
     /// Edge joint of the mesh's root bone (its keys become root motion)
     root: Option<usize>,
     root_rot: glam::Quat,
@@ -9381,7 +9383,7 @@ fn anim_layout(set: &Obj, p: &PendingAnims, refs: &[&[String]]) -> Result<AnimLa
     let names = animation_binding_names(&tracks, &p.bones, refs);
     let root = p.bones.first().and_then(|r| names.iter().position(|n| n.eq_ignore_ascii_case(r)));
     let hash = anim_layout_hash(&names, root, p.root_rot, p.root_offset);
-    Ok(AnimLayout { names, root, root_rot: p.root_rot, root_offset: p.root_offset, hash })
+    Ok(AnimLayout { names, tracks, root, root_rot: p.root_rot, root_offset: p.root_offset, hash })
 }
 
 fn animation_binding_names(tracks: &[String], bones: &[String], refs: &[&[String]]) -> Vec<String> {
@@ -9396,6 +9398,21 @@ fn animation_binding_names(tracks: &[String], bones: &[String], refs: &[&[String
     })
 }
 
+/// The bones a sequence of so many Edge joints animates, as places in its set's `names`. A set's
+/// tracks grew as sequences with more bones came into it, the new ones at the end of its list
+/// (`TrackBoneNames`); a sequence from before has the tracks there were then, the first of the
+/// list, in Edge order.
+fn sequence_joints(names: &[String], tracks: &[String], joints: usize) -> Vec<usize> {
+    if joints < names.len() {
+        let keys: HashSet<_> = tracks.iter().take(joints).map(|t| t.to_ascii_lowercase()).collect();
+        let own: Vec<usize> = (0..names.len()).filter(|&i| keys.contains(&names[i].to_ascii_lowercase())).collect();
+        if own.len() == joints {
+            return own;
+        }
+    }
+    (0..joints).collect()
+}
+
 /// Every binding input that changes cooked tracks belongs in the cache identity.
 /// In particular, meshes with the same names can have different component offsets.
 fn anim_layout_hash(names: &[String], root: Option<usize>, rotation: glam::Quat, offset: Vec3) -> u32 {
@@ -9405,8 +9422,8 @@ fn anim_layout_hash(names: &[String], root: Option<usize>, rotation: glam::Quat,
             h = (h ^ x as u32).wrapping_mul(0x0100_0193);
         }
     };
-    // (v4: clips with fewer joints than their set's tracks kept)
-    eat(b"anim-layout-v4/");
+    // (v5: clips with fewer joints than their set's tracks on the bones they were made for)
+    eat(b"anim-layout-v5/");
     for n in names {
         eat(n.to_ascii_lowercase().as_bytes());
         eat(b"/");
@@ -9434,6 +9451,18 @@ mod anim_cache_tests {
         assert_eq!(animation_binding_names(&tracks, &launcher, &[&reference]), expected);
         assert_eq!(animation_binding_names(&tracks, &reference, &[]), expected);
         assert!(animation_binding_names(&[], &launcher, &[]).is_empty());
+    }
+
+    /// A sequence from before its set's last tracks animates the others: the guards' postures all
+    /// but the root the set took on later, not all but their last toe.
+    #[test]
+    fn an_older_sequence_has_the_tracks_its_set_had_then() {
+        let names: Vec<String> = ["root0_jnt", "Root_jnt", "spine_0_jnt", "Torso_jnt", "head_jnt"].map(String::from).to_vec();
+        let tracks: Vec<String> = ["Root_jnt", "spine_0_jnt", "head_jnt", "Torso_jnt", "root0_jnt"].map(String::from).to_vec();
+        assert_eq!(sequence_joints(&names, &tracks, 5), [0, 1, 2, 3, 4]);
+        assert_eq!(sequence_joints(&names, &tracks, 4), [1, 2, 3, 4]);
+        assert_eq!(sequence_joints(&names, &tracks, 3), [1, 2, 4]);
+        assert!(sequence_joints(&names, &tracks, 0).is_empty());
     }
 
     #[test]
@@ -9538,9 +9567,9 @@ fn cook_anim_set(set: &Obj, layout: &AnimLayout, path: &Path) -> Result<bool> {
         let Ok(blob) = r.bytes(len.max(0) as usize) else { continue };
         let a = match edge::EdgeAnim::decode(blob) {
             // A zero-track sequence can still carry duration and sound notifies. One with fewer
-            // joints than the set has tracks leaves out the last ones in Edge order, which it
-            // doesn't animate (the elite guards' `Npc_EliteGuard_Postures_as`: 18 of 19, all but
-            // `Torso_jnt`), as roshan's r614/blink research found: they keep the pose below.
+            // joints than the set has tracks doesn't animate the rest (the guards' postures: 18 of
+            // 19, all but `root0_jnt`), as roshan's r614/blink research found: they keep the pose
+            // below.
             Ok(a) if a.num_joints <= layout.names.len() => a,
             _ => {
                 skipped += 1;
@@ -9563,9 +9592,11 @@ fn cook_anim_set(set: &Obj, layout: &AnimLayout, path: &Path) -> Result<bool> {
         // clip, where its place in Corvo's hand has it at rest: the beat alone)
         let held_heart = set.path() == "Heart_as.Heart_as";
         let skip = |j: usize| held_heart && layout.names.get(j).is_some_and(|n| n == "Root_jnt");
+        let joints = sequence_joints(&layout.names, &layout.tracks, a.num_joints);
         for t in a.rotations {
-            let root = layout.root == Some(t.joint as usize);
-            if (root && !keep_root) || skip(t.joint as usize) {
+            let Some(&bone) = joints.get(t.joint as usize) else { continue };
+            let root = layout.root == Some(bone);
+            if (root && !keep_root) || skip(bone) {
                 continue;
             }
             // the root bone goes through the mesh's component transform (as its bind pose)
@@ -9577,22 +9608,23 @@ fn cook_anim_set(set: &Obj, layout: &AnimLayout, path: &Path) -> Result<bool> {
                     [-q[0], -q[2], -q[1], q[3]]
                 })
                 .collect();
-            clip.rotations.push(KeyTrack { bone: t.joint, frames: t.frames, values });
+            clip.rotations.push(KeyTrack { bone: bone as u16, frames: t.frames, values });
         }
         for t in a.translations {
-            if skip(t.joint as usize) {
+            let Some(&bone) = joints.get(t.joint as usize) else { continue };
+            if skip(bone) {
                 continue;
             }
-            if layout.root == Some(t.joint as usize) && !keep_root {
+            if layout.root == Some(bone) && !keep_root {
                 if let (Some(a), Some(b)) = (t.values.first(), t.values.last()) {
                     let delta = cq * (Vec3::from(*b) - Vec3::from(*a));
                     clip.root_motion = ue_point(delta.to_array());
                 }
                 continue;
             }
-            let root = layout.root == Some(t.joint as usize);
+            let root = layout.root == Some(bone);
             let values = t.values.iter().map(|v| ue_point(if root { (cq * Vec3::from(*v) + layout.root_offset).to_array() } else { *v })).collect();
-            clip.translations.push(KeyTrack { bone: t.joint, frames: t.frames, values });
+            clip.translations.push(KeyTrack { bone: bone as u16, frames: t.frames, values });
         }
         out.clips.push(clip);
     }
@@ -9604,6 +9636,47 @@ fn cook_anim_set(set: &Obj, layout: &AnimLayout, path: &Path) -> Result<bool> {
     }
     out.write(path)?;
     Ok(true)
+}
+
+/// A cooked set's clips with fewer joints than it has tracks put on the bones they were made for
+/// (`sequence_joints`), for sets cooked before the cook knew: `root` its mesh's root bone. How
+/// many it moved.
+pub fn refit_anim_set(pkg: &upk::Package, set: i32, root: &str, path: &Path) -> Result<usize> {
+    let od = upk::read_object(pkg, set)?;
+    let mut tracks = Vec::new();
+    if let Some((n, offset, _)) = od.props.array("TrackBoneNames") {
+        let mut r = Reader::at(&pkg.data, offset);
+        for _ in 0..n {
+            tracks.push(pkg.read_name(&mut r)?);
+        }
+    }
+    let mut file = AnimFile::read(path)?;
+    let root = file.bones.iter().position(|b| b.eq_ignore_ascii_case(root));
+    let mut moved = 0;
+    for s in object_array(pkg, &od.props, "Sequences") {
+        let Ok(so) = upk::read_object(pkg, s) else { continue };
+        let name = so.props.name("SequenceName").unwrap_or("").to_string();
+        let mut r = so.reader;
+        let (Ok(_), Ok(len)) = (r.i32(), r.i32()) else { continue };
+        let Ok(blob) = r.bytes(len.max(0) as usize) else { continue };
+        let Ok(a) = edge::EdgeAnim::decode(blob) else { continue };
+        let joints = sequence_joints(&file.bones, &tracks, a.num_joints);
+        if joints.iter().enumerate().all(|(i, b)| i == *b) {
+            continue;
+        }
+        let Some(clip) = file.clips.iter_mut().find(|c| c.name == name && c.frames as usize == a.num_frames.min(u16::MAX as usize)) else { continue };
+        let bone = |j: u16| joints.get(j as usize).copied().filter(|b| Some(*b) != root).map(|b| b as u16);
+        clip.rotations = a.rotations.into_iter().filter_map(|t| Some(KeyTrack { bone: bone(t.joint)?, frames: t.frames, values: t.values.iter().map(|q| [-q[0], -q[2], -q[1], q[3]]).collect() })).collect();
+        clip.translations = a.translations.into_iter().filter_map(|t| Some(KeyTrack { bone: bone(t.joint)?, frames: t.frames, values: t.values.iter().map(|v| ue_point(*v)).collect() })).collect();
+        if !root.is_some_and(|r| joints.contains(&r)) {
+            clip.root_motion = [0.0; 3];
+        }
+        moved += 1;
+    }
+    if moved > 0 {
+        file.write(path)?;
+    }
+    Ok(moved)
 }
 
 /// A skeletal mesh's sockets (`Sockets`), relative to their bones in Bevy space.

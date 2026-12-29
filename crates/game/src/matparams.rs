@@ -84,12 +84,13 @@ struct MatIndex {
     counted: usize,
 }
 
-fn set_params(vm: Option<ResMut<crate::kismet::Vm>>, level: Option<Res<LevelInfo>>, mut materials: ResMut<Assets<Ue3Material>>, mut index: ResMut<MatIndex>) {
+fn set_params(vm: Option<ResMut<crate::kismet::Vm>>, level: Option<Res<LevelInfo>>, mut materials: ResMut<Assets<Ue3Material>>, mut index: ResMut<MatIndex>, mut scenes: ResMut<crate::matinee::MatineeState>) {
     let (Some(mut vm), Some(level)) = (vm, level) else { return };
-    if vm.mat_params.is_empty() {
+    if vm.mat_params.is_empty() && scenes.mat_params.is_empty() {
         return;
     }
-    let requests = std::mem::take(&mut vm.mat_params);
+    // (the scripts', then the scenes' tracks': a number in every channel, or a colour's three)
+    let requests: Vec<(String, String, [f32; 3], bool)> = std::mem::take(&mut vm.mat_params).into_iter().map(|(m, p, v)| (m, p, [v; 3], false)).chain(std::mem::take(&mut scenes.mat_params)).collect();
     let scene = &level.scene;
     if index.by_name.is_empty() {
         for (i, m) in scene.materials.iter().enumerate() {
@@ -106,7 +107,8 @@ fn set_params(vm: Option<ResMut<crate::kismet::Vm>>, level: Option<Res<LevelInfo
         }
     }
     let log = std::env::var("DH_SCRIPT_WORLD_LOG").is_ok();
-    for (path, param, value) in requests {
+    for (path, param, rgb, vector) in requests {
+        let value = rgb[0];
         let value = match std::env::var("DH_FORCE_PARAM").ok().and_then(|s| s.split_once('=').map(|(a, b)| (a.to_string(), b.parse::<f32>().unwrap_or(value)))) {
             Some((n, v)) if n.eq_ignore_ascii_case(&param) || format!("{path}.{param}").to_ascii_lowercase().ends_with(&n.to_ascii_lowercase()) => v,
             _ => value,
@@ -123,7 +125,7 @@ fn set_params(vm: Option<ResMut<crate::kismet::Vm>>, level: Option<Res<LevelInfo
                 if let Some(mut m) = materials.get_mut(a) {
                     for &s in &slots {
                         if s < m.params.p.len() {
-                            m.params.p[s] = Vec4::splat(value);
+                            m.params.p[s] = if vector { Vec4::new(rgb[0], rgb[1], rgb[2], m.params.p[s].w) } else { Vec4::splat(value) };
                         }
                     }
                     set += 1;

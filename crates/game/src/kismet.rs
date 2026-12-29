@@ -1903,6 +1903,10 @@ pub struct Vm {
     /// characters (their actors) roused, fighting, fleeing or down: an ambient scene of theirs
     /// that holds them in a loop breaks off (`Interrupted`)
     pub disturbed: HashSet<u32>,
+    /// how far each character (spawner) at a distractor is into its scene: the scripts' own
+    /// playing of it (its props, its effects, its sounds: `ESAP_Distractor`) keeps to that, loop
+    /// for loop
+    pub leads: HashMap<u32, f32>,
     /// a story pack's end reached (DisDLC06SeqAct_EndDLC06, DisDLC07SeqAct_EndDLC07): its
     /// credits over, back to the main menu
     pub story_end: bool,
@@ -2228,6 +2232,7 @@ impl Vm {
             collision: HashMap::new(),
             pins_pulled: HashMap::new(),
             disturbed: HashSet::new(),
+            leads: HashMap::new(),
             story_end: false,
             cancel_powers: false,
             bend_time: Vec::new(),
@@ -7089,6 +7094,17 @@ impl Vm {
         }
     }
 
+    /// Whether the scripts play a distractor's scene along with its character (its Start event
+    /// on a `SeqAct_Interp`).
+    pub fn plays_distraction(&self, name: &str, at: Vec3) -> bool {
+        let d = |a: &dhcook::format::KActor| Vec3::from(a.position).distance_squared(at);
+        let Some((a, _)) = self.g.actors.iter().enumerate().filter(|(_, a)| a.name == name).min_by(|x, y| d(x.1).total_cmp(&d(y.1))) else { return false };
+        let ops = |i: &u32| &self.g.ops[*i as usize];
+        self.events_of.get(&(a as u32)).is_some_and(|evs| {
+            evs.iter().map(ops).any(|o| o.class == "DisSeqEvent_Distracted" && o.outputs.first().is_some_and(|out| out.links.iter().any(|l| ops(&l.0).class == "SeqAct_Interp")))
+        })
+    }
+
     /// Matinees playing now: (op, cooked matinee, position, actors bound per group).
     pub fn matinees(&self) -> Vec<(u32, u32, f32, &[(u32, Vec<u32>)])> {
         self.latent
@@ -7190,6 +7206,7 @@ impl Vm {
         let mut subtitles: Vec<(String, f32)> = Vec::new();
         let paused: Vec<bool> = self.st.iter().map(|s| s.paused).collect();
         let disturbed = std::mem::take(&mut self.disturbed);
+        let leads = std::mem::take(&mut self.leads);
         self.latent.retain_mut(|l| match l {
             Latent::Delay { op, left } => {
                 if !paused[*op as usize] {
@@ -7221,11 +7238,23 @@ impl Vm {
                 }
                 let prev = *t;
                 *t = (*t + op_dt(*op) * *rate).clamp(0.0, *len);
+                // (a distraction's: where its character is in it)
+                let led = (!leads.is_empty() && matches!(g.ops[*op as usize].props.get("m_AIBehaviorPriority"), Some(KVal::Str(p)) if p == "ESAP_Distractor"))
+                    .then(|| binds.iter().flat_map(|b| &b.1).find_map(|a| leads.get(&g.actors.get(*a as usize)?.spawner?)))
+                    .flatten();
+                if let Some(at) = led {
+                    *t = at.clamp(0.0, *len);
+                }
                 // its sections hold it till their pins are pulled: looping (Lizzy Stride asleep
                 // in the pillory), or paused at their start; one with a count of its own loops
                 // that many times. (`wrap`: the stretch looped over, its keys played again.)
                 let mut wrap: Option<(f32, f32)> = None;
-                if *rate > 0.0 {
+                if let Some(at) = led {
+                    // (it started its loop over)
+                    if *at < prev {
+                        wrap = matinee.and_then(|m| g.matinees.get(m as usize)).and_then(|m| pin_sections(m).iter().map(|s| (s.0, s.0 + s.1)).find(|(s, end)| *at >= s - 1e-3 && prev <= end + 0.1));
+                    }
+                } else if *rate > 0.0 {
                     if let Some(m) = matinee.and_then(|m| g.matinees.get(m as usize)) {
                         let sections = pin_sections(m);
                         if loops.len() < sections.len() {

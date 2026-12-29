@@ -425,10 +425,13 @@ pub struct Animator {
     /// a clip's pose laid on some joints alone (a hand's grip on its fingers): clip, time,
     /// joints
     pub masked: Option<(ClipId, f32, Arc<Vec<usize>>)>,
-    /// clips keying part of the body stacked over the base, in order, each on the joints it keys
-    /// (a scene's tracks on the original's `MatineeStackNode`: the Outsider's gestures and head
-    /// bobs over his float): clip, time. Set for a frame (whoever sets it does so each frame).
-    pub stack: Vec<(ClipId, f32)>,
+    /// clips stacked over the base, in order, each on the joints it keys and as strongly as its
+    /// weight has it (a scene's tracks on the original's `MatineeStackNode`: the Outsider's
+    /// gestures and head bobs over his float): clip, time, weight. Set for a frame (whoever sets
+    /// it does so each frame).
+    pub stack: Vec<(ClipId, f32, f32)>,
+    /// the last frame's, for the sounds their notifies make
+    stacked: Vec<(ClipId, f32, f32)>,
     /// the joints the overlay layer may move (a branch's filter: the arms' left arm), else
     /// all its clip keys
     pub overlay_mask: Option<Arc<Vec<bool>>>,
@@ -466,6 +469,7 @@ impl Animator {
             additive: Vec::new(),
             masked: None,
             stack: Vec::new(),
+            stacked: Vec::new(),
             overlay_mask: None,
             upper_mask: None,
             deltas: Vec::new(),
@@ -511,6 +515,8 @@ impl Animator {
     pub fn seek(&mut self, t: f32) {
         if let Some(c) = &mut self.base.cur {
             c.t = t;
+            // (what its notifies sound before there isn't heard)
+            c.fresh &= t < 0.05;
         }
     }
 
@@ -706,6 +712,20 @@ impl Animator {
         self.pending = pending;
     }
 
+    /// The sounds the stacked clips' notifies make as they are passed (one that shows more than
+    /// half), as the base's.
+    fn stack_sounds(&mut self) {
+        for &(clip, t, _) in self.stack.iter().filter(|s| s.2 > 0.5) {
+            let was = self.stacked.iter().find(|s| s.0 == clip).map_or(if t < 0.1 { -1.0 } else { t }, |s| s.1);
+            for (at, ev) in &self.lib.clip(clip).sounds {
+                if if t >= was { *at > was && *at <= t } else { *at <= t } {
+                    self.pending.push(ev.clone());
+                }
+            }
+        }
+        self.stacked.clone_from(&self.stack);
+    }
+
     fn pose(&mut self) {
         self.rot.copy_from_slice(&self.bind_rot);
         self.trans.copy_from_slice(&self.bind_t);
@@ -719,8 +739,18 @@ impl Animator {
         for li in 0..4 {
             // (the scene's stacked clips over the base, beneath the upper body's)
             if li == 1 {
-                for &(clip, t) in &self.stack {
-                    self.lib.sample(clip, t, &mut self.rot, &mut self.trans);
+                for &(clip, t, w) in &self.stack {
+                    if w >= 0.999 {
+                        self.lib.sample(clip, t, &mut self.rot, &mut self.trans);
+                    } else {
+                        self.rot_a.copy_from_slice(&self.rot);
+                        self.trans_a.copy_from_slice(&self.trans);
+                        self.lib.sample(clip, t, &mut self.rot_a, &mut self.trans_a);
+                        let (ra, ta) = (std::mem::take(&mut self.rot_a), std::mem::take(&mut self.trans_a));
+                        mix(&mut self.rot, &mut self.trans, &ra, &ta, w);
+                        self.rot_a = ra;
+                        self.trans_a = ta;
+                    }
                 }
             }
             let layer = match li {
@@ -833,6 +863,7 @@ fn pose_animators(
     for (e, mut a, gt) in &mut animators {
         let scale = a.time_scale;
         a.advance(dt * scale);
+        a.stack_sounds();
         if a.sounds {
             for ev in &a.pending {
                 if let Some(i) = ev.strip_prefix(RUMBLE_MARK) {

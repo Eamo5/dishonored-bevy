@@ -1386,7 +1386,90 @@ fn sequences(pkg: &Package) -> std::sync::Arc<SeqIndex> {
     index
 }
 
+/// Every scene of the levels (`InterpData`), as the cook took it before it knew the player's
+/// look, the AI's control, materials, colours, sound parameters, slow motion and moves split by
+/// axis, and as it takes it now: for giving a cooked map's scenes these. (Their animations'
+/// weights, taken since, both have.)
+pub fn matinees_of(levels: &[Arc<Package>]) -> Vec<(crate::format::KMatinee, crate::format::KMatinee)> {
+    let voices = voice_events(levels);
+    let texts = blurb_texts(levels);
+    let mut out = Vec::new();
+    for pkg in levels {
+        for i in (1..=pkg.exports.len() as i32).filter(|&i| pkg.class_name(i) == "InterpData") {
+            let Some(p) = read_props(pkg, i) else { continue };
+            if let (Some(a), Some(b)) = (cook_matinee_as(pkg, &p, &voices, &texts, true), cook_matinee(pkg, &p, &voices, &texts)) {
+                out.push((a, b));
+            }
+        }
+        // (and the distractions' own)
+        for i in (1..=pkg.exports.len() as i32).filter(|&i| pkg.class_name(i) == "MatineeData") {
+            if let Some(m) = cook_soiree(pkg, i) {
+                out.push((m.clone(), m));
+            }
+        }
+    }
+    out
+}
+
+/// A curve's value and slope at `t` (a float curve; its keys as UE3 plays them).
+fn curve_at(points: &[crate::format::KCurvePoint], t: f32) -> (f32, f32) {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else { return (0.0, 0.0) };
+    if t <= first.t {
+        return (first.v[0], 0.0);
+    }
+    if t >= last.t {
+        return (last.v[0], 0.0);
+    }
+    let i = points.iter().rposition(|p| p.t <= t).unwrap_or(0);
+    let (a, b) = (&points[i], &points[i + 1]);
+    let len = (b.t - a.t).max(1e-6);
+    let k = (t - a.t) / len;
+    match a.mode {
+        2 => (a.v[0], 0.0),
+        0 => (a.v[0] + (b.v[0] - a.v[0]) * k, (b.v[0] - a.v[0]) / len),
+        _ => {
+            let (m0, m1) = (a.leave[0] * len, b.arrive[0] * len);
+            let (k2, k3) = (k * k, k * k * k);
+            let v = (2.0 * k3 - 3.0 * k2 + 1.0) * a.v[0] + (k3 - 2.0 * k2 + k) * m0 + (3.0 * k2 - 2.0 * k3) * b.v[0] + (k3 - k2) * m1;
+            let d = (6.0 * k2 - 6.0 * k) * a.v[0] + (3.0 * k2 - 4.0 * k + 1.0) * m0 + (6.0 * k - 6.0 * k2) * b.v[0] + (3.0 * k2 - 2.0 * k) * m1;
+            (v, d / len)
+        }
+    }
+}
+
+/// A move split by axis (`InterpTrackMoveAxis`, the move's `SubTracks`): one curve of its three
+/// axes' (a key wherever one of them has one).
+fn joined(axes: [Vec<crate::format::KCurvePoint>; 3]) -> Vec<crate::format::KCurvePoint> {
+    let mut times: Vec<(f32, u8)> = axes.iter().flatten().map(|p| (p.t, p.mode)).collect();
+    times.sort_by(|a, b| a.0.total_cmp(&b.0));
+    times.dedup_by(|a, b| {
+        let same = (a.0 - b.0).abs() < 1e-4;
+        if same {
+            b.1 = b.1.max(a.1.min(1)).min(if a.1 == 2 || b.1 == 2 { 2 } else { 1 });
+        }
+        same
+    });
+    times
+        .into_iter()
+        .map(|(t, mode)| {
+            let at = [0, 1, 2].map(|i| curve_at(&axes[i], t));
+            let (v, d) = (at.map(|a| a.0), at.map(|a| a.1));
+            crate::format::KCurvePoint { t, v, arrive: d, leave: d, mode }
+        })
+        .collect()
+}
+
 fn cook_matinee(pkg: &Package, idata: &Props, voices: &HashMap<[u32; 4], Vec<String>>, texts: &HashMap<[u32; 4], String>) -> Option<crate::format::KMatinee> {
+    cook_matinee_as(pkg, idata, voices, texts, false)
+}
+
+/// An animation track's weight, where it has any but all of it throughout.
+fn anim_weight(pkg: &Package, tp: &Props) -> Option<crate::format::KTrack> {
+    let points = curve(pkg, tp, "FloatTrack");
+    points.iter().any(|p| (p.v[0] - 1.0).abs() > 1e-3).then_some(crate::format::KTrack::AnimWeight(points))
+}
+
+fn cook_matinee_as(pkg: &Package, idata: &Props, voices: &HashMap<[u32; 4], Vec<String>>, texts: &HashMap<[u32; 4], String>, before: bool) -> Option<crate::format::KMatinee> {
     use crate::format::{KInterpGroup, KMatinee, KTrack};
     let md = idata.object("m_Data").filter(|o| *o > 0).and_then(|d| read_props(pkg, d));
     let groups_of = |p: &Props| -> Vec<i32> {
@@ -1433,11 +1516,74 @@ fn cook_matinee(pkg: &Package, idata: &Props, voices: &HashMap<[u32; 4], Vec<Str
             }
             let keys = |arr: &str| struct_array(pkg, &tp, arr);
             match pkg.class_name(t).as_str() {
-                "InterpTrackMove" => group.tracks.push(KTrack::Move {
-                    pos: curve(pkg, &tp, "PosTrack"),
-                    rot: curve(pkg, &tp, "EulerTrack"),
-                    relative: !matches!(tp.get("MoveFrame"), Some(Value::Enum(f)) if f == "IMF_World"),
-                }),
+                "InterpTrackMove" => {
+                    let (mut pos, mut rot) = (curve(pkg, &tp, "PosTrack"), curve(pkg, &tp, "EulerTrack"));
+                    // (split by axis: each its own curve)
+                    let split: Vec<(String, Vec<crate::format::KCurvePoint>)> = obj_list(pkg, &tp, "SubTracks")
+                        .into_iter()
+                        .filter(|s| *s > 0 && !before && pkg.class_name(*s) == "InterpTrackMoveAxis")
+                        .filter_map(|s| read_props(pkg, s))
+                        .map(|p| (str_of(&p, "MoveAxis"), curve(pkg, &p, "FloatTrack")))
+                        .collect();
+                    if split.iter().any(|(_, c)| !c.is_empty()) {
+                        // (the first axis is the enum's default, left unsaid)
+                        let axis = |n: &str| split.iter().find(|(a, _)| a.ends_with(n) || (n == "TranslationX" && a.is_empty())).map(|(_, c)| c.clone()).unwrap_or_default();
+                        pos = joined([axis("TranslationX"), axis("TranslationY"), axis("TranslationZ")]);
+                        rot = joined([axis("RotationX"), axis("RotationY"), axis("RotationZ")]);
+                    }
+                    group.tracks.push(KTrack::Move { pos, rot, relative: !matches!(tp.get("MoveFrame"), Some(Value::Enum(f)) if f == "IMF_World") });
+                }
+                "InterpTrackSlomo" if !before => m.slomo = curve(pkg, &tp, "FloatTrack"),
+                "DisInterpTrackAllowPlayerLook" if !before => group.tracks.push(KTrack::Look(
+                    keys("m_TrackLookAngleKeys")
+                        .iter()
+                        .map(|k| {
+                            let p = k.object("m_pProperties").filter(|o| *o > 0).and_then(|o| read_props(pkg, o)).unwrap_or_default();
+                            (k.float("m_fKeyStartTime").unwrap_or(0.0), ["m_fYaw_Min", "m_fYaw_Max", "m_fPitch_Min", "m_fPitch_Max"].map(|n| p.float(n).unwrap_or(0.0)))
+                        })
+                        .collect(),
+                )),
+                "InterpTrackAIControl" if !before => group.tracks.push(KTrack::AiControl(
+                    keys("m_AIControlKeys")
+                        .iter()
+                        .map(|k| {
+                            let props = k.object("Properties").filter(|o| *o > 0);
+                            let p = props.and_then(|o| read_props(pkg, o)).unwrap_or_default();
+                            let cls = props.map(|o| pkg.class_name(o)).unwrap_or_default();
+                            // (`EAICKBI_Equiped` / `_NotEquiped`, `EAICKBS_Combat` / `_Relaxed`; the
+                            // rest leaves it as it is)
+                            let held = |n: &str| match str_of(&p, n).as_str() {
+                                "EAICKBI_Equiped" => Some(true),
+                                "EAICKBI_NotEquiped" => Some(false),
+                                _ => None,
+                            };
+                            let combat = match str_of(&p, "m_DesiredBodyStance").as_str() {
+                                "EAICKBS_Combat" => Some(true),
+                                "EAICKBS_Relaxed" => Some(false),
+                                _ => None,
+                            };
+                            let target = Some(str_of(&p, "m_TargetName"));
+                            let key = crate::format::KAiKey {
+                                primary: held("m_DesiredPrimaryItem"),
+                                secondary: held("m_DesiredSecondaryItem"),
+                                combat,
+                                aim: target.clone().filter(|_| cls.contains("NPCAim")),
+                                fire: target.filter(|_| cls.contains("NPCFire")),
+                            };
+                            (k.float("Time").unwrap_or(0.0), key)
+                        })
+                        .collect(),
+                )),
+                c @ ("InterpTrackFloatMaterialParam" | "InterpTrackVectorMaterialParam") if !before => {
+                    let vector = c == "InterpTrackVectorMaterialParam";
+                    let materials: Vec<String> = struct_array(pkg, &tp, "Materials").iter().filter_map(|x| x.object("TargetMaterial").filter(|o| *o != 0).map(|o| pkg.obj_path(o))).collect();
+                    let points = curve(pkg, &tp, if vector { "VectorTrack" } else { "FloatTrack" });
+                    if !materials.is_empty() && !points.is_empty() {
+                        group.tracks.push(KTrack::MatParam { materials, param: str_of(&tp, "ParamName"), points, vector });
+                    }
+                }
+                "InterpTrackColorProp" if !before => group.tracks.push(KTrack::Color { prop: str_of(&tp, "PropertyName"), points: curve(pkg, &tp, "VectorTrack") }),
+                "InterpTrackAkRTPC" if !before => group.tracks.push(KTrack::Rtpc { name: str_of(&tp, "Param"), points: curve(pkg, &tp, "FloatTrack") }),
                 "InterpTrackDirector" => {
                     for k in keys("CutTrack") {
                         m.cuts.push((k.float("Time").unwrap_or(0.0), str_of(&k, "TargetCamGroup")));
@@ -1508,6 +1654,7 @@ fn cook_matinee(pkg: &Package, idata: &Props, voices: &HashMap<[u32; 4], Vec<Str
                     if stretch.iter().any(|s| s.is_some()) {
                         group.tracks.push(KTrack::AnimStretch(stretch));
                     }
+                    group.tracks.extend(anim_weight(pkg, &tp));
                 }
                 "InterpTrackDialog" => group.tracks.push(KTrack::Dialog(
                     keys("DialogKeys")
@@ -1564,20 +1711,23 @@ fn cook_matinee(pkg: &Package, idata: &Props, voices: &HashMap<[u32; 4], Vec<Str
                         group.tracks.push(KTrack::Attach { target: str_of(&tp, "m_TargetName"), keys: list });
                     }
                 }
-                "InterpTrackAnimControl" => group.tracks.push(KTrack::Anim(
-                    keys("AnimSeqs")
-                        .iter()
-                        .map(|k| {
-                            (
-                                k.float("StartTime").unwrap_or(0.0),
-                                str_of(k, "AnimSeqName"),
-                                k.float("AnimStartOffset").unwrap_or(0.0),
-                                k.float("AnimPlayRate").unwrap_or(1.0),
-                                matches!(k.get("bLooping"), Some(Value::Bool(true))),
-                            )
-                        })
-                        .collect(),
-                )),
+                "InterpTrackAnimControl" => {
+                    group.tracks.push(KTrack::Anim(
+                        keys("AnimSeqs")
+                            .iter()
+                            .map(|k| {
+                                (
+                                    k.float("StartTime").unwrap_or(0.0),
+                                    str_of(k, "AnimSeqName"),
+                                    k.float("AnimStartOffset").unwrap_or(0.0),
+                                    k.float("AnimPlayRate").unwrap_or(1.0),
+                                    matches!(k.get("bLooping"), Some(Value::Bool(true))),
+                                )
+                            })
+                            .collect(),
+                    ));
+                    group.tracks.extend(anim_weight(pkg, &tp));
+                }
                 _ => {}
             }
         }
@@ -1601,7 +1751,8 @@ fn cook_matinee(pkg: &Package, idata: &Props, voices: &HashMap<[u32; 4], Vec<Str
                     KTrack::Locomotion(k) => k.iter().map(|k| k.0 + k.1).fold(0.0, f32::max),
                     KTrack::Attach { keys, .. } => keys.iter().map(|k| k.0).fold(0.0, f32::max),
                     KTrack::Pins(k) => k.iter().map(|k| k.0 + k.1).fold(0.0, f32::max),
-                    KTrack::AnimStretch(_) | KTrack::PinModes(_) => 0.0,
+                    KTrack::MatParam { points, vector: false, .. } => points.iter().map(|k| k.t).fold(0.0, f32::max),
+                    KTrack::AnimStretch(_) | KTrack::AnimWeight(_) | KTrack::PinModes(_) | KTrack::Look(_) | KTrack::AiControl(_) | KTrack::MatParam { .. } | KTrack::Color { .. } | KTrack::Rtpc { .. } => 0.0,
                 };
                 end = end.max(last);
             }

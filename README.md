@@ -40,6 +40,8 @@ cargo run --release -p dhtool -- cook-gamedata    # powers, charms, stores, text
 #  cook's from the level packages under DIR, `<name>.upk` or TFC Installer's `.upkBackup`)
 cargo run --release -p dhtool -- patch-dialogs DIR [map...]
 cargo run --release -p dhtool -- patch-post DIR [map...]     # the same for the level's grade
+cargo run --release -p dhtool -- patch-matinees DIR [map...] # the same for the scenes' tracks
+cargo run --release -p dhtool -- patch-anims DIR [map...]    # the same for clips on the wrong bones
 cargo run --release -p dhtool -- patch-barks DIR [map...]    # and the characters' barks
 cargo run --release -p dhtool -- patch-objectives DIR [map...]  # and the objectives' tasks
 cargo run --release -p dhtool -- patch-music DIR [map...]       # and the characters' fight music
@@ -2637,6 +2639,14 @@ fields no longer show their stand-in "WW" behind the title.
   then `DisBehaviorInteract`. (It had sent them to look about the spot instead: the Tower's
   servant, sent to the railing at the boat's arrival, began a citizen's stationary search, and
   the Tower's script ended the game: "You committed a capital offense".)
+  The character plays all of the scene's tracks at once (see the stack above): 1,058 of the
+  maps' 1,750 such scenes are a posture with gestures over it (a smoke, arms crossed, warming hands at a
+  fire, scratching a belly, a drink), and looks where the scene has it look. The scripts' own
+  playing of the scene (`ESAP_Distractor`), which has its props, effects and sounds, keeps to where
+  the character is in it, loop for loop. Before, the tracks each restarted the others' clips
+  every frame, so the character stood frozen in the first moment of one of them; the props ran
+  on by themselves, holding in their loop to the end; and its sounds were made twice.
+  `distract GROUP` (scripted runs) sends someone to the nearest distractor with such a prop.
   A passer-by may look at it instead (its component's `m_fChanceToLook`, calm or wary: the prison's
   guards glancing into the cells as they pass, 0.75; Boyle's guests, 0.2 / 0.6), one roll deciding
   between stopping and looking (the two chances over their sum where it passes 1, 0x00b83bb0 as
@@ -2861,6 +2871,16 @@ fields no longer show their stand-in "WW" behind the title.
   arms each time his head bobbed (`Outsider_Gesture_ArmsCrossed` under `Gesture_HeadBob_*`, over
   `Empty_Float_Low`), and Sokolov in The Knife of Dunwall's opening dropped his hand from his
   chest as his other arm moved. `DH_MATINEE_LOG` logs the clips stacked.
+  Each track shows as strongly as its own curve has it (its `FloatTrack`, the channel's weight,
+  as roshan's r614/blink research found; `KTrack::AnimWeight`), over the tracks before it and,
+  beneath them all, the character standing: a posture comes up over a quarter of a second, a
+  gesture rises over it and sinks away again, and where no track keys the legs the character
+  stands on its own. Before, the curves were passed by: the clip started last always
+  showed whole, gestures snapped on and off, and clips the scene had faded out went on
+  playing. 2,534 of the maps' 4,349 scenes carry such curves (`dhtool patch-matinees` gives
+  them to cooked maps). The sounds the stacked clips' notifies make are heard too (a
+  lighter's click). The Empress reads Corvo's letter, lowers it, bows her head and turns at "Wait,
+  where are the guards?".
   A character whose sets have no standing or walking of their own (The Brigmore Witches'
   Outsider, `DLC07_Pwn_Outsider`: `Npc_Outsider_empty_as` holds only his floats,
   `Empty_Float_Low` and `Empty_Float_1M`, beside his gestures) is now animated all the same,
@@ -2873,7 +2893,7 @@ fields no longer show their stand-in "WW" behind the title.
   party at Lady Boyle's, Lord Shaw and the guests at their scenes (`Posture_IdleLeft` with
   `Gesture_ArmCrossed`) stood in T-poses, and so did the scenes' people in most levels.
   The postures themselves now cook too: a clip with fewer joints than its set has tracks
-  (`Npc_EliteGuard_Postures_as`: 18 of 19, all but `Torso_jnt`, the last in Edge order) was
+  (`Npc_EliteGuard_Postures_as`: 18 of 19) was
   thrown out, though the joints it leaves keep the pose below, as roshan's r614/blink research
   found. The posture sets of the guards, the women, the weepers and the packs' characters
   lost such clips, so in 28 maps the scenes' standing and talking postures
@@ -2882,6 +2902,18 @@ fields no longer show their stand-in "WW" behind the title.
   whole campaign and both packs (`DH_MISSING_CLIP_LOG`), all clips the shipped sets don't hold
   (the packs' thugs' `DLC06_Npc_CityGuard_Postures` has 5 of its 24 postures, the witches have
   no `Posture_WallRight`): their characters keep their own stance under the scene's gestures.
+  Such a clip is now also put on the bones it was made for. A set's track list
+  (`TrackBoneNames`) grew as clips with more bones were added, the new ones at its end; a clip
+  from before has the first of the list only, laid out in the skeleton's order. The guards'
+  postures lack `root0_jnt`, `Posture_Crouch` `Torso_jnt` too, the packs' guards' 84 face clips
+  their root, Corvo's bare-handed walk, run, sprint, jump and crouch his two `sleeve` bones.
+  (Checked against the characters' standing clips: 0 degrees apart so, 10 to 12 a bone before.)
+  Before, the missing bones were taken for the skeleton's last ones, so each bone after the
+  first missing one played its neighbour's keys: a smoking thug's head hung upside down with
+  his legs in the air (`head_jnt` turned as the left thigh), and Corvo's left arm and fingers
+  were each a joint off as he walked with nothing in his hands. 37 of the game's sets hold such
+  clips (`dhtool animfit` lists them); `dhtool patch-anims DIR` puts cooked ones right (383
+  clips of 19 files).
   A scene's player group with a stage mark (`InterpGroupPlayer.m_StageMarkGroup`) blends Corvo
   onto it as it starts, facing its way, over `m_fTimeToBlendToStageMark` (0.2 s), and holds him
   there while it plays (`StatePlayerMasterSoiree`: movement disabled); one that carries him (a
@@ -2994,7 +3026,27 @@ fields no longer show their stand-in "WW" behind the title.
   the key's gait), turn them to face one another (`InterpTrackFaceTo`) and turn their heads to
   what they look at (`InterpTrackLookAt`), and hand them props (`InterpTrackAttachment`: a
   glass or cigarette rides the character's bone, smoke rides the cigarette, passengers ride
-  the boat). A camera carried so shoots from where its carrier's bone has it: the Outsider's
+  the boat). What a prop is held on may be a socket of the character's mesh (`RightHandWpn`,
+  `LeftHandWpn`, `Puke_Spit`: 1,375 of the maps' 1,737 attachments, near all of those to hands), its place on
+  the bone kept. Before, only bones were known and a prop held on a socket stayed where the level
+  had it, mostly out of sight: the Empress read a letter that wasn't there, nobody smoked,
+  drank, swept or dusted with anything in hand, and the Tower guard who carries a whale oil tank up to
+  the second floor's receptacle walked there empty-handed.
+  The rest of what a scene's tracks do now cooks and plays:
+  - How far Corvo may look (`DisInterpTrackAllowPlayerLook`, 124 scenes: yaw and pitch, each
+    way from the way the scene faces him): 20 degrees at the Empress's greeting, all round on
+    the boat to the Tower, not at all as the letter is read out. One looking past the limits as they
+    close is brought back within them. Before, he could turn his back on any of them. On
+    a boat he now also turns with it.
+  - What a character has in hand (`InterpTrackAIControl`, 47 scenes: `m_DesiredPrimaryItem`,
+    `m_DesiredSecondaryItem`), its sword or its pistol drawn or put away, and whom it fires at
+    (`Self`: Martin).
+  - Materials (`InterpTrackFloatMaterialParam` and its vector kind, 26 scenes: Brigmore's
+    painted void, Kingsparrow's storm), a fog's colour (`InterpTrackColorProp`: the sewers as Granny Rags'
+    lair opens), sound parameters (`InterpTrackAkRTPC`) and slow motion (`InterpTrackSlomo`: The
+    Brigmore Witches' opening, to a quarter over 1.5 s).
+  - Moves split by axis (`InterpTrackMoveAxis`), which had left their actor still.
+  A camera carried so shoots from where its carrier's bone has it: the Outsider's
   dream's shots come from its stand-in Corvo's `Camera_Socket`, looking up at the floating
   Outsider and down at the burning mark as his head turns (before, the shot stayed where the
   camera was placed, level with the Outsider's waist). The foreground group (the arms and what
@@ -4926,7 +4978,7 @@ Known outstanding gameplay gaps from source and original-data inspection:
 | --- | --- |
 | `crates/upk` | UE3 package reader: LZO/zlib chunks, name/import/export tables, tagged properties, static/skeletal meshes, textures (incl. `.tfc` bulk data) |
 | `crates/dhcook` | Cooker: levels and their streaming sublevels, materials and shaders, lightmaps, light volumes, NPC archetypes and factions, Kismet/Matinee, security devices, Wwise audio, Scaleform UI, game data |
-| `crates/dhtool` | CLI for cooking and inspecting packages (`cook`, `cook-all`, `cook-ui`, `cook-audio`, `cook-gamedata`, `patch-dialogs`, `patch-post`, `patch-barks`, `patch-objectives`, `patch-music`, `patch-locks`, `patch-gamedata`, `list`, `props`, `findprop`, `swfdump`, `mat`, `graph`, ...) |
+| `crates/dhtool` | CLI for cooking and inspecting packages (`cook`, `cook-all`, `cook-ui`, `cook-audio`, `cook-gamedata`, `patch-dialogs`, `patch-post`, `patch-barks`, `patch-objectives`, `patch-music`, `patch-locks`, `patch-gamedata`, `patch-usables`, `patch-pitch`, `patch-matinees`, `patch-anims`, `animfit`, `list`, `props`, `findprop`, `swfdump`, `mat`, `graph`, ...) |
 | `crates/game` | The Bevy game |
 
 ### Cache format (`./cache`)
