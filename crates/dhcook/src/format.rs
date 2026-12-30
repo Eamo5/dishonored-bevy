@@ -563,6 +563,19 @@ pub struct KInterpGroup {
     /// the animation sets its animations come from (`GroupAnimSets`, object paths)
     #[serde(default)]
     pub anim_sets: Vec<String>,
+    /// a character's group (`InterpGroupAI`)
+    #[serde(default)]
+    pub ai: bool,
+    /// its character taken from the scene leaves the rest at it (`CanInterruptMatinee` false)
+    #[serde(default)]
+    pub keeps: bool,
+    /// its character minds no blow while at it (`bDisableHitReact`)
+    #[serde(default)]
+    pub unhurt: bool,
+    /// what becomes of its actor when the scene breaks off: nothing (0), hidden (1,
+    /// `bHideOnInterrupt`: a cigarette, a cup), let fall (2, `bBecomeDynamicOnInterrupt`)
+    #[serde(default)]
+    pub left: u8,
 }
 
 /// A stretched scene key as `InterpTrackStretchAnimControl` plays it (0x00905740, as roshan's
@@ -688,8 +701,18 @@ pub enum KTrack {
     FaceTo(Vec<(f32, f32, String)>),
     /// a character walks to a target: (start, length, gait ("Walk", "Run"...), target)
     Locomotion(Vec<(f32, f32, String, String)>),
+    /// the ways of the `Locomotion` track before it, key for key: how far from its target it
+    /// stops (`m_fTargetStopDistance`, m), whether the scene waits for it to be there
+    /// (`WaitForGoalReached`)
+    LocoWays(Vec<(f32, bool)>),
     /// a character looks at a target: (start, length, target)
     LookAt(Vec<(f32, f32, String)>),
+    /// the ways of the `LookAt` track before it, key for key: with what (`m_LookAtInfluence`: 0
+    /// torso and head, 1 the head, 2 the eyes), how fast (`m_SpeedFactor`)
+    LookAtWays(Vec<(u8, f32)>),
+    /// a character's face plays facial animations (`InterpTrackFaceFX`: eyes closed asleep, or
+    /// dying): (start, name)
+    Face(Vec<(f32, String)>),
     /// the actor rides a bone of the target group's character: keys (time, attach (else
     /// detach), bone, offset (UE units), rotation (UE rotator))
     Attach { target: String, keys: Vec<(f32, bool, String, [f32; 3], [i32; 3])> },
@@ -710,7 +733,8 @@ pub enum KTrack {
     /// a material parameter (`InterpTrackFloatMaterialParam`, `..VectorMaterialParam`): the
     /// material instances' paths, its name, its curve (a float's in `v[0]`), whether a vector
     MatParam { materials: Vec<String>, param: String, points: Vec<KCurvePoint>, vector: bool },
-    /// a colour or vector property (`InterpTrackColorProp`: a fog's `LightColor`)
+    /// a colour or vector property (`InterpTrackColorProp`: a fog's `LightColor`;
+    /// `InterpTrackVectorProp`: an actor's `DrawScale3D`)
     Color { prop: String, points: Vec<KCurvePoint> },
     /// a game parameter of the sound's (`InterpTrackAkRTPC`)
     Rtpc { name: String, points: Vec<KCurvePoint> },
@@ -1144,6 +1168,10 @@ pub struct KActor {
     /// camera actors: field of view (degrees)
     #[serde(default)]
     pub fov: f32,
+    /// its `DrawScale3D`, where it has one: what a scene's own for it (`KTrack::Color`, a lift's
+    /// ropes paid out) is measured against
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<[f32; 3]>,
     /// a fog actor: its layer (`scene.fog_layers`)
     #[serde(default)]
     pub fog: Option<u32>,
@@ -1647,6 +1675,9 @@ pub struct NpcStats {
     /// how danger zones steer it, and the one its aim lays
     #[serde(default)]
     pub danger: NpcDanger,
+    /// its brain holds scenes above all else (`TweaksBehavior_Soiree_Comply`, `EAISlot_Comply`)
+    #[serde(default)]
+    pub scene_comply: bool,
     /// how its locomotion turns and speeds up
     #[serde(default)]
     pub loco: NpcLoco,

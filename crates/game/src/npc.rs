@@ -60,12 +60,12 @@ impl Plugin for NpcPlugin {
             .add_systems(Update, body_lights.before(npc_perception).run_if(in_state(GameState::InGame)))
             .add_systems(First, log_jumps.run_if(in_state(GameState::InGame)))
             .add_systems(Update, sticky_struck.before(npc_select_anim).run_if(in_state(GameState::InGame)))
-            .add_systems(Update, (npc_faces, scene_hands).after(npc_select_anim).before(npc_animate).run_if(in_state(GameState::InGame)))
+            .add_systems(Update, (npc_faces, scene_hands, scene_look_grids).after(npc_select_anim).before(npc_animate).run_if(in_state(GameState::InGame)))
             .add_systems(PostUpdate, model_details.run_if(in_state(GameState::InGame)))
             .add_systems(PostUpdate, log_jumps.after(bevy_rapier3d::plugin::PhysicsSet::Writeback).run_if(in_state(GameState::InGame)))
             .add_systems(
                 PostUpdate,
-                (scene_head_look, head_track, speaking_jaw).after(crate::anim::AnimPose).before(bevy::transform::TransformSystems::Propagate).run_if(in_state(GameState::InGame)),
+                (head_track, speaking_jaw).after(crate::anim::AnimPose).before(bevy::transform::TransformSystems::Propagate).run_if(in_state(GameState::InGame)),
             )
             .add_systems(
                 Update,
@@ -657,6 +657,8 @@ pub struct Arms {
     pub pacing: Option<dhcook::format::NpcPacing>,
     /// how danger zones steer it, and the one its aim lays (`danger`)
     pub danger: dhcook::format::NpcDanger,
+    /// its brain holds scenes above its fighting
+    pub scene_comply: bool,
     /// how its locomotion turns (`LocoTurn`)
     pub turning: LocoTurn,
     /// what it throws with its bare hand
@@ -672,7 +674,7 @@ pub struct Arms {
 
 impl Default for Arms {
     fn default() -> Self {
-        Arms { melee: 15.0, ranged: 20.0, accuracy: [0.35, 0.1], parry: [0.5, 0.25, 3.0], block_break: [0.3, 0.6], regen: [5.0, 5.0, 15.0], big_hit: 10.0, dodge: 0.0, grenades: Vec::new(), moves: Vec::new(), tunes: None, attract: None, fire: None, taunt: None, plague: None, whiskey: None, witch: None, saw: None, summon: None, vulnerable: [true; 2], responses: Vec::new(), pacing: None, danger: Default::default(), turning: LocoTurn::default(), throwing: None, outer_only: Vec::new(), outer_place: None, music: None }
+        Arms { melee: 15.0, ranged: 20.0, accuracy: [0.35, 0.1], parry: [0.5, 0.25, 3.0], block_break: [0.3, 0.6], regen: [5.0, 5.0, 15.0], big_hit: 10.0, dodge: 0.0, grenades: Vec::new(), moves: Vec::new(), tunes: None, attract: None, fire: None, taunt: None, plague: None, whiskey: None, witch: None, saw: None, summon: None, vulnerable: [true; 2], responses: Vec::new(), pacing: None, danger: Default::default(), scene_comply: false, turning: LocoTurn::default(), throwing: None, outer_only: Vec::new(), outer_place: None, music: None }
     }
 }
 
@@ -860,6 +862,7 @@ impl Arms {
         a.responses = st.responses.clone();
         a.pacing = st.pacing.clone();
         a.danger = st.danger.clone();
+        a.scene_comply = st.scene_comply;
         a.turning = LocoTurn::of(&st.loco);
         // (its outer pattern's place: the ideal reach of the move it names, a projectile's that of
         // its firearm, its bottle or its throw)
@@ -1996,31 +1999,38 @@ fn weeper_grab(
     }
 }
 
-/// A scene has the character look at something (`InterpTrackLookAt`): where, and how much.
-#[derive(Component)]
+/// A scene, a talk or the scripts have the character look at something (`InterpTrackLookAt`,
+/// `DisSeqAct_NPCTrackTarget`): where, or at whose head, how much, with what and how fast.
+#[derive(Component, Clone, Copy)]
 pub struct SceneLook {
     pub target: Vec3,
+    /// whose head (a spawner's character's, or `SceneLook::CORVO`'s); none: the place itself
+    pub who: Option<u32>,
     pub weight: f32,
+    /// torso and head (0), the head (1), or the eyes (2, which hardly turn it: our reading)
+    /// (`ELookAtInfluence`)
+    pub part: u8,
+    /// `m_SpeedFactor` (0: at once)
+    pub speed: f32,
 }
 
-/// The head turns to what the scene has the character look at, over its animation.
-fn scene_head_look(npcs: Query<(&Transform, &Npc, &NpcRig, &SceneLook)>, mut joints: Query<&mut Transform, (Without<Npc>, Without<SceneLook>)>) {
-    for (t, npc, rig, look) in &npcs {
-        let to = (look.target - (t.translation + Vec3::Y * 0.7)).with_y(0.0);
-        if to.length() < 0.1 {
-            continue;
-        }
-        let want = (-to.x).atan2(-to.z);
-        let yaw = ((want - npc.yaw + PI).rem_euclid(TAU) - PI).clamp(-1.3, 1.3) * look.weight.clamp(0.0, 1.0);
-        // most of it in the neck, the rest in the upper back
-        for (bone, share) in [(rig.idx.neck, 0.65), (rig.idx.spine[2], 0.35)] {
-            let Some(i) = bone else { continue };
-            let Some(&je) = rig.joints.get(i) else { continue };
-            let Ok(mut jt) = joints.get_mut(je) else { continue };
-            let p = rig.parent[i];
-            let pw = if p >= 0 { rig.bind_world[p as usize] } else { Quat::IDENTITY };
-            jt.rotation = pw.inverse() * Quat::from_rotation_y(yaw * share) * pw * jt.rotation;
-        }
+impl SceneLook {
+    pub const CORVO: u32 = u32::MAX;
+
+    pub fn at(target: Vec3) -> Self {
+        SceneLook { target, who: None, weight: 1.0, part: 0, speed: 0.5 }
+    }
+
+    pub fn on(who: u32, target: Vec3) -> Self {
+        SceneLook { who: Some(who), ..Self::at(target) }
+    }
+}
+
+/// Characters in scenes have their looks laid by their look-at grids too.
+fn scene_look_grids(mut npcs: Query<(&NpcAnim, &mut Animator, Option<&mut HeadTrack>), With<ScriptedAnim>>) {
+    for (st, mut anim, mut track) in &mut npcs {
+        let (clips, lib) = (st.clips.clone(), anim.lib.clone());
+        look_grids(&mut anim, &clips, &lib, 0.0, track.as_deref_mut());
     }
 }
 
@@ -2243,14 +2253,19 @@ fn head_track(
     mut commands: Commands,
     time: Res<Time>,
     player: Query<&Transform, With<crate::player::Player>>,
-    npcs: Query<(Entity, &Transform, &Npc, &NpcRig, Option<&mut HeadTrack>, (Has<crate::audio::Speaking>, Has<ForceLook>, Has<ScriptedAnim>, Option<&NpcAnim>), Option<&crate::anim::Animator>, Option<&mut LookAtSpot>), (Without<SceneLook>, Without<crate::player::Player>)>,
+    npcs: Query<(Entity, &Transform, &Npc, &NpcRig, Option<&mut HeadTrack>, (Has<crate::audio::Speaking>, Has<ForceLook>, Has<ScriptedAnim>, Option<&NpcAnim>, Option<&SceneLook>), Option<&crate::anim::Animator>, Option<&mut LookAtSpot>), Without<crate::player::Player>>,
     mut joints: Query<&mut Transform, (Without<Npc>, Without<crate::player::Player>)>,
+    globals: Query<&GlobalTransform>,
 ) {
     let Ok(pt) = player.single() else { return };
     let dt = time.delta_secs();
     let eye = pt.translation + Vec3::Y * 0.6;
     let mut npcs = npcs;
-    for (e, t, npc, rig, track, (speaking, forced, scripted, st), anim, spot) in &mut npcs {
+    // (where a head is, above its neck: Emily's lower than those she talks with)
+    let head_of = |rig: &NpcRig| rig.idx.neck.and_then(|i| rig.joints.get(i)).and_then(|j| globals.get(*j).ok()).map(|g| g.translation() + Vec3::Y * 0.12);
+    let asked: std::collections::HashSet<u32> = npcs.iter().filter_map(|n| n.5 .4.and_then(|l| l.who)).collect();
+    let heads: std::collections::HashMap<u32, Vec3> = npcs.iter().filter(|n| asked.contains(&n.2.spawner)).filter_map(|n| Some((n.2.spawner, head_of(n.3)?))).collect();
+    for (e, t, npc, rig, track, (speaking, forced, scripted, st, look), anim, spot) in &mut npcs {
         let Some(mut track) = track else {
             commands.entity(e).try_insert(HeadTrack::default());
             continue;
@@ -2260,7 +2275,7 @@ fn head_track(
         if anim.is_none_or(|a| a.frozen) {
             continue;
         }
-        let head = t.translation + Vec3::Y * 0.75;
+        let head = head_of(rig).filter(|h| look.is_some() && h.distance(t.translation) < 2.0).unwrap_or(t.translation + Vec3::Y * 0.75);
         // (a distractor holding its eye as it passes: that spot, for its time or while near)
         let spot = match spot {
             Some(mut s) => {
@@ -2277,7 +2292,13 @@ fn head_track(
             }
             None => None,
         };
-        let to = spot.unwrap_or(eye) - head;
+        // (a scene's, a talk's or the scripts' look goes before)
+        let given = look.map(|l| match l.who {
+            Some(SceneLook::CORVO) => eye,
+            Some(s) => heads.get(&s).copied().unwrap_or(l.target + Vec3::Y * 0.6),
+            None => l.target,
+        });
+        let to = given.or(spot).unwrap_or(eye) - head;
         let flat = to.with_y(0.0).length();
         let yaw = ((-to.x).atan2(-to.z) - npc.yaw + PI).rem_euclid(TAU) - PI;
         let near = flat < 6.0;
@@ -2314,12 +2335,17 @@ fn head_track(
                 .min(),
             _ => None,
         };
-        let wants = !npc.is_down()
+        let wants = if look.is_some() || scripted {
+            // (not straight behind it)
+            look.is_some_and(|l| l.weight > 0.0) && !npc.is_down() && flat > 0.1 && yaw.abs() < 2.6
+        } else {
+            !npc.is_down()
             && look_off.is_none_or(|f| f >= 2)
             && npc.mode != Mode::Combat
             && flat > 0.3
             && yaw.abs() < LOOK_YAW
-            && (spot.is_some() || (npc.attn_level == 1 && (npc.sees_player || npc.last_seen.is_some())) || (speaking && near) || forced || npc.warn.is_some() || gazing);
+            && (spot.is_some() || (npc.attn_level == 1 && (npc.sees_player || npc.last_seen.is_some())) || (speaking && near) || forced || npc.warn.is_some() || gazing)
+        };
         // nothing holding its eye, a patrolling or searching character looks about (its pattern:
         // a patrol's, or a search's with its sword drawn or not), near enough to be seen doing it
         let pattern = match npc.mode {
@@ -2330,13 +2356,19 @@ fn head_track(
             _ => None,
         };
         let rate = 4.0 * dt;
-        track.weight = if wants || pattern.is_some() { (track.weight + rate).min(1.0) } else { (track.weight - rate).max(0.0) };
-        let torso_off = look_off == Some(2);
+        let full = look.filter(|_| wants).map_or(1.0, |l| l.weight.clamp(0.0, 1.0) * if l.part == 2 { 0.25 } else { 1.0 });
+        track.weight = if wants || pattern.is_some() { track.weight + (full - track.weight).clamp(-rate, rate) } else { (track.weight - rate).max(0.0) };
+        let torso_off = look_off == Some(2) || look.is_some_and(|l| l.part > 0);
         if wants {
             track.idle = None;
             track.torso = if torso_off { (track.torso - rate).max(0.0) } else { (track.torso + rate).min(1.0) };
+            let yaw = if look.is_some() { yaw.clamp(-1.3, 1.3) } else { yaw };
             let pitch = to.y.atan2(flat).clamp(-LOOK_DOWN, LOOK_UP);
-            let k = (8.0 * dt).min(1.0);
+            // (`m_SpeedFactor`: 0.5 our own pace, faster and slower as it says, at once at 0)
+            let k = match look.map(|l| l.speed) {
+                Some(s) if s <= 0.0 => 1.0,
+                s => (16.0 * s.unwrap_or(0.5) * dt).min(1.0),
+            };
             track.yaw += (yaw - track.yaw) * k;
             track.pitch += (pitch - track.pitch) * k;
         } else if let Some(p) = pattern {
@@ -4432,7 +4464,7 @@ pub(crate) fn npc_perception(
     possession: Res<crate::possession::Possession>,
     mut found: Local<std::collections::HashSet<Entity>>,
     (froms, mut events, swarms): (Query<&FromSpawner>, MessageWriter<crate::interact::Interaction>, Query<(&Transform, &crate::swarm::Swarm), Without<Npc>>),
-    (level, pvis, settings, notarget, overrides): (Option<Res<LevelInfo>>, Res<crate::stealth::PlayerVisibility>, Res<crate::settings::Settings>, Option<Res<crate::script::NoTarget>>, Option<Res<crate::script_world::SpawnerOverrides>>),
+    (level, pvis, settings, notarget, overrides, cine): (Option<Res<LevelInfo>>, Res<crate::stealth::PlayerVisibility>, Res<crate::settings::Settings>, Option<Res<crate::script::NoTarget>>, Option<Res<crate::script_world::SpawnerOverrides>>, Option<Res<crate::script_world::Cinematic>>),
     (body_lights, carry, handled, heads, walled_dead): (Query<&BodyLight>, Res<crate::carry::Carry>, Res<HandledBodies>, Query<&HeadTrack>, Query<(), With<Electrocuted>>),
 ) {
     // (a death the scripts have the onlooker ignore, `DisSeqAct_SetIgnoreDeath`)
@@ -4685,7 +4717,9 @@ pub(crate) fn npc_perception(
                     }
                 }
             }
-            if visible && npc.hostile() {
+            // (a cinematic holding Corvo starts no fight with him: Havelock on the lighthouse's
+            // jib, his enemy till Emily is in his arms, would never get to hold her)
+            if visible && npc.hostile() && !cine.as_ref().is_some_and(|c| c.on) {
                 if npc.attn_level >= 4 && npc.alert != Alert::Combat {
                     npc.alert = Alert::Combat;
                     npc.set_mode(Mode::Combat);
@@ -5009,8 +5043,8 @@ fn attention_look(mut commands: Commands, npcs: Query<(Entity, &Npc, Has<AttnLoo
     for (e, npc, mine, look, scripted) in &npcs {
         let want = npc.attn_level >= 1 && npc.alert != Alert::Combat && !npc.is_down() && !scripted && npc.last_seen.is_some();
         if want && (mine || !look) {
-            let target = npc.last_seen.unwrap_or_default();
-            commands.entity(e).try_insert((AttnLook, SceneLook { target, weight: 1.0 }));
+            let target = npc.last_seen.unwrap_or_default() + Vec3::Y * 0.6;
+            commands.entity(e).try_insert((AttnLook, SceneLook::at(target)));
         } else if !want && mine {
             commands.entity(e).try_remove::<(AttnLook, SceneLook)>();
         }

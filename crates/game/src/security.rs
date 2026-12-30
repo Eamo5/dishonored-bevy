@@ -731,7 +731,7 @@ fn setup(
         };
         if let Some((label, name)) = label {
             commands.spawn((
-                Usable { actor: SECURITY_USABLE + i as u32, label: label.into(), name: name.into() },
+                Usable { actor: SECURITY_USABLE + i as u32, label: label.into(), name: name.into(), trigger: None },
                 Transform::from_translation(Vec3::from(s.position) + Vec3::Y * 0.3),
                 DespawnOnExit(GameState::InGame),
             ));

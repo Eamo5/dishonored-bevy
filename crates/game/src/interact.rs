@@ -387,6 +387,9 @@ pub struct Usable {
     /// what it does (the prompt's verb) and its name above it
     pub label: String,
     pub name: String,
+    /// a trigger's (`SeqEvent_Used`): from how far (`InteractDistance`, m), and only while its
+    /// event and its touch are on
+    pub trigger: Option<f32>,
 }
 
 /// A scripted usable's mesh in the world (its bounds, level space): it is used with the
@@ -900,6 +903,11 @@ fn find_focus(
                 continue;
             }
         }
+        // (a trigger: "Catch Emily" only as she hangs there, and from as far as it says)
+        if u.trigger.is_some() && !vm.as_ref().is_some_and(|v| v.trigger_on(u.actor)) {
+            continue;
+        }
+        let reach = u.trigger.map_or(USE_REACH, |r| r.max(USE_REACH));
         let to = t.translation - eye;
         let d = to.length();
         // (one with a mesh: the crosshair on it, nothing before it; else its place ahead)
@@ -926,7 +934,8 @@ fn find_focus(
             } else {
                 // (a place: its trigger's cylinder's width beside the crosshair, or, close by, ahead)
                 let c = to.normalize_or_zero().dot(fwd);
-                if d > USE_REACH || beside(to, fwd) > 0.4 + USE_WIDE && (c < 0.8 || d > 2.0) || blocked(to) {
+                // (one farther off is another's body, which hides it: no wall between is asked)
+                if d > reach || beside(to, fwd) > 0.4 + USE_WIDE && (c < 0.8 || d > 2.0) || reach <= USE_REACH && blocked(to) {
                     continue;
                 }
                 d * (2.0 - c) + 0.1
@@ -1210,12 +1219,9 @@ pub fn use_focus(
                     stats.sheathed = false;
                     stats.sheath_at_once = false;
                 } else if w.contains("crossbow") {
-                    stats.weapons = true;
-                    stats.no_crossbow = false;
-                } else if !stats.weapons {
-                    stats.weapons = true;
-                    stats.no_crossbow = true;
-                    stats.no_heart = true;
+                    stats.set_weapon(crate::powers::Power::Crossbow, true);
+                } else if !data.is_daud() {
+                    stats.set_weapon(crate::powers::Power::Pistol, true);
                 }
                 let icon = if w.contains("sword") {
                     Some(if w.contains("elite") || w.contains("city") { "City_Sword_Small" } else if w.contains("overseer") { "Overseer_sabre_Small" } else if w.contains("assassin") { "Assassins_Sword_Small" } else if w.contains("thug") { "ThugSword_Small" } else { "CorvoSword_Small" })

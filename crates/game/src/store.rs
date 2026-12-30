@@ -83,7 +83,7 @@ fn purchase(stats: &mut PlayerStats, attrs: &crate::gamedata::Attrs, it: &StoreI
         }
         "Rune_twk" => stats.runes += q,
         "" => {}
-        id if is_upgrade(id) => stats.upgrades.push(id.to_string()),
+        id if is_upgrade(id) => stats.add_upgrade(id),
         id if id.starts_with("BP_") => {
             let base = id.trim_end_matches("_twk");
             stats.upgrades.push(format!("{base}_AbsItm"));

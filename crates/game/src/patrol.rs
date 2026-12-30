@@ -462,7 +462,7 @@ fn watch_look(mut commands: Commands, npcs: Query<(Entity, &Npc, Has<WatchLook>,
         let want = npc.patrol.look.filter(|_| npc.mode == Mode::Patrol && !busy && !scripted && !npc.is_down());
         match want {
             Some(target) if mine || !look => {
-                commands.entity(e).try_insert((WatchLook, crate::npc::SceneLook { target, weight: 1.0 }));
+                commands.entity(e).try_insert((WatchLook, crate::npc::SceneLook::at(target)));
             }
             None if mine => {
                 commands.entity(e).try_remove::<(WatchLook, crate::npc::SceneLook)>();

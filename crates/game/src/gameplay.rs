@@ -448,9 +448,48 @@ pub struct Stash {
     pub health_elixirs: u32,
     pub mana_elixirs: u32,
     pub upgrades: Vec<String>,
+    /// his sword, pistol, crossbow and Heart
+    #[serde(default)]
+    pub weapons: [bool; 4],
+    #[serde(default)]
+    pub coins: u32,
+    #[serde(default)]
+    pub runes: u32,
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 impl PlayerStats {
+    /// An upgrade his: with the pistol's and its explosive bullets' comes Corvo's pistol, where
+    /// he hasn't one (`m_pAddItemIfMissing`).
+    pub fn add_upgrade(&mut self, id: &str) {
+        if matches!(id, "Twk_Upgrade_Pistol" | "Twk_Upgrade_Gun_Explosive") {
+            self.set_weapon(crate::powers::Power::Pistol, true);
+        }
+        if !self.upgrades.iter().any(|u| u == id) {
+            self.upgrades.push(id.to_string());
+        }
+    }
+
+    /// The left hand's own weapons he has: pistol, crossbow, Heart.
+    fn weapons_had(&self) -> [bool; 3] {
+        [!self.no_pistol, !self.no_crossbow, !self.no_heart].map(|has| self.weapons && has)
+    }
+
+    /// The pistol, crossbow or Heart given him or taken.
+    pub fn set_weapon(&mut self, weapon: crate::powers::Power, has: bool) {
+        use crate::powers::Power;
+        let mut had = self.weapons_had();
+        match weapon {
+            Power::Pistol => had[0] = has,
+            Power::Crossbow => had[1] = has,
+            Power::Heart => had[2] = has,
+            _ => return,
+        }
+        self.weapons = had.contains(&true);
+        [self.no_pistol, self.no_crossbow, self.no_heart] = had.map(|h| !h);
+    }
+
     /// Food has a per-item health value; Healthy Appetite adds its attribute bonus.
     pub fn eat_food(&mut self, base: f32, bonus: f32) {
         self.health = (self.health + (base + bonus).max(0.0)).min(self.max_health);
@@ -504,10 +543,23 @@ impl PlayerStats {
         }
     }
 
-    /// The scripts put his things away (`DisSeqAct_BackupAndClearInventory`) or give them back
+    /// The scripts put his things away (`DisSeqAct_BackupAndClearInventory`: all but his powers,
+    /// his charms and what the op keeps) or give them back
     /// (`DisSeqAct_RestoreInventoryFromBackup`: added to what he got meanwhile).
-    pub fn stash(&mut self, put_away: bool, upgrades: bool, data: &crate::gamedata::Data, difficulty: u8) {
-        if put_away {
+    pub fn stash(&mut self, op: &crate::kismet::InventoryOp, data: &crate::gamedata::Data, difficulty: u8) {
+        use crate::powers::Power;
+        if op.put_away {
+            let keep = |id: &str| op.keep.iter().any(|k| k.eq_ignore_ascii_case(id));
+            let [pistol, crossbow, heart] = self.weapons_had();
+            let heart = heart && !op.keep.iter().any(|k| k.contains("Inv_Heart"));
+            for (w, had) in [(Power::Pistol, pistol), (Power::Crossbow, crossbow), (Power::Heart, heart)] {
+                if had {
+                    self.set_weapon(w, false);
+                }
+            }
+            let sword = !std::mem::replace(&mut self.unarmed, true);
+            let (kept, upgrades) = if op.upgrades { std::mem::take(&mut self.upgrades).into_iter().partition(|u| keep(u)) } else { (std::mem::take(&mut self.upgrades), Vec::new()) };
+            self.upgrades = kept;
             let s = Stash {
                 items: std::mem::take(&mut self.items),
                 bullets: std::mem::take(&mut self.bullets),
@@ -515,9 +567,19 @@ impl PlayerStats {
                 sleep_darts: std::mem::take(&mut self.sleep_darts),
                 health_elixirs: std::mem::take(&mut self.health_elixirs),
                 mana_elixirs: std::mem::take(&mut self.mana_elixirs),
-                upgrades: if upgrades { std::mem::take(&mut self.upgrades) } else { Vec::new() },
+                upgrades,
+                weapons: [sword, pistol, crossbow, heart],
+                coins: if keep("Coins_AbsItm") { 0 } else { std::mem::take(&mut self.coins) },
+                runes: if keep("Rune_AbsItm") { 0 } else { std::mem::take(&mut self.runes) },
+                notes: if op.keep_notes { Vec::new() } else { std::mem::take(&mut self.notes) },
             };
             if let Some(old) = &mut self.stash {
+                for (a, b) in old.weapons.iter_mut().zip(s.weapons) {
+                    *a |= b;
+                }
+                old.coins = old.coins.saturating_add(s.coins);
+                old.runes = old.runes.saturating_add(s.runes);
+                old.notes.extend(s.notes);
                 for (k, n) in s.items {
                     let count = old.items.entry(k).or_default();
                     *count = count.saturating_add(n);
@@ -534,6 +596,23 @@ impl PlayerStats {
                 self.stash = Some(s);
             }
         } else if let Some(s) = self.stash.take() {
+            if s.weapons[0] {
+                self.unarmed = false;
+            }
+            for (w, had) in [Power::Pistol, Power::Crossbow, Power::Heart].into_iter().zip(&s.weapons[1..]) {
+                if *had {
+                    self.set_weapon(w, true);
+                }
+            }
+            self.coins = self.coins.saturating_add(s.coins);
+            self.runes = self.runes.saturating_add(s.runes);
+            // (the older first)
+            let newer = std::mem::replace(&mut self.notes, s.notes);
+            for n in newer {
+                if !self.notes.contains(&n) {
+                    self.notes.push(n);
+                }
+            }
             // Restore upgrades first: the recovered pouch/quiver determines how
             // much of the returned ammunition fits alongside newly found gear.
             for u in s.upgrades {
@@ -588,16 +667,17 @@ mod inventory_tests {
         stats.items.insert(crate::gadgets::GRENADES.into(), 4);
         stats.items.insert("MissionItem".into(), 1);
         stats.upgrades.push("Pouch".into());
-        stats.stash(true, true, &data, 0);
+        let away = crate::kismet::InventoryOp { put_away: true, upgrades: true, ..default() };
+        stats.stash(&away, &data, 0);
         assert_eq!(stats.bullets, 0);
         assert!(stats.upgrades.is_empty());
         stats.bullets = 2;
-        stats.stash(true, true, &data, 0);
+        stats.stash(&away, &data, 0);
         let mut stats: PlayerStats = serde_json::from_slice(&serde_json::to_vec(&stats).unwrap()).unwrap();
         stats.bullets = 5;
         stats.health_elixirs = 5;
         stats.items.insert(crate::gadgets::GRENADES.into(), 3);
-        stats.stash(false, true, &data, 0);
+        stats.stash(&default(), &data, 0);
         assert_eq!(stats.bullets, 20);
         assert_eq!(stats.health_elixirs, 10);
         assert_eq!(stats.items[crate::gadgets::GRENADES], 5);
@@ -605,9 +685,45 @@ mod inventory_tests {
         assert_eq!(stats.upgrades, vec!["Pouch"]);
         assert!(stats.stash.is_none());
         stats.bullets -= 1;
-        stats.stash(false, true, &data, 0);
+        stats.stash(&default(), &data, 0);
         assert_eq!(stats.bullets, 19);
         assert_eq!(stats.items["MissionItem"], 1);
+    }
+
+    /// Taken by the Whalers, Corvo has the Heart, his runes and his armour alone; his things back
+    /// are his again, with what he found meanwhile.
+    #[test]
+    fn captured_he_keeps_what_the_scripts_name() {
+        use crate::powers::Power;
+        let data = crate::gamedata::Data::default();
+        let mut s = PlayerStats { coins: 300, runes: 4, notes: vec!["Letter".into()], ..default() };
+        for w in [Power::Pistol, Power::Crossbow, Power::Heart] {
+            s.set_weapon(w, true);
+        }
+        s.upgrades = vec!["Twk_Upgrade_Armor".into(), "Twk_Upgrade_Crossbow_Range".into()];
+        let keep = ["Rune_AbsItm", "Twk_Inv_HeartCorvo", "Twk_Upgrade_Armor"].map(str::to_string).to_vec();
+        s.stash(&crate::kismet::InventoryOp { put_away: true, upgrades: true, keep, keep_notes: true }, &data, 0);
+        assert!(s.unarmed && Power::Heart.owned(&s) && !Power::Pistol.owned(&s) && !Power::Crossbow.owned(&s));
+        assert_eq!((s.coins, s.runes, s.notes.len()), (0, 4, 1));
+        assert_eq!(s.upgrades, ["Twk_Upgrade_Armor"]);
+        s.coins = 25;
+        s.stash(&default(), &data, 0);
+        assert!(!s.unarmed && Power::Heart.owned(&s) && Power::Pistol.owned(&s) && Power::Crossbow.owned(&s));
+        assert_eq!((s.coins, s.runes), (325, 4));
+        assert!(s.upgrades.iter().any(|u| u == "Twk_Upgrade_Crossbow_Range"));
+    }
+
+    /// The pistol comes with "Corvo's Pistol" bought, or found; the crossbow given is no pistol.
+    #[test]
+    fn the_pistol_is_only_his_once_had() {
+        use crate::powers::Power;
+        let mut s = PlayerStats { weapons: false, ..default() };
+        s.set_weapon(Power::Crossbow, true);
+        assert!(Power::Crossbow.owned(&s) && !Power::Pistol.owned(&s) && !Power::Heart.owned(&s));
+        s.add_upgrade("Twk_Upgrade_Pistol");
+        assert!(Power::Pistol.owned(&s) && Power::Crossbow.owned(&s));
+        s.set_weapon(Power::Crossbow, false);
+        assert!(Power::Pistol.owned(&s) && !Power::Crossbow.owned(&s));
     }
 }
 

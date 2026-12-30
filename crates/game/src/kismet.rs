@@ -51,12 +51,14 @@ fn drop_start_effects(mut vm: ResMut<Vm>, pending: Option<Res<crate::save::Pendi
 /// trigger by Brigmore's gallery painting, moved there from the studio as the lantern is taken;
 /// before, it stayed in the studio and the painting could not be lit).
 fn moved_usables(vm: Res<Vm>, mut usables: Query<(&Usable, &mut Transform), Without<crate::interact::UsableBounds>>) {
-    if vm.moved.is_empty() {
+    if vm.moved.is_empty() && vm.touch_follow.is_empty() {
         return;
     }
     for (u, mut t) in &mut usables {
-        if let Some(p) = vm.moved.get(&u.actor) {
-            let want = *p + Vec3::Y * 0.2;
+        // (or hung on a character, `SeqAct_AttachToActor`: Emily's, to be caught by)
+        let carried = vm.touch_follow.get(&u.actor).and_then(|(s, from)| Some(Vec3::from(vm.g.actors.get(u.actor as usize)?.position) + *vm.npc_pos.get(s)? - (*from)?));
+        if let Some(p) = carried.or_else(|| vm.moved.get(&u.actor).copied()) {
+            let want = p + Vec3::Y * 0.2;
             if t.translation != want {
                 t.translation = want;
             }
@@ -471,6 +473,58 @@ mod flow_tests {
             vm.tick(0.1);
         }
         assert!(vm.queue.iter().any(|q| q.0 == 1), "let go, it plays out");
+    }
+
+    /// A scene goes on while its characters only notice something, and breaks off as one fights,
+    /// is struck (unless it minds no blow) or falls; one of low priority at less, one whose brain
+    /// holds scenes above its fighting at nothing but being taken; one down, it never begins.
+    #[test]
+    fn a_scene_breaks_off_for_what_its_priority_gives_way_to() {
+        use dhcook::format::{KActor, KInterpGroup, KLink, KMatinee, KVar};
+        let make = |low: bool, unhurt: bool, keeps: bool| {
+            let mut g = Graph::default();
+            let outputs = ["Completed", "Reversed", "Interrupted", "Stopped", "Started"];
+            let mut props = std::collections::BTreeMap::new();
+            if low {
+                props.insert("m_AIBehaviorPriority".to_string(), KVal::Str("ESAP_LowPriority".into()));
+            }
+            g.ops.push(KOp {
+                class: "SeqAct_Interp".into(),
+                inputs: vec![KInput { desc: "Play".into(), ..Default::default() }],
+                outputs: outputs.iter().enumerate().map(|(i, d)| KOutput { desc: d.to_string(), links: vec![(1 + i as u32, 0, 0.0)], linked: None }).collect(),
+                vars: vec![KLink { desc: "Data".into(), vars: vec![0], write: false }, KLink { desc: "Guard".into(), vars: vec![1], write: false }],
+                props,
+                ..Default::default()
+            });
+            for _ in 0..5 {
+                g.ops.push(KOp { class: "SeqAct_Log".into(), ..Default::default() });
+            }
+            g.vars.push(KVar { class: "InterpData".into(), props: [("InterpLength".to_string(), KVal::Float(30.0)), ("Matinee".to_string(), KVal::Int(0))].into_iter().collect(), ..Default::default() });
+            g.vars.push(KVar { class: "SeqVar_Object".into(), props: [("ObjValue".to_string(), KVal::Actor(0))].into_iter().collect(), ..Default::default() });
+            g.actors.push(KActor { spawner: Some(0), ..Default::default() });
+            g.matinees.push(KMatinee { length: 30.0, groups: vec![KInterpGroup { name: "Guard".into(), ai: true, unhurt, keeps, ..Default::default() }], ..Default::default() });
+            Vm::new(Arc::new(g), &[])
+        };
+        let broken = |low: bool, unhurt: bool, keeps: bool, call: Call| {
+            let mut vm = make(low, unhurt, keeps);
+            vm.exec(0, 0);
+            vm.tick(0.1);
+            vm.queue.clear();
+            vm.calls.insert(0, call);
+            vm.tick(0.1);
+            vm.queue.iter().any(|q| q.0 == 3)
+        };
+        let at = |slot: u8| Call { slot, ..Default::default() };
+        let (reels, taken) = (Call { reels: true, ..Default::default() }, Call { taken: true, comply: true, ..Default::default() });
+        assert!(!broken(false, false, false, at(3)) && broken(false, false, false, at(5)));
+        assert!(broken(true, false, false, at(3)) && !broken(true, false, false, at(0)));
+        assert!(!broken(false, false, false, Call { comply: true, ..at(11) }));
+        assert!(broken(false, false, false, reels) && !broken(false, true, false, reels));
+        assert!(broken(false, true, false, taken) && !broken(false, true, true, taken));
+        let mut vm = make(false, false, false);
+        vm.calls.insert(0, taken);
+        vm.exec(0, 0);
+        assert_eq!(vm.queue.drain(..).map(|q| q.0).collect::<Vec<_>>(), [3]);
     }
 
     /// Talked to, a character's one-shot words answer first; where they give way
@@ -1321,7 +1375,7 @@ mod conversation_tests {
 
     #[test]
     fn subtitles_go_by_voice_radius_main_first() {
-        let line = |text: &str, d: f32, radius: f32, main: bool| Said { text: text.into(), left: 1.0, by: Some((None, Vec3::new(d, 0.0, 0.0))), radius, main, priority: false };
+        let line = |text: &str, d: f32, radius: f32, main: bool| Said { text: text.into(), left: 1.0, total: 1.0, by: Some((None, Vec3::new(d, 0.0, 0.0))), radius, main, priority: false };
         let weight = |s: &Said| 1.0 - s.by.unwrap().1.x / s.radius;
         // the nearer for its radius; none beyond it
         let said = [line("far", 20.0, 30.0, true), line("near", 10.0, 45.0, true)];
@@ -1333,6 +1387,20 @@ mod conversation_tests {
         assert_eq!(choose_subtitle(&said[..1], 2, weight).as_deref(), Some("bark"));
         assert_eq!(choose_subtitle(&said[..1], 1, weight), None);
         assert_eq!(choose_subtitle(&said, 0, weight), None);
+    }
+
+    /// A long line comes in parts, broken between words, one after another as its voice goes.
+    #[test]
+    fn a_long_subtitle_comes_in_parts() {
+        assert_eq!(subtitle_part("Short.", 0.9), "Short.");
+        let words: Vec<String> = (100..180).map(|i| format!("w{i}")).collect();
+        let text = words.join(" ");
+        let parts: Vec<&str> = (0..100).map(|i| subtitle_part(&text, i as f32 / 100.0)).collect();
+        assert!(parts.iter().all(|p| p.chars().count() <= SUBTITLE_CHARS && p.starts_with('w') && p.len() % 5 == 4));
+        assert_eq!((parts[0], parts[99]), (&text[..154], &text[310..]));
+        assert_eq!(parts.iter().filter(|p| **p == parts[0]).count(), 39);
+        // (no space to break at, and letters of more than a byte)
+        assert_eq!(subtitle_part(&"\u{e9}".repeat(200), 0.0).chars().count(), SUBTITLE_CHARS);
     }
 
     #[test]
@@ -1687,6 +1755,18 @@ pub struct PlayerTrack {
     pub from: Option<(f32, f32)>,
 }
 
+/// Corvo's things put away or given back.
+#[derive(Clone, Debug, Default)]
+pub struct InventoryOp {
+    pub put_away: bool,
+    /// his upgrades too (`m_bAlsoApplyToUpgrades`)
+    pub upgrades: bool,
+    /// what he keeps (`m_SkipTheseItems`, `m_SkipTheseAbstractItem`, `m_SkipTheseUpgrades`)
+    pub keep: Vec<String>,
+    /// his notes too (`m_bSkipAllChapterNotes`)
+    pub keep_notes: bool,
+}
+
 /// Whom a line is said to: the actor saying it, the one it is said to (none: nobody named; none
 /// within: Corvo), and how it looks at them (`eDisConvoLookType`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1797,7 +1877,7 @@ pub struct Vm {
     pub travel: Option<String>,
     trace: bool,
     /// spawner index -> actor
-    spawner_actor: HashMap<u32, u32>,
+    pub spawner_actor: HashMap<u32, u32>,
     pickup_actor: HashMap<u32, u32>,
     instance_actor: HashMap<u32, Vec<u32>>,
     /// trigger volumes of touch events: (actor, convex hulls)
@@ -1972,9 +2052,9 @@ pub struct Vm {
     pub awareness_shown: HashSet<u32>,
     /// the journal the scripts open, on a tab (`DisSeqAct_OpenJournal` `m_Tab`)
     pub open_journal: Option<String>,
-    /// Corvo's things put away (`DisSeqAct_BackupAndClearInventory`: true, and whether his
-    /// upgrades too) and given back (`DisSeqAct_RestoreInventoryFromBackup`: false)
-    pub inventory_ops: Vec<(bool, bool)>,
+    /// Corvo's things put away (`DisSeqAct_BackupAndClearInventory`) and given back
+    /// (`DisSeqAct_RestoreInventoryFromBackup`)
+    pub inventory_ops: Vec<InventoryOp>,
     /// whether his things are put away now (kept in step with his stash each frame)
     pub has_stash: bool,
     /// the journal closes seen, and Corvo's mana last frame (for their events)
@@ -2060,9 +2140,12 @@ pub struct Vm {
     pub collision: HashMap<u32, String>,
     /// sections' pins pulled before their scene plays, by its op (`SCT_<pin>`)
     pins_pulled: HashMap<u32, Vec<String>>,
-    /// characters (their actors) roused, fighting, fleeing, sent off or down: an ambient scene of theirs
-    /// that holds them in a loop breaks off (`Interrupted`)
-    pub disturbed: HashSet<u32>,
+    /// what each character (by its actor) would be at, scenes aside, this frame: a scene holding
+    /// it in a lower slot of its brain's breaks off (`Interrupted`)
+    pub calls: HashMap<u32, Call>,
+    /// scenes waiting at a place for one of their characters to get where it walks
+    /// (`WaitForGoalReached`), by their ops
+    pub holds: HashMap<u32, f32>,
     /// how far each character (spawner) at a distractor is into its scene: the scripts' own
     /// playing of it (its props, its effects, its sounds: `ESAP_Distractor`) keeps to that, loop
     /// for loop
@@ -2098,8 +2181,9 @@ pub struct Vm {
     npc_touch_actors: Option<Vec<u32>>,
     /// Corvo's health / mana set (`DisSeqAct_SetPlayerHealth` / `Mana`): percent of the most
     pub vitals: Vec<(Option<f32>, Option<f32>)>,
-    /// elixirs given or taken (`DisSeqAct_ModifyElixirCount`): mana (else health), how many
-    pub elixirs: Vec<(bool, i32)>,
+    /// elixirs given or taken (`DisSeqAct_ModifyElixirCount`): mana (else health), how many,
+    /// and whether so many is all he has
+    pub elixirs: Vec<(bool, i32, bool)>,
     /// upgrades given (`DisSeqAct_GiveUpgrade`: tweak names) and keys taken (`DisSeqAct_RemoveKey`)
     pub upgrades: Vec<String>,
     pub keys_taken: Vec<String>,
@@ -2402,7 +2486,8 @@ impl Vm {
             item_triggers: g.actors.iter().enumerate().filter_map(|(i, a)| a.item_trigger.as_ref().map(|t| (i as u32, t.enabled))).collect(),
             collision: HashMap::new(),
             pins_pulled: HashMap::new(),
-            disturbed: HashSet::new(),
+            calls: HashMap::new(),
+            holds: HashMap::new(),
             leads: HashMap::new(),
             squad_total: HashMap::new(),
             squads_back: None,
@@ -3348,6 +3433,11 @@ impl Vm {
         self.scripted_locked.contains(&actor)
     }
 
+    /// A trigger to be used now: its event on and not spent, and its collision.
+    pub fn trigger_on(&self, actor: u32) -> bool {
+        self.usable(actor) && self.collides(actor, self.starts_off.contains(&actor))
+    }
+
     /// A usable object the scripts turned off.
     pub fn usable_off(&self, actor: u32) -> bool {
         self.usables_off.contains(&actor)
@@ -4041,7 +4131,8 @@ impl Vm {
                 for at in &attachments {
                     if let Val::Actor(b) = at {
                         let los = g.ops.iter().any(|o| o.class == "SeqEvent_LOS" && o.props.get("Originator") == Some(&KVal::Actor(*b)));
-                        if los || self.touch.iter().any(|(a, _)| a == b) {
+                        let used = || g.ops.iter().any(|o| o.class == "SeqEvent_Used" && o.props.get("Originator") == Some(&KVal::Actor(*b)));
+                        if los || self.touch.iter().any(|(a, _)| a == b) || used() {
                             match (detach, spawner) {
                                 (false, Some(s)) => {
                                     self.touch_follow.insert(*b, (s, None));
@@ -4291,7 +4382,10 @@ impl Vm {
             }
             "DisSeqAct_ModifyElixirCount" => {
                 let mana = self.ps(op, "m_ElixirType").is_some_and(|t| t.contains("Mana"));
-                self.elixirs.push((mana, self.pi(op, "m_Value").unwrap_or(1)));
+                // (added, or `eDisElixirOp_SetElixirCount`: the Outsider's dream leaves him no mana
+                // elixirs, where he was given one; `m_Value` unset is the class's, none)
+                let set = self.ps(op, "m_ElixirOp").is_some_and(|o| o.contains("Set"));
+                self.elixirs.push((mana, self.pi(op, "m_Value").unwrap_or(0), set));
                 self.fire(op, 0);
             }
             "DisSeqAct_GiveUpgrade" => {
@@ -4389,7 +4483,16 @@ impl Vm {
             }
             "DisSeqAct_BackupAndClearInventory" => {
                 // Corvo's things put away (the dream: all but his coins)
-                self.inventory_ops.push((true, self.pb(op, "m_bAlsoApplyToUpgrades").unwrap_or(false)));
+                let list = |k: &str| match self.prop(op, k) {
+                    Some(KVal::List(l)) => l.iter().filter_map(|v| if let KVal::Str(s) = v { s.rsplit('.').next().map(str::to_string) } else { None }).collect(),
+                    _ => Vec::new(),
+                };
+                self.inventory_ops.push(InventoryOp {
+                    put_away: true,
+                    upgrades: self.pb(op, "m_bAlsoApplyToUpgrades").unwrap_or(false),
+                    keep: [list("m_SkipTheseItems"), list("m_SkipTheseAbstractItem"), list("m_SkipTheseUpgrades")].concat(),
+                    keep_notes: self.pb(op, "m_bSkipAllChapterNotes").unwrap_or(false),
+                });
                 self.has_stash = true;
                 // Out, then "Finished (After Unequip)" once his hands are empty (the Hound Pits'
                 // trip to the Flooded District goes on from it: found by roshan's r614/blink
@@ -4403,7 +4506,7 @@ impl Vm {
                 // opening, Corvo's in the Flooded District's refinery and the Outsider's dream's end
                 // went no further)
                 let had = self.has_stash;
-                self.inventory_ops.push((false, false));
+                self.inventory_ops.push(InventoryOp::default());
                 self.has_stash = false;
                 self.fire(op, 0);
                 if let Some(i) = self.output_index(op, if had { "Finished (After Unequip)" } else { "No Backup Found" }) {
@@ -4808,6 +4911,15 @@ impl Vm {
                 let add = class == "DisSeqAct_AddInventoryItem";
                 let item = self.ps(op, if add { "m_pItemToAdd" } else { "m_pRemoveAllOfType" }).unwrap_or_default();
                 let targets = self.read(op, "Target");
+                // (what Corvo is given comes to hand unless told not to, `m_bEquipNewItem`: the
+                // Heart in the Outsider's dream)
+                if add && self.pb(op, "m_bEquipNewItem").unwrap_or(true) && targets.iter().any(|t| matches!(t, Val::Player)) {
+                    let it = item.to_ascii_lowercase();
+                    let class = [("sword", "DishonoredWepSword"), ("pistol", "DishonoredWepPistol"), ("crossbow", "DisWepCrossbow"), ("heart", "DisGadget_Heart")];
+                    if let Some((_, class)) = class.iter().find(|(k, _)| it.contains(k)) {
+                        self.equip.push((vec![Val::Player], class.to_string(), *class != "DishonoredWepSword", false));
+                    }
+                }
                 self.ai_fx.push(crate::script_world::AiFx::Arm { targets, item, add });
                 // (removal: done at once, and unequipped)
                 self.fire(op, 0);
@@ -4819,7 +4931,13 @@ impl Vm {
                 // start (0), stop (1), reset (2): the character's head follows the target
                 let (npcs, target) = (self.read_or_own(op, "NPC", "m_pNPC"), self.read_or_own(op, "TrackedTarget", "m_pTrackedTarget"));
                 let turn = self.pb(op, "m_UseFaceTo").unwrap_or(true);
-                self.ai_fx.push(crate::script_world::AiFx::Track { npcs, target, on: input == 0, turn });
+                let part = match self.ps(op, "m_LookAtInfluence").as_deref() {
+                    Some("ELAI_Head") => 1,
+                    Some("ELAI_Eyes") => 2,
+                    _ => 0,
+                };
+                let how = (part, self.pf(op, "m_LookAtSpeedFactor").unwrap_or(0.5));
+                self.ai_fx.push(crate::script_world::AiFx::Track { npcs, target, on: input == 0, turn, how });
                 self.fire(op, 0);
             }
             "DisSeqAct_SetIgnoreDeath" => {
@@ -5928,7 +6046,7 @@ impl Vm {
                                 _ => None,
                             };
                             // the actors linked to each group (variable links named after it)
-                            let binds = matinee
+                            let binds: Vec<(u32, Vec<u32>)> = matinee
                                 .and_then(|m| g.matinees.get(m as usize))
                                 .map(|m| {
                                     m.groups
@@ -5957,6 +6075,15 @@ impl Vm {
                             } else if rewind {
                                 // (`bRewindOnPlay`: Play starts it over, not on from where it stopped)
                                 t = 0.0;
+                            }
+                            // (one of its characters down, or no more its own: it can't begin, as
+                            // roshan's r614/blink research found the original has it, 0x00638f70)
+                            if matinee.and_then(|m| g.matinees.get(m as usize)).is_some_and(|m| {
+                                let down: HashMap<u32, Call> = self.calls.iter().filter(|(_, c)| c.taken).map(|(a, c)| (*a, *c)).collect();
+                                !down.is_empty() && scene_broken(&g, op, m, &binds, &down)
+                            }) {
+                                self.fire_desc(op, "Interrupted");
+                                return;
                             }
                             // without cooked tracks (or for quick tests) the matinee only times out
                             let len = if matinee.is_none() && !full_matinee() { len.min(0.5) } else { len };
@@ -6309,7 +6436,7 @@ impl Vm {
                 self.fire(op, 0);
             }
             "DisSeqAct_SetBoneCharmEffect" => {
-                let id = self.pi(op, "m_Effect").unwrap_or(0);
+                let id = self.pi(op, "m_Effect").unwrap_or(-1);
                 for t in self.read(op, "Target") {
                     if let Some(at) = self.pos_of(&t) {
                         self.charm_effects.push((at, id));
@@ -7654,7 +7781,9 @@ impl Vm {
         let mut skipped = false;
         let mut subtitles: Vec<(String, f32)> = Vec::new();
         let paused: Vec<bool> = self.st.iter().map(|s| s.paused).collect();
-        let disturbed = std::mem::take(&mut self.disturbed);
+        let calls = std::mem::take(&mut self.calls);
+        let holds = std::mem::take(&mut self.holds);
+        let mut left: Vec<(u32, u8)> = Vec::new();
         let leads = std::mem::take(&mut self.leads);
         let mut ask_again: Vec<(u32, u32)> = Vec::new();
         self.latent.retain_mut(|l| match l {
@@ -7673,16 +7802,16 @@ impl Vm {
                 if *paused {
                     return true;
                 }
-                // a scene held in its sections' loops breaks off when one of its characters is
-                // roused or down (a guard at his smoke hears Daud): `Interrupted`
+                // a scene breaks off when one of its characters is called to something more
+                // pressing, or struck, or down (a guard at his smoke hears Daud): `Interrupted`
                 if let Some(m) = matinee.and_then(|m| g.matinees.get(m as usize)) {
-                    // (and so does one of low priority, `m_AIBehaviorPriority`, or a distractor's; and
-                    // for one of them sent somewhere: Lord Shaw's idling by the pistols)
-                    let looped = m.groups.iter().any(|gr| gr.tracks.iter().any(|tr| matches!(tr, dhcook::format::KTrack::Pins(p) if !p.is_empty())));
-                    let low = matches!(g.ops[*op as usize].props.get("m_AIBehaviorPriority"), Some(KVal::Str(p)) if p == "ESAP_LowPriority" || p == "ESAP_Distractor");
-                    let roused = (looped || low)
-                        && m.groups.iter().enumerate().any(|(gi, gr)| !gr.stage_mark.is_empty() && !gr.player && binds.iter().any(|b| b.0 == gi as u32 && b.1.iter().any(|a| disturbed.contains(a))));
-                    if roused {
+                    if scene_broken(&g, *op, m, binds, &calls) {
+                        if std::env::var("DH_KISMET_TRACE").is_ok() {
+                            let who: Vec<_> = binds.iter().flat_map(|b| &b.1).filter_map(|a| Some((g.actors.get(*a as usize)?.name.clone(), *calls.get(a)?))).collect();
+                            info!("kismet: scene {}#{op} breaks off at {t:.1}: {who:?}", g.ops[*op as usize].name);
+                        }
+                        // (its things hidden, or let fall)
+                        left.extend(m.groups.iter().enumerate().filter(|(_, gr)| gr.left > 0).flat_map(|(gi, gr)| binds.iter().filter(move |b| b.0 == gi as u32).flat_map(|b| &b.1).map(|a| (*a, gr.left))));
                         ended.push((*op, *t));
                         done.push((*op, 2));
                         interps_done = true;
@@ -7691,6 +7820,10 @@ impl Vm {
                 }
                 let prev = *t;
                 *t = (*t + op_dt(*op) * *rate).clamp(0.0, *len);
+                // (held for one still on its way)
+                if let Some(h) = holds.get(op).filter(|h| *rate > 0.0 && prev <= **h) {
+                    *t = t.min(*h);
+                }
                 // (a distraction's: where its character is in it)
                 let led = (!leads.is_empty() && matches!(g.ops[*op as usize].props.get("m_AIBehaviorPriority"), Some(KVal::Str(p)) if p == "ESAP_Distractor"))
                     .then(|| binds.iter().flat_map(|b| &b.1).find_map(|a| leads.get(&g.actors.get(*a as usize)?.spawner?)))
@@ -7869,8 +8002,15 @@ impl Vm {
         for (name, actor) in sounds {
             self.effects.push(Effect::Sound(name, actor.map(Val::Actor)));
         }
+        self.calls = calls;
         for (op, t) in ended {
             self.interp_pos.insert(op, t);
+        }
+        for (a, how) in left {
+            match how {
+                1 => self.effects.push(Effect::Hide(Val::Actor(a), Some(true))),
+                _ => self.set_physics.push((vec![Val::Actor(a)], "PHYS_RigidBody".into())),
+            }
         }
         for (text, dur) in subtitles {
             self.effects.push(Effect::Subtitle(text, dur));
@@ -7981,6 +8121,8 @@ pub(crate) struct SubtitleText;
 struct Said {
     text: String,
     left: f32,
+    /// how long it is in all (`ScriptUi::say`)
+    total: f32,
     by: Option<(Option<Entity>, Vec3)>,
     radius: f32,
     main: bool,
@@ -7989,7 +8131,8 @@ struct Said {
 
 impl ScriptUi {
     /// A line begins; one voice to a speaker (its line before gives way).
-    fn say(&mut self, s: Said) {
+    fn say(&mut self, mut s: Said) {
+        s.total = s.left;
         let who = s.by.and_then(|b| b.0);
         self.said.retain(|o| if who.is_some() { o.by.and_then(|b| b.0) != who } else { o.by.is_some() || o.priority != s.priority });
         self.said.push(s);
@@ -8253,7 +8396,7 @@ fn setup(
         if let Some(t) = a.item_trigger.as_ref() {
             let label = t.text.trim().trim_start_matches("`GBA_Use`").trim();
             let mut ec = commands.spawn((
-                Usable { actor: i as u32, label: if label.is_empty() { "Use".into() } else { label.to_string() }, name: t.name.clone() },
+                Usable { actor: i as u32, label: if label.is_empty() { "Use".into() } else { label.to_string() }, name: t.name.clone(), trigger: None },
                 crate::interact::NeedsItem { item: t.item.clone(), quantity: t.quantity, remove: t.remove, radius: t.radius },
                 Transform::from_translation(Vec3::from(a.position)),
                 DespawnOnExit(GameState::InGame),
@@ -8266,12 +8409,17 @@ fn setup(
         }
         // (its tweak's words: "Door to Brigmore Manor", "`k Open"; else the HUD's own word for
         // it, `m_InteractionTexts[27]`, "Use")
-        let (name, label) = match &a.interact {
-            Some((n, t)) => (n.clone(), t.replace("`GBA_Use`", "").replace("`k", "").split_whitespace().collect::<Vec<_>>().join(" ")),
-            None => (String::new(), String::new()),
+        let plain = |t: &str| t.replace("`GBA_Use`", "").replace("`k", "").split_whitespace().collect::<Vec<_>>().join(" ");
+        // (a trigger's own, `SeqEvent_Used`: `InteractText`, "Catch Emily", and `InteractDistance`)
+        let own = g.ops.iter().find(|o| o.class == "SeqEvent_Used" && o.props.get("Originator") == Some(&KVal::Actor(i as u32)));
+        let trigger = own.map(|o| if let Some(KVal::Float(d)) = o.props.get("InteractDistance") { *d / 100.0 } else { 1.28 });
+        let (name, label) = match (&a.interact, own.and_then(|o| o.props.get("InteractText"))) {
+            (Some((n, t)), _) => (n.clone(), plain(t)),
+            (_, Some(KVal::Str(t))) => (String::new(), plain(t)),
+            _ => (String::new(), String::new()),
         };
         let mut ec = commands.spawn((
-            Usable { actor: i as u32, label: if label.is_empty() { "Use".into() } else { label }, name },
+            Usable { actor: i as u32, label: if label.is_empty() { "Use".into() } else { label }, name, trigger },
             Transform::from_translation(Vec3::from(a.position) + Vec3::Y * 0.2),
             DespawnOnExit(GameState::InGame),
         ));
@@ -8479,21 +8627,29 @@ fn speakers_look(
     for (e, npc, from, t, talk, look) in &npcs {
         let other = facing.get(&from.0).copied().flatten();
         let mine = said.get(&from.0).copied();
+        use crate::npc::SceneLook;
+        let near = |p: &Vec3| p.distance(t.translation) < 12.0;
+        let corvo = || SceneLook::on(SceneLook::CORVO, pt.translation);
+        let whom = |o: u32| at.get(&o).copied().filter(near).map(|p| SceneLook::on(o, p));
         let target = match mine {
             Some((_, 5)) => None,
-            Some((Some(None), _)) => Some(pt.translation).filter(|p| p.distance(t.translation) < 12.0),
-            Some((Some(Some(o)), _)) => at.get(&o).copied().filter(|p| p.distance(t.translation) < 12.0),
+            Some((Some(None), _)) => Some(corvo()).filter(|_| near(&pt.translation)),
+            Some((Some(Some(o)), _)) => whom(o),
             _ => match other {
-                Some(o) => at.get(&o).copied().filter(|p| p.distance(t.translation) < 12.0),
-                None => (speaking.contains(&from.0) && t.translation.distance(pt.translation) < 6.0).then_some(pt.translation),
+                Some(o) => whom(o),
+                None => (speaking.contains(&from.0) && t.translation.distance(pt.translation) < 6.0).then(corvo),
             },
         };
         let target = target.filter(|_| !npc.is_down());
-        // (the eyes alone hardly turn the head: our reading)
-        let weight = if mine.is_some_and(|m| m.1 == 4) { 0.25 } else { 1.0 };
+        // (`eDisConvoLookType`: the head, the eyes, else head and torso)
+        let part = match mine {
+            Some((_, 3)) => 1,
+            Some((_, 4)) => 2,
+            _ => 0,
+        };
         match (target, talk.is_some()) {
             (Some(target), _) if look.is_none() || talk.is_some() => {
-                commands.entity(e).try_insert((TalkLook, crate::npc::SceneLook { target, weight }));
+                commands.entity(e).try_insert((TalkLook, SceneLook { part, ..target }));
             }
             (None, true) => {
                 commands.entity(e).try_remove::<(TalkLook, crate::npc::SceneLook)>();
@@ -8528,7 +8684,7 @@ fn talk_prompts(
                 let (package, object) = npc.pawn.split_once('.').unwrap_or((&npc.pawn, &npc.pawn));
                 // (the HUD's "Talk", `m_InteractionTexts[29]`, under their name)
                 let name = data.0.pawn_names.get(object).or(data.0.pawn_names.get(package)).cloned().unwrap_or_default();
-                commands.entity(e).try_insert(Usable { actor: a, label: "Talk".into(), name });
+                commands.entity(e).try_insert(Usable { actor: a, label: "Talk".into(), name, trigger: None });
             }
             (None, Some(_)) => {
                 commands.entity(e).try_remove::<Usable>();
@@ -9086,11 +9242,7 @@ fn world_events(
         }
         let now = (npc.mode, npc.alert, npc.health, npc.sees_player);
         seen.insert(e, now);
-        if npc.is_down() || npc.go.is_some() || (npc.enemy && npc.alert != Alert::Unaware) || matches!(npc.mode, Mode::Investigate | Mode::Search | Mode::Combat | Mode::Flee | Mode::Choked) {
-            if let Some(&a) = vm.spawner_actor.get(&from.0) {
-                vm.disturbed.insert(a);
-            }
-        }
+
         let Some(&(mode0, alert0, health0, sees0)) = vm.npc_seen.get(&e) else { continue };
         let Some(&actor) = vm.spawner_actor.get(&from.0) else { continue };
         let who = Some(Val::Player);
@@ -9643,6 +9795,36 @@ fn more_events(
     }
 }
 
+/// What a character would be at, scenes aside: the slot of its brain's behaviour
+/// (`EAISlot`: Notice 3, Search 5, React 7, Combat 11, Panic 15, a firm go-to 17), whether it
+/// reels from a blow, and whether its body is no more its own (down, choked, caught, thrown,
+/// possessed: the states entering which cancels a scene, `m_bCancelSoireeUponEntry`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Call {
+    pub slot: u8,
+    pub reels: bool,
+    pub taken: bool,
+    /// its brain holds scenes above its fighting (`TweaksBehavior_Soiree_Comply`)
+    pub comply: bool,
+}
+
+/// Whether a scene's characters are called from it: its behaviour sits in the slot of its
+/// `m_AIBehaviorPriority` (high, unless told: Perform 4, or Comply 17 in a few brains; low: Act
+/// 2), and one in a higher slot takes the character (0x00B17100).
+fn scene_broken(g: &Graph, op: u32, m: &dhcook::format::KMatinee, binds: &[(u32, Vec<u32>)], calls: &HashMap<u32, Call>) -> bool {
+    let low = matches!(g.ops[op as usize].props.get("m_AIBehaviorPriority"), Some(KVal::Str(p)) if p == "ESAP_LowPriority" || p == "ESAP_Distractor");
+    m.groups.iter().enumerate().filter(|(_, gr)| (gr.ai || !gr.stage_mark.is_empty()) && !gr.player && !gr.keeps).any(|(gi, gr)| {
+        binds.iter().filter(|b| b.0 == gi as u32).flat_map(|b| &b.1).filter_map(|a| calls.get(a)).any(|c| {
+            let slot = match (low, c.comply) {
+                (true, _) => 2,
+                (_, true) => 17,
+                _ => 4,
+            };
+            c.taken || c.reels && !gr.unhurt || c.slot > slot
+        })
+    })
+}
+
 /// A scene's sections (`InterpTrackSoireeControl`): start, length, pin, and its ways (paused,
 /// let go at once, loops by itself; `KTrack::PinModes`, else looped till its pin).
 fn pin_sections(m: &dhcook::format::KMatinee) -> Vec<(f32, f32, String, (bool, bool, u32))> {
@@ -9692,7 +9874,10 @@ fn out_of_bend(g: &Graph, op: u32) -> bool {
     g.ops.get(op as usize).is_some_and(|o| matches!(o.props.get("m_bAlwaysOutOfBendTime"), Some(KVal::Bool(true))))
 }
 
-fn run(time: Res<Time>, tc: Res<crate::gameplay::TimeControl>, mut vm: ResMut<Vm>) {
+fn run(time: Res<Time>, tc: Res<crate::gameplay::TimeControl>, mut vm: ResMut<Vm>, scenes: Option<Res<crate::matinee::MatineeState>>) {
+    if let Some(s) = scenes {
+        vm.holds.clone_from(&s.holds);
+    }
     vm.pump();
     vm.tick_dilated(time.delta_secs(), tc.world_scale(), tc.own_scale());
     vm.pump();
@@ -10060,7 +10245,7 @@ pub fn apply_effects(
                 }
             }),
             Effect::Location(l) => ui.location = Some(l),
-            Effect::Subtitle(t, d) => ui.say(Said { text: t, left: d, by: None, radius: 0.0, main: true, priority: false }),
+            Effect::Subtitle(t, d) => ui.say(Said { text: t, left: d, total: d, by: None, radius: 0.0, main: true, priority: false }),
             Effect::Stream(name, load) => {
                 // the sublevel's characters come or go
                 let Some(l) = level.as_ref().and_then(|l| l.scene.levels.iter().find(|r| r.name.eq_ignore_ascii_case(&name)).cloned()) else { continue };
@@ -10101,7 +10286,7 @@ pub fn apply_effects(
                     let npc = a.spawner.and_then(|s| npcs.iter().find(|(_, _, f, _)| f.0 == s));
                     (npc.as_ref().map(|n| n.0), npc.map(|n| n.3.translation).unwrap_or(Vec3::from(a.position)))
                 });
-                ui.say(Said { text: t, left: d, by, radius, main, priority: false });
+                ui.say(Said { text: t, left: d, total: d, by, radius, main, priority: false });
             }
             Effect::FadeIn(time) => {
                 if ui.alpha > 0.01 && ui.fade.map(|f| f.1 > 0.5).unwrap_or(true) {
@@ -10347,6 +10532,35 @@ pub fn find_start(tag: &str) -> Option<(String, usize)> {
 }
 
 
+/// How many characters a subtitle shows at once (the HUD tweak's `m_SubtitleMaxChars`).
+const SUBTITLE_CHARS: usize = 156;
+
+/// The part of a line's words shown `done` (0..1) into its voice: a long one in parts of no more
+/// than `SUBTITLE_CHARS`, broken between words, each for its share of the letters
+/// (`DisSubtitle.m_TextPartsRatio`; where it breaks and the shares are our reading).
+fn subtitle_part(text: &str, done: f32) -> &str {
+    let total = text.chars().count();
+    if total <= SUBTITLE_CHARS {
+        return text;
+    }
+    let (mut rest, mut before) = (text, 0usize);
+    loop {
+        let end = rest.char_indices().nth(SUBTITLE_CHARS).map(|(i, _)| i);
+        let cut = end.map_or(rest.len(), |e| match rest[e..].starts_with(char::is_whitespace) {
+            true => e,
+            false => rest[..e].rfind(char::is_whitespace).filter(|c| *c > 0).unwrap_or(e),
+        });
+        let (part, after) = rest.split_at(cut);
+        before += part.chars().count();
+        let after_trimmed = after.trim_start();
+        if after_trimmed.is_empty() || done < before as f32 / total as f32 {
+            return part.trim();
+        }
+        before += after.chars().count() - after_trimmed.chars().count();
+        rest = after_trimmed;
+    }
+}
+
 /// The subtitle shown: each list's line of the greatest weight above 0 (the first of equals),
 /// the main list's before the secondary's; the options' `SubtitlesMode` (0 off, 1 main
 /// dialogue, 2 all).
@@ -10359,7 +10573,7 @@ fn choose_subtitle(said: &[Said], mode: u8, weight: impl Fn(&Said) -> f32) -> Op
                 best = Some((w, s));
             }
         }
-        best.map(|b| b.1.text.clone())
+        best.map(|b| subtitle_part(&b.1.text, if b.1.total > 0.0 { 1.0 - b.1.left / b.1.total } else { 0.0 }).to_string())
     };
     match mode {
         0 => None,
@@ -10392,7 +10606,7 @@ fn update_ui(
             ui.said.retain(|s| !s.priority);
             continue;
         }
-        ui.say(Said { text: b.text.clone(), left: b.secs, by: b.by.map(|e| (Some(e), Vec3::ZERO)), radius: b.radius, main: b.main, priority: b.priority });
+        ui.say(Said { text: b.text.clone(), left: b.secs, total: b.secs, by: b.by.map(|e| (Some(e), Vec3::ZERO)), radius: b.radius, main: b.main, priority: b.priority });
     }
     // (as roshan's r614/blink research read the conversation manager's tick) a line goes
     // when its voice stops or its speaker falls; of those left, each list shows the one whose

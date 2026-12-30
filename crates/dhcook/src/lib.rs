@@ -1493,6 +1493,7 @@ impl<'a> Cooker<'a> {
                 rotation: rot,
                 ue_location: loc,
                 fov: if actor.class().contains("Camera") { ch.float("FOVAngle").unwrap_or(90.0) } else { 0.0 },
+                scale: ch.vector("DrawScale3D").filter(|s| *s != [1.0; 3]),
                 ..Default::default()
             };
             if let Some((pkg, upk::props::Value::Object(o))) = ch.get_pkg("Base") {
@@ -4395,6 +4396,17 @@ impl<'a> Cooker<'a> {
         out
     }
 
+    /// Whether its brain's behaviours hold scenes in the slot above its fighting
+    /// (`TweaksBehavior_Soiree_Comply`).
+    fn scene_comply(&mut self, pawn: &Obj) -> bool {
+        let Some(brain) = self.tweak_obj(pawn, "m_pBrainTweak") else { return false };
+        let Some((pkg, Value::Array { count, offset, size })) = self.tweak_prop(&brain, "m_BehaviorTweak", 0, 0) else { return false };
+        parse_struct_array(&pkg, offset, size, count).unwrap_or_default().iter().any(|b| match b.get_idx("m_Difficulty", 1) {
+            Some(Value::Object(o)) if *o != 0 => pkg.obj_path(*o).ends_with("Soiree_Comply"),
+            _ => false,
+        })
+    }
+
     fn danger_steering(&mut self, pawn: &Obj) -> NpcDanger {
         let mut out = NpcDanger::default();
         let Some(brain) = self.tweak_obj(pawn, "m_pBrainTweak") else { return out };
@@ -4987,6 +4999,7 @@ impl<'a> Cooker<'a> {
             st.vulnerable = Some([ok(self, 0), ok(self, 1)]);
         }
         st.danger = self.danger_steering(pawn);
+        st.scene_comply = self.scene_comply(pawn);
         st.loco = self.npc_loco(pawn);
         st.music = Some(match self.tweak_prop(pawn, "m_CombatIntensityType", 0, 0) {
             Some((_, Value::Enum(e))) | Some((_, Value::Name(e))) => music_intensity_type(&e),

@@ -52,6 +52,10 @@ pub struct CinematicFade(pub Option<f32>);
 pub struct MatineeState {
     /// characters walking in a scene, and those a scene moves; those looking at something
     npc_walk: HashSet<Entity>,
+    /// scenes held at a place for one of their characters still walking to its mark
+    /// (`WaitForGoalReached`), by their ops; how long each has been held for each key
+    pub holds: HashMap<u32, f32>,
+    held_for: HashMap<(u32, u32, usize), f32>,
     lookers: HashSet<Entity>,
     scene_npcs: HashSet<Entity>,
     /// actors' initial placement (UE space), for tracks relative to it
@@ -556,7 +560,9 @@ impl RootWalk {
         // world, how much turned)
         let step = |yaw: f32, from: (Vec3, f32), to: (Vec3, f32)| {
             let d = to.0 - from.0;
-            (Quat::from_rotation_y(yaw) * Vec3::new(d.z, 0.0, -d.x), (to.1 - from.1 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI)
+            // (down too: Emily falling from Havelock's arms to hang by the jib's edge; before, she
+            // hung in the air above it)
+            (Quat::from_rotation_y(yaw) * Vec3::new(d.z, d.y, -d.x), (to.1 - from.1 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI)
         };
         let (mut go, mut turn) = (Vec3::ZERO, 0.0);
         let now = on.iter().rev().find(|p| p.walks && p.weight > 0.5).and_then(|p| Some((p, root(p)?)));
@@ -610,10 +616,24 @@ fn key_time(key: &(f32, String, f32, f32, bool), stretch: Option<&dhcook::format
     }
 }
 
+/// What a scene has a group's character look at now: from when, how long, whom, with what and how
+/// fast (`SceneLook`).
+pub fn look_now(group: &dhcook::format::KInterpGroup, t: f32) -> Option<(f32, f32, &str, u8, f32)> {
+    group.tracks.iter().enumerate().find_map(|(i, tr)| {
+        let KTrack::LookAt(keys) = tr else { return None };
+        let k = keys.iter().position(|k| t >= k.0 && t < k.0 + k.1.max(0.3))?;
+        let (part, speed) = match group.tracks.get(i + 1) {
+            Some(KTrack::LookAtWays(w)) => w.get(k).copied().unwrap_or((0, 0.5)),
+            _ => (0, 0.5),
+        };
+        Some((keys[k].0, keys[k].1, keys[k].2.as_str(), part, speed))
+    })
+}
+
 /// An ambient scene's enemy fighting Corvo (no cinematic holding him) breaks off it: its AI
-/// takes over.
+/// takes over. (Not one whose brain holds scenes above its fighting.)
 fn broke_off(cine: &crate::script_world::Cinematic, npc: &crate::npc::Npc) -> bool {
-    !cine.on && npc.enemy && npc.alert == crate::npc::Alert::Combat && npc.mode == crate::npc::Mode::Combat
+    !cine.on && !npc.arms.scene_comply && npc.enemy && npc.alert == crate::npc::Alert::Combat && npc.mode == crate::npc::Mode::Combat
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -648,6 +668,7 @@ fn play_matinees(
 ) {
     let Some(vm) = vm else { return };
     let plays = vm.matinees();
+    st.holds.clear();
     st.camera = None;
     st.platforms.clear();
     scene_arms.0 = None;
@@ -676,6 +697,7 @@ fn play_matinees(
             }
         }
         st.look_from.clear();
+        st.held_for.clear();
         st.ride_yaw = None;
         st.mat_last.clear();
         st.fired.clear();
@@ -850,7 +872,14 @@ fn play_matinees(
                         delta = Some(ue_to_bevy(tm * init.inverse()));
                     }
                 }
-                if let Some(delta) = delta {
+                // its size along its own axes, a lift's ropes paid out as it goes down
+                // (`InterpTrackVectorProp`'s `DrawScale3D`)
+                let grown = group.tracks.iter().find_map(|tr| match tr {
+                    KTrack::Color { prop, points } if prop.eq_ignore_ascii_case("DrawScale3D") => eval(points, t),
+                    _ => None,
+                });
+                let grown = grown.map(|v| ue_to_bevy(init * Mat4::from_scale(Vec3::from(v) / Vec3::from(ka.scale.unwrap_or([1.0; 3]))) * init.inverse())).filter(|g| g.is_finite());
+                if let Some(delta) = delta.or(grown.map(|_| Mat4::IDENTITY)) {
                     // carried effects (smoke on a cigarette)
                     if rides.contains_key(gi) {
                         if !ka.particles.is_empty() {
@@ -880,7 +909,10 @@ fn play_matinees(
                                     b
                                 }
                             };
-                            let new = Transform::from_matrix(delta * base.to_matrix());
+                            let new = match grown.filter(|_| ent == e && ka.instances.contains(&i)) {
+                                Some(g) => Transform::from_matrix(delta * g * base.to_matrix()),
+                                None => Transform::from_matrix(delta * base.to_matrix()),
+                            };
                             if ent == e {
                                 if let Ok((_, _, mut tf, _, _)) = instances.get_mut(e) {
                                     *tf = new;
@@ -979,6 +1011,12 @@ fn play_matinees(
                             if !group.stage_mark.is_empty() && st.staged.insert((op, e)) {
                                 let mark = m.groups.iter().position(|gr| gr.name.eq_ignore_ascii_case(&group.stage_mark));
                                 let actor = mark.and_then(|mi| binds.iter().find(|b| b.0 == mi as u32)).and_then(|b| b.1.first()).and_then(|a| g.actors.get(*a as usize));
+                                if let Some(m) = actor {
+                                    let off = (Vec3::from(m.position) - ntf.translation).with_y(0.0).length();
+                                    if off > 0.5 {
+                                        info!("scene {}#{op}: {} starts {off:.1} m from its mark", g.ops[op as usize].name, npc.name);
+                                    }
+                                }
                                 if let Some(mark) = actor.filter(|m| m.spawner != Some(s)) {
                                     ntf.translation = Vec3::from(mark.position) + Vec3::Y * (crate::npc::NPC_CENTER + 0.05);
                                     npc.yaw = mark.yaw;
@@ -1088,10 +1126,18 @@ fn play_matinees(
             tc.scene = v[0].clamp(0.01, 4.0);
         }
         // what it has its characters hold, and fire (`InterpTrackAIControl`)
+        // (empty hands first where the scene is told so, `m_bForcesUndrawBeforePlaying`: Timsh's
+        // guests, Slackjaw)
+        let undrawn = matches!(g.ops[op as usize].props.get("m_bForcesUndrawBeforePlaying"), Some(dhcook::format::KVal::Bool(true))).then_some(false);
         for (gi, actors) in binds.iter().filter(|_| drives_pawns) {
-            let Some(keys) = m.groups.get(*gi as usize).and_then(|gr| gr.tracks.iter().find_map(|tr| if let KTrack::AiControl(k) = tr { Some(k) } else { None })) else { continue };
+            let Some(gr) = m.groups.get(*gi as usize) else { continue };
+            let keys = match gr.tracks.iter().find_map(|tr| if let KTrack::AiControl(k) = tr { Some(k.as_slice()) } else { None }) {
+                Some(k) => k,
+                None if gr.ai && undrawn.is_some() => &[],
+                None => continue,
+            };
             let past = || keys.iter().filter(|k| k.0 <= t);
-            let hands = [past().filter_map(|k| k.1.primary).last(), past().filter_map(|k| k.1.secondary).last()];
+            let hands = [past().filter_map(|k| k.1.primary).last().or(undrawn), past().filter_map(|k| k.1.secondary).last().or(undrawn)];
             for s in actors.iter().filter_map(|a| g.actors.get(*a as usize)?.spawner) {
                 for (e, from, _, ntf, mut npc, _) in &mut npcs {
                     if from.0 != s || npc.is_down() {
@@ -1259,10 +1305,19 @@ fn play_matinees(
         // scene movement: characters walk to their marks and turn to face one another
         for (gi, actors) in binds.iter().filter(|_| drives_pawns) {
             let Some(group) = m.groups.get(*gi as usize) else { continue };
-            let loco = group.tracks.iter().find_map(|tr| if let KTrack::Locomotion(k) = tr { k.iter().find(|k| t >= k.0 && t < k.0 + k.1.max(0.5)) } else { None });
+            let loco = group.tracks.iter().enumerate().find_map(|(i, tr)| {
+                let KTrack::Locomotion(keys) = tr else { return None };
+                let k = keys.iter().position(|k| t >= k.0 && t < k.0 + k.1.max(0.5))?;
+                let (stop, wait) = match group.tracks.get(i + 1) {
+                    Some(KTrack::LocoWays(w)) => w.get(k).copied().unwrap_or_default(),
+                    _ => Default::default(),
+                };
+                Some((k, &keys[k], stop, wait))
+            });
             let face = group.tracks.iter().find_map(|tr| if let KTrack::FaceTo(k) = tr { k.iter().find(|k| t >= k.0 && t < k.0 + k.1.max(0.3)) } else { None });
-            let look = group.tracks.iter().find_map(|tr| if let KTrack::LookAt(k) = tr { k.iter().find(|k| t >= k.0 && t < k.0 + k.1.max(0.3)) } else { None });
-            if loco.is_none() && face.is_none() && look.is_none() {
+            let look = look_now(group, t);
+            let feature = group.tracks.iter().find_map(|tr| if let KTrack::Face(k) = tr { Some(k) } else { None });
+            if loco.is_none() && face.is_none() && look.is_none() && feature.is_none() {
                 continue;
             }
             // a target: the player, or the actor bound to the group of that name (where its
@@ -1284,14 +1339,29 @@ fn play_matinees(
                     scripted.insert(e);
                     st.scene_npcs.insert(e);
                     commands.entity(e).try_insert(crate::npc::ScriptedAnim);
+                    if let Some(keys) = feature {
+                        commands.entity(e).try_insert(crate::facefx::SceneFace::new(keys, t));
+                    }
                     let pos = ntf.translation;
                     let mut walking = false;
-                    if let Some((_, _, gait, to)) = loco {
+                    if let Some((k, (start, len, gait, to), stop, wait)) = loco {
                         if let Some(tp) = target(to) {
                             let d = (tp - pos).with_y(0.0);
-                            if d.length() > 0.3 {
+                            if d.length() > stop.max(0.3) {
+                                // (the scene waits at the key's end for it to be there, ten
+                                // seconds at most: before, it played on from wherever it was)
+                                if wait {
+                                    let held = st.held_for.entry((op, *gi, k)).or_default();
+                                    if t + 0.05 >= start + len.max(0.5) {
+                                        *held += dt;
+                                    }
+                                    if *held < 10.0 {
+                                        st.holds.insert(op, start + len.max(0.5) - 0.002);
+                                    }
+                                }
                                 let run = gait.eq_ignore_ascii_case("Run") || gait.eq_ignore_ascii_case("Sprint");
-                                let step = if run { 4.0 } else { 1.45 } * dt;
+                                // (at its gait's own pace, its feet's)
+                                let step = if run { npc.gait[2] } else { npc.gait[0] }.clamp(0.8, 7.0) * dt;
                                 ntf.translation += d.normalize() * step.min(d.length());
                                 npc.yaw = (-d.x).atan2(-d.z);
                                 walking = true;
@@ -1323,10 +1393,15 @@ fn play_matinees(
                     }
                     ntf.rotation = Quat::from_rotation_y(npc.yaw);
                     // the head turns to what it looks at, easing in and out over the key
-                    if let Some((start, len, to)) = look {
-                        if let Some(tp) = target(to) {
-                            let w = ((t - start) / 0.4).min((start + len - t) / 0.4).clamp(0.0, 1.0);
-                            commands.entity(e).try_insert(crate::npc::SceneLook { target: tp, weight: w });
+                    if let Some((start, len, to, part, speed)) = look {
+                        if let Some(target) = target(to) {
+                            let weight = ((t - start) / 0.4).min((start + len - t) / 0.4).clamp(0.0, 1.0);
+                            let who = if to.eq_ignore_ascii_case("Player") {
+                                Some(crate::npc::SceneLook::CORVO)
+                            } else {
+                                m.groups.iter().position(|gr| gr.name.eq_ignore_ascii_case(to)).and_then(|tg| binds.iter().find(|b| b.0 == tg as u32)).and_then(|b| g.actors.get(*b.1.first()? as usize)?.spawner)
+                            };
+                            commands.entity(e).try_insert(crate::npc::SceneLook { target, who, weight, part, speed });
                             st.lookers.insert(e);
                         }
                     } else if st.lookers.remove(&e) {

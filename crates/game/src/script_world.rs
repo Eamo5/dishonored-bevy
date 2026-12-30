@@ -108,7 +108,8 @@ pub enum AiFx {
     RingAlarm { targets: Vec<Val>, at: Vec<Val> },
     /// characters follow someone with their eyes (`DisSeqAct_NPCTrackTarget`), or stop; turning to
     /// them where they stand too
-    Track { npcs: Vec<Val>, target: Vec<Val>, on: bool, turn: bool },
+    /// (`how`: with what, and how fast: `npc::SceneLook`)
+    Track { npcs: Vec<Val>, target: Vec<Val>, on: bool, turn: bool, how: (u8, f32) },
 }
 
 /// What a cinematic keeps from Corvo: walking (`bDisableMovement`), looking (`bDisableTurning`), his
@@ -968,23 +969,13 @@ fn apply_ai_fx(
                 if targets.iter().any(|v| matches!(v, Val::Player)) {
                     if it.contains("sword") || (!add && it.ends_with("dishonoredinventoryitem")) {
                         stats.unarmed = !add;
-                    } else if add && it.contains("pistol") {
+                    } else if it.contains("pistol") {
                         // (the first given, the Tower's: the pistol alone, neither crossbow nor Heart)
-                        if !stats.weapons {
-                            stats.no_crossbow = true;
-                            stats.no_heart = true;
-                        }
-                        stats.weapons = true;
-                    } else if add && it.contains("crossbow") {
-                        stats.weapons = true;
-                        stats.no_crossbow = false;
-                    } else if add && it.contains("heart") {
-                        if !stats.weapons {
-                            stats.no_crossbow = true;
-                            stats.no_pistol = true;
-                        }
-                        stats.weapons = true;
-                        stats.no_heart = false;
+                        stats.set_weapon(crate::powers::Power::Pistol, add);
+                    } else if it.contains("crossbow") {
+                        stats.set_weapon(crate::powers::Power::Crossbow, add);
+                    } else if it.contains("heart") {
+                        stats.set_weapon(crate::powers::Power::Heart, add);
                     }
                 }
                 let sp = spawners(&targets);
@@ -1003,7 +994,7 @@ fn apply_ai_fx(
                     }
                 }
             }
-            AiFx::Track { npcs: who, target, on, turn } => {
+            AiFx::Track { npcs: who, target, on, turn, how } => {
                 let at = target.iter().find_map(|v| match v {
                     Val::Player => Some(None),
                     Val::Actor(a) => g.actors.get(*a as usize).and_then(|a| a.spawner).map(Some),
@@ -1016,7 +1007,7 @@ fn apply_ai_fx(
                     }
                     match (on, at) {
                         (true, Some(at)) => {
-                            commands.entity(e).try_insert(Tracking(at, turn));
+                            commands.entity(e).try_insert(Tracking(at, turn, how));
                         }
                         _ => {
                             commands.entity(e).try_remove::<(Tracking, crate::npc::SceneLook)>();
@@ -1141,7 +1132,10 @@ fn script_time(
             stats.mana = (stats.max_mana * m / 100.0).clamp(0.0, stats.max_mana);
         }
     }
-    for (mana, n) in std::mem::take(&mut vm.elixirs) {
+    for (mana, n, set) in std::mem::take(&mut vm.elixirs) {
+        if set {
+            *(if mana { &mut stats.mana_elixirs } else { &mut stats.health_elixirs }) = 0;
+        }
         if n >= 0 {
             let capacity = data.pawn(if mana { "m_nMaxManaElixir" } else { "m_nMaxHealthElixir" }, 10.0).max(0.0) as u32;
             stats.give_elixirs(mana, n as u32, capacity);
@@ -1151,15 +1145,13 @@ fn script_time(
         }
     }
     for u in std::mem::take(&mut vm.upgrades) {
-        if !stats.upgrades.contains(&u) {
-            stats.upgrades.push(u);
-        }
+        stats.add_upgrade(&u);
     }
     for k in std::mem::take(&mut vm.keys_taken) {
         stats.keys.retain(|x| !x.eq_ignore_ascii_case(&k));
     }
-    for (put_away, upgrades) in std::mem::take(&mut vm.inventory_ops) {
-        stats.stash(put_away, upgrades, &data, settings.difficulty);
+    for op in std::mem::take(&mut vm.inventory_ops) {
+        stats.stash(&op, &data, settings.difficulty);
     }
     if vm.has_stash != stats.stash.is_some() {
         vm.has_stash = stats.stash.is_some();
@@ -1625,6 +1617,25 @@ fn behavior_of(n: &Npc, held: bool, distracted: bool, reacting: bool, swarmed: b
     })
 }
 
+/// The brain's slot a behaviour takes (`EAISlot`, its tweak's `m_DesignatedSlot`).
+fn slot_of(behavior: &'static str) -> u8 {
+    match behavior.trim_start_matches("DisBehavior") {
+        "EscapeExplosion" => 16,
+        "Panic" => 15,
+        "MagicResponse" => 14,
+        "TriggerAlarm" => 13,
+        "EscapePlague" => 9,
+        s if s.contains("RatSwarm") => 8,
+        s if s.contains("Combat") => 11,
+        "React" => 7,
+        "Interact" => 6,
+        "Search" | "StationarySearch" => 5,
+        "Soiree" => 4,
+        "Notice" => 3,
+        _ => 0,
+    }
+}
+
 /// What each character's brain ran last, for `behaviors`: the behaviour, its lineage, when a
 /// swarm was last on it, and a reaction or a scene something more pressing cut into (let go:
 /// neither resumes, vslot 94).
@@ -1645,7 +1656,8 @@ fn behaviors(
     level: Option<Res<LevelInfo>>,
     time: Res<Time>,
     mut swarms: MessageReader<crate::swarm::SwarmOn>,
-    npcs: Query<(Entity, &Npc, Has<crate::npc::ScriptedAnim>, Has<crate::distraction::Distracted>)>,
+    npcs: Query<(Entity, &Npc, Has<crate::npc::ScriptedAnim>, Has<crate::distraction::Distracted>, Has<crate::possession::Possessed>)>,
+    cine: Res<Cinematic>,
     mut was: Local<BrainWas>,
 ) {
     let now = time.elapsed_secs();
@@ -1653,11 +1665,29 @@ fn behaviors(
         was.swarmed.insert(s.0, now);
     }
     let Some(mut vm) = vm else { return };
-    for (e, n, held, distracted) in &npcs {
+    vm.calls.clear();
+    for (e, n, held, distracted, possessed) in &npcs {
         if !was.lineage.contains_key(&e) {
             was.lineage.insert(e, crate::campaign::lineage(level.as_deref(), &n.pawn));
         }
         let swarmed = was.swarmed.get(&e).is_some_and(|t| now - t < 0.4);
+        // (what would take it from a scene; a cinematic's own go on whatever they feel)
+        if let Some(&a) = vm.spawner_actor.get(&n.spawner) {
+            let slot = match behavior_of(n, false, false, n.reacting > 0.0, swarmed, &was.lineage[&e]) {
+                _ if n.go.as_ref().is_some_and(|g| g.firm) => 17,
+                _ if cine.on => 0,
+                b => b.map_or(0, slot_of),
+            };
+            vm.calls.insert(
+                a,
+                crate::kismet::Call {
+                    slot,
+                    reels: !cine.on && (n.stagger > 0.0 || n.hit_react > 0.0 && !n.small_hit),
+                    taken: n.is_down() || n.mode == Mode::Choked || n.caught.is_some() || n.pulled.is_some() || n.knock.is_some() || n.flying || n.floored || possessed,
+                    comply: n.arms.scene_comply,
+                },
+            );
+        }
         let (react_gone, scene_gone) = was.dropped.get(&e).copied().unwrap_or_default();
         let (mut react_gone, mut scene_gone) = (react_gone && n.reacting > 0.0, scene_gone && held);
         let b = behavior_of(n, held && !scene_gone, distracted, n.reacting > 0.0 && !react_gone, swarmed, &was.lineage[&e]);
@@ -1772,7 +1802,7 @@ fn vanish_unseen(
 /// A character the scripts have following someone with its eyes: Corvo (`None`) or a
 /// spawner's character.
 #[derive(Component)]
-pub struct Tracking(pub Option<u32>, pub bool);
+pub struct Tracking(pub Option<u32>, pub bool, pub (u8, f32));
 
 fn track_targets(
     mut commands: Commands,
@@ -1793,7 +1823,8 @@ fn track_targets(
             Some(s) => spots.iter().find(|(f, _)| f.0 == s && !down.contains(&s)).map(|(_, t)| t.translation + Vec3::Y * 0.6),
         };
         if let Some(at) = at {
-            commands.entity(e).try_insert(crate::npc::SceneLook { target: at, weight: 1.0 });
+            use crate::npc::SceneLook;
+            commands.entity(e).try_insert(SceneLook { part: tr.2 .0, speed: tr.2 .1, ..SceneLook::on(tr.0.unwrap_or(SceneLook::CORVO), at) });
             // (turning to them where it stands, `m_UseFaceTo`, once they are well to its side)
             let free = tr.1 && !n.staged && n.go.is_none() && n.target.is_none() && matches!(n.mode, Mode::Idle) && n.velocity.with_y(0.0).length() < 0.1;
             if let Some((_, t)) = spots.get(e).ok().filter(|_| free) {
@@ -1823,8 +1854,8 @@ fn went(vm: Option<ResMut<Vm>>, mut done: MessageReader<crate::npc::Went>) {
 }
 
 /// Those the scripts have following someone keep up with them; the psychic always know where
-/// Corvo is.
-fn follow_and_sense(mut npcs: Query<(&mut Npc, &Transform, &FromSpawner)>, player: Query<&Transform, (With<crate::player::Player>, Without<Npc>)>) {
+/// Corvo is (and set on him, but for while a cinematic holds him).
+fn follow_and_sense(mut npcs: Query<(&mut Npc, &Transform, &FromSpawner)>, player: Query<&Transform, (With<crate::player::Player>, Without<Npc>)>, cine: Res<Cinematic>) {
     let ppos = player.single().map(|t| t.translation).ok();
     let leaders: Vec<(u32, Vec3)> = npcs.iter().filter(|(n, _, _)| !n.is_down()).map(|(_, t, f)| (f.0, t.translation)).collect();
     for (mut n, t, _) in &mut npcs {
@@ -1842,7 +1873,7 @@ fn follow_and_sense(mut npcs: Query<(&mut Npc, &Transform, &FromSpawner)>, playe
         if n.psychic {
             if let Some(p) = ppos {
                 n.last_seen = Some(p);
-                if n.mode != Mode::Combat && n.hostile() {
+                if n.mode != Mode::Combat && n.hostile() && !cine.on {
                     n.alert = crate::npc::Alert::Combat;
                     n.set_mode(Mode::Combat);
                 }

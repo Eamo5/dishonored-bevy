@@ -227,10 +227,11 @@ fn distract(
             let (stand, looking) = looks.get(e).map_or((None, false), |(a, l)| (a.stand_clip(&animator), l));
             dz.key = play_group(group, t, &mut animator, dz.key, stand);
             // (its head to what the scene has it look at, easing in and out over the key)
-            let look = group.tracks.iter().find_map(|tr| if let KTrack::LookAt(k) = tr { k.iter().find(|k| t >= k.0 && t < k.0 + k.1.max(0.3)) } else { None });
-            if let Some((at, (start, len, _))) = look.and_then(|k| target(&k.2).map(|at| (at, k))) {
+            let look = crate::matinee::look_now(group, t);
+            if let Some((at, (start, len, to, part, speed))) = look.and_then(|k| target(k.2).map(|at| (at, k))) {
                 let weight = ((t - start) / 0.4).min((start + len - t) / 0.4).clamp(0.0, 1.0);
-                commands.entity(e).try_insert(SceneLook { target: at, weight });
+                let who = to.eq_ignore_ascii_case("Player").then_some(SceneLook::CORVO);
+                commands.entity(e).try_insert(SceneLook { target: at, who, weight, part, speed });
             } else if looking {
                 commands.entity(e).try_remove::<SceneLook>();
             }

@@ -1044,7 +1044,8 @@ fn run_script(
         "inventory" => {
             // Exercise the same confiscation/return path as campaign Kismet.
             if let Some(vm) = vm.as_mut() {
-                vm.inventory_ops.push((cmd.get(1).is_some_and(|s| s == "stash"), true));
+                let put_away = cmd.get(1).is_some_and(|s| s == "stash");
+                vm.inventory_ops.push(crate::kismet::InventoryOp { put_away, upgrades: true, keep: vec!["Twk_Inv_HeartCorvo".into(), "Rune_AbsItm".into()], keep_notes: true });
             }
         }
         "addobjective" => {

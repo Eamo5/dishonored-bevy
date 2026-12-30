@@ -1517,7 +1517,24 @@ fn cook_matinee_as(pkg: &Package, idata: &Props, voices: &HashMap<[u32; 4], Vec<
         let Some(gp) = read_props(pkg, g) else { continue };
         let player = pkg.class_name(g) == "InterpGroupPlayer";
         let anim_sets = upk::props::object_array(pkg, &gp, "GroupAnimSets").into_iter().filter(|o| *o != 0).map(|o| pkg.obj_path(o)).collect();
-        let mut group = KInterpGroup { name: str_of(&gp, "GroupName"), tracks: Vec::new(), stage_mark: str_of(&gp, "StageMarkGroup"), player, anim_sets };
+        let flag = |k: &str| matches!(gp.get(k), Some(Value::Bool(true)));
+        let mut group = KInterpGroup {
+            name: str_of(&gp, "GroupName"),
+            tracks: Vec::new(),
+            stage_mark: str_of(&gp, "StageMarkGroup"),
+            player,
+            anim_sets,
+            ai: pkg.class_name(g) == "InterpGroupAI",
+            keeps: matches!(gp.get("CanInterruptMatinee"), Some(Value::Bool(false))),
+            unhurt: flag("bDisableHitReact"),
+            left: if flag("bHideOnInterrupt") {
+                1
+            } else if flag("bBecomeDynamicOnInterrupt") {
+                2
+            } else {
+                0
+            },
+        };
         if group.stage_mark.is_empty() || group.stage_mark == "None" {
             group.stage_mark = str_of(&gp, "m_StageMarkGroup");
         }
@@ -1604,7 +1621,7 @@ fn cook_matinee_as(pkg: &Package, idata: &Props, voices: &HashMap<[u32; 4], Vec<
                         group.tracks.push(KTrack::MatParam { materials, param: str_of(&tp, "ParamName"), points, vector });
                     }
                 }
-                "InterpTrackColorProp" if !before => group.tracks.push(KTrack::Color { prop: str_of(&tp, "PropertyName"), points: curve(pkg, &tp, "VectorTrack") }),
+                "InterpTrackColorProp" | "InterpTrackVectorProp" if !before => group.tracks.push(KTrack::Color { prop: str_of(&tp, "PropertyName"), points: curve(pkg, &tp, "VectorTrack") }),
                 "InterpTrackAkRTPC" if !before => group.tracks.push(KTrack::Rtpc { name: str_of(&tp, "Param"), points: curve(pkg, &tp, "FloatTrack") }),
                 "InterpTrackDirector" => {
                     for k in keys("CutTrack") {
@@ -1711,18 +1728,34 @@ fn cook_matinee_as(pkg: &Package, idata: &Props, voices: &HashMap<[u32; 4], Vec<
                         _ => "LocoKeys",
                     };
                     let mut list = Vec::new();
+                    let mut ways = Vec::new();
+                    let mut walks = Vec::new();
                     for k in keys(arr) {
                         let Some(kp) = k.object("Properties").filter(|o| *o > 0).and_then(|o| read_props(pkg, o)) else { continue };
                         let target = match kp.get("m_TargetType") {
                             Some(Value::Enum(e)) if e.contains("Player") => "Player".to_string(),
                             _ => str_of(&kp, "m_TargetName"),
                         };
+                        ways.push((look_part(kp.get("m_LookAtInfluence")), kp.float("m_SpeedFactor").unwrap_or(0.5)));
+                        walks.push((kp.float("m_fTargetStopDistance").unwrap_or(0.0) * crate::xform::UNIT, !matches!(kp.get("WaitForGoalReached"), Some(Value::Bool(false)))));
                         list.push((k.float("StartTime").unwrap_or(0.0), k.float("KeyLength").unwrap_or(1.0), str_of(&kp, "m_SpeedIdxName"), target));
                     }
                     match pkg.class_name(t).as_str() {
                         "InterpTrackFaceTo" => group.tracks.push(KTrack::FaceTo(list.into_iter().map(|(a, b, _, d)| (a, b, d)).collect())),
-                        "InterpTrackLookAt" => group.tracks.push(KTrack::LookAt(list.into_iter().map(|(a, b, _, d)| (a, b, d)).collect())),
-                        _ => group.tracks.push(KTrack::Locomotion(list)),
+                        "InterpTrackLookAt" => {
+                            group.tracks.push(KTrack::LookAt(list.into_iter().map(|(a, b, _, d)| (a, b, d)).collect()));
+                            group.tracks.push(KTrack::LookAtWays(ways));
+                        }
+                        _ => {
+                            group.tracks.push(KTrack::Locomotion(list));
+                            group.tracks.push(KTrack::LocoWays(walks));
+                        }
+                    }
+                }
+                "InterpTrackFaceFX" => {
+                    let list: Vec<_> = keys("FaceFXSeqs").iter().map(|k| (k.float("StartTime").unwrap_or(0.0), str_of(k, "FaceFXSeqName"))).filter(|k| !k.1.is_empty()).collect();
+                    if !list.is_empty() {
+                        group.tracks.push(KTrack::Face(list));
                     }
                 }
                 "InterpTrackAttachment" => {
@@ -1781,12 +1814,13 @@ fn cook_matinee_as(pkg: &Package, idata: &Props, voices: &HashMap<[u32; 4], Vec<
                     KTrack::Float { points, .. } => points.iter().map(|k| k.t).fold(0.0, f32::max),
                     KTrack::Anim(k) => k.iter().map(|k| k.0).fold(0.0, f32::max),
                     KTrack::Dialog(k) => k.iter().map(|k| k.0).fold(0.0, f32::max),
+                    KTrack::Face(k) => k.iter().map(|k| k.0).fold(0.0, f32::max),
                     KTrack::FaceTo(k) | KTrack::LookAt(k) => k.iter().map(|k| k.0 + k.1).fold(0.0, f32::max),
                     KTrack::Locomotion(k) => k.iter().map(|k| k.0 + k.1).fold(0.0, f32::max),
                     KTrack::Attach { keys, .. } => keys.iter().map(|k| k.0).fold(0.0, f32::max),
                     KTrack::Pins(k) => k.iter().map(|k| k.0 + k.1).fold(0.0, f32::max),
                     KTrack::MatParam { points, vector: false, .. } => points.iter().map(|k| k.t).fold(0.0, f32::max),
-                    KTrack::AnimStretch(_) | KTrack::AnimWeight(_) | KTrack::AnimRoot(_) | KTrack::PinModes(_) | KTrack::Look(_) | KTrack::AiControl(_) | KTrack::MatParam { .. } | KTrack::Color { .. } | KTrack::Rtpc { .. } => 0.0,
+                    KTrack::LookAtWays(_) | KTrack::LocoWays(_) | KTrack::AnimStretch(_) | KTrack::AnimWeight(_) | KTrack::AnimRoot(_) | KTrack::PinModes(_) | KTrack::Look(_) | KTrack::AiControl(_) | KTrack::MatParam { .. } | KTrack::Color { .. } | KTrack::Rtpc { .. } => 0.0,
                 };
                 end = end.max(last);
             }
@@ -1794,6 +1828,15 @@ fn cook_matinee_as(pkg: &Package, idata: &Props, voices: &HashMap<[u32; 4], Vec<
         m.length = if end > 0.0 { end } else { 5.0 };
     }
     Some(m)
+}
+
+/// What a look turns (`ELookAtInfluence`): torso and head 0, the head 1, the eyes 2.
+fn look_part(v: Option<&Value>) -> u8 {
+    match v {
+        Some(Value::Enum(e)) if e == "ELAI_Head" => 1,
+        Some(Value::Enum(e)) if e == "ELAI_Eyes" => 2,
+        _ => 0,
+    }
 }
 
 /// Subtitle text of every dialogue blurb, by GUID.

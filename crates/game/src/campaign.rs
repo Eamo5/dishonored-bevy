@@ -219,13 +219,14 @@ pub fn apply_loadout_from(list: &[dhcook::format::LoadoutDef], name: &str, s: &m
     let Some(l) = list.iter().find(|l| l.name.eq_ignore_ascii_case(name)) else { return false };
     // (Daud's wristbow his crossbow)
     let bow = |i: &String| i.contains("Crossbow") || i.contains("Wristbow");
-    s.weapons = l.items.iter().any(|i| bow(i) || i.contains("Pistol"));
-    s.no_crossbow = s.weapons && !l.items.iter().any(bow);
-    // (Daud's: the wristbow alone, neither pistol nor Heart)
-    let wristbow = l.items.iter().any(|i| i.contains("Wristbow"));
-    s.no_pistol = wristbow && !l.items.iter().any(|i| i.contains("Pistol"));
-    // (the Heart only where it lists it: not before the Outsider's dream, Hub1)
-    s.no_heart = !l.items.iter().any(|i| i.contains("Heart"));
+    let has = |k: &str| l.items.iter().any(|i| i.contains(k));
+    // (each only where it lists it: the Flooded District's is the Heart alone, no sword; Daud's
+    // has neither pistol nor Heart)
+    s.unarmed = !has("Sword");
+    s.weapons = false;
+    for (w, had) in [(crate::powers::Power::Pistol, has("Pistol")), (crate::powers::Power::Crossbow, l.items.iter().any(bow)), (crate::powers::Power::Heart, has("Heart"))] {
+        s.set_weapon(w, had);
+    }
     // its ammunition (by the original's `eDisAmmoType`) and elixirs, where it gives them
     if !l.ammo.is_empty() {
         for ty in 0..crate::gadgets::AMMO_TYPES as u8 {
@@ -279,9 +280,7 @@ pub fn apply_loadout_from(list: &[dhcook::format::LoadoutDef], name: &str, s: &m
         s.powers.insert(p.clone(), *lvl);
     }
     for u in &l.upgrades {
-        if !s.upgrades.contains(u) {
-            s.upgrades.push(u.clone());
-        }
+        s.add_upgrade(u);
     }
     true
 }

@@ -2524,6 +2524,58 @@ fields no longer show their stand-in "WW" behind the title.
     171 of them); touch volumes leave out Corvo or his host while he possesses someone
     (`m_bIgnorePossessingPawn`, `m_bIgnorePossessedPawn`); a tutorial has the pad's own words
     (`m_TutorialMessage_Gamepad`) with one in hand.
+- **What breaks off a scene** ("Interrupted", 564 of the maps' scenes with something wired to it).
+  A scene is a behaviour of its characters' brains like any other, in the slot its priority gives
+  it (`SeqAct_Interp`'s `m_AIBehaviorPriority`, unset for high; `TweaksBehavior_Soiree_*`'s
+  `m_DesignatedSlot`): high, Perform, gives way to a search, a remark, a fight, a fright, but not
+  to a guard only turning to look (Notice); low, Act, to that too; and in a few brains (Piero's,
+  Sokolov's, the Whalers', `TweaksBehavior_Soiree_Comply`) to none of them. What takes a
+  character's body from it ends any (`m_bCancelSoireeUponEntry`: dead, choked, assassinated,
+  thrown, stunned, possessed), a blow too unless its group minds none (`bDisableHitReact`, 322
+  groups); a group whose `CanInterruptMatinee` is off (31) leaves the rest at it, and a scene with
+  one of its characters down never begins. Its props are hidden or let fall as they say
+  (`bHideOnInterrupt`, 906: cigarettes, cups; `bBecomeDynamicOnInterrupt`, 20). Before, only scenes
+  held in a loop or of low priority broke off, whatever roused their characters: Havelock shot on
+  the lighthouse's jib left Emily standing in the air beside him, and the high-chaos ending could
+  only be lost.
+- **Emily on the ledge** (the high-chaos ending, `L_Lighth_HighChaos_P`): Havelock stopped, she falls,
+  hangs by the edge and can be caught till she lets go. For it a scene's clip whose root moves its
+  character (`MRMM_Translate`) moves it up and down too; a trigger used
+  (`SeqEvent_Used`) shows its `InteractText` ("Catch Emily", "Sewer Hatch"; before, "Use") from as
+  far as its `InteractDistance` where that is past Corvo's reach, only while its event and its touch
+  are on, and goes with whom it is hung on (`SeqAct_AttachToActor`); and no one starts a fight with
+  Corvo while a cinematic holds him, even one the scripts keep aware of him
+  (`DisSeqAct_AIPsychicAttention`; our reading: the scripts make Havelock neutral only as he takes
+  Emily up, four seconds into the scene).
+- **Corvo's things taken** (`DisSeqAct_BackupAndClearInventory`): his sword, pistol, crossbow, Heart,
+  coins, runes and notes with the rest, but for what the op keeps (`m_SkipTheseItems`,
+  `m_SkipTheseAbstractItem`, `m_SkipTheseUpgrades`, `m_bSkipAllChapterNotes`): the Whalers leave him
+  the Heart, his runes, his notes and what is sewn into his coat, and he wakes in the Flooded District
+  with no blade till he finds one or his gear. Before, he kept his weapons, and lost his armour,
+  charm slots and spyglass. A start loadout gives the weapons it lists and no more
+  (`Twk_PlayerLoadout_Flooded`: the Heart alone). The pistol is his once found, given, or bought from
+  Piero ("Corvo's Pistol", `m_pAddItemIfMissing`); before, it came with the crossbow. What the scripts
+  give him comes to hand unless told not to (`DisSeqAct_AddInventoryItem`'s `m_bEquipNewItem`: the
+  Heart in the Outsider's dream), and the dream leaves him no mana elixirs
+  (`eDisElixirOp_SetElixirCount`), where it gave him one.
+- **Eyes shut in scenes** (`InterpTrackFaceFX`, 21 groups): Lizzy Stride asleep in the pillory, Sokolov
+  carried off in the boat, Emily in her nightmare, Campbell dead in his chair. Before, they stared.
+- **Ropes paid out** (`InterpTrackVectorProp`'s `DrawScale3D`): Kaldwin's Bridge's drawbridge hangs by its
+  cables and its counterweights by theirs as it goes up, as do the Tower's boat lift and the
+  refinery's; before, they stayed the length they were placed.
+- **Long subtitles in parts** (the HUD tweak's `m_SubtitleMaxChars`, 156; `DisSubtitle`'s
+  `m_TextPartsRatio`, how it is shared out our reading): 348 of the lines, the Lord Regent's
+  confession and the audiographs among them, show so many letters at a time, broken between words,
+  each part for its share of the voice. Before, the whole of it ran off the bottom of the screen.
+- **Where a character looks** (`InterpTrackLookAt`'s and `DisSeqAct_NPCTrackTarget`'s `m_LookAtInfluence`
+  and `m_SpeedFactor`; talk's `m_LookType`): with the head alone (1,518 of the scenes' keys), torso and
+  head, or the eyes, as fast as told, laid by the same look-at grids as its other looks and at the
+  other's head, up or down to it (Emily to the Loyalists, and they to her). Before, a scene's look
+  turned neck and back about the upright alone, always both.
+- **Scenes wait for their walkers** (`InterpTrackLocomotion`'s `WaitForGoalReached`, on unless told): a
+  scene is held at a walk's end till its character is there (ten seconds at most), who stops as far
+  off as told (`m_fTargetStopDistance`) and goes at its own gait's pace; before, it played on from
+  wherever they had got to. Those of `m_bForcesUndrawBeforePlaying` (147) have empty hands.
 - **Whom a line is said to** (`DisConv_Blurb`'s `m_SpokenTo` and `m_LookType`; 13,900 of the maps'
   60,300 lines): its speaker looks at that one, Corvo, the one it talks with or another of three, with
   its head, its eyes alone, turning to face them, or at nothing (the guards muttering to themselves),
@@ -3111,8 +3163,8 @@ fields no longer show their stand-in "WW" behind the title.
   `m_SoireeControlType`, `m_BreakMode`, `m_LoopCount`; `KTrack::PinModes`, scene version 160)
   hold it: the section loops (or, `ESCT_Pause`, holds at its start) until the scripts pull its
   pin (the `SCT_<pin>` input), let go at once (`ESBM_BreakImmediately`) or at its loop's end,
-  or until it has looped its own count; an ambient scene so held breaks off ("Interrupted")
-  when one of its characters is roused, fighting, fleeing or down. Before, every scene played
+  or until it has looped its own count, or it breaks off (see What breaks off a scene, above).
+  Before, every scene played
   straight through: Coldridge's pillory scene ended at once, its "Released" put Lizzy Stride to
   sleep with a 1000-point `DisDamageType_InstantSleep` hit that killed her, and the mission was
   lost at the start. A scripted hit of that type now puts its target to sleep, unharmed.
