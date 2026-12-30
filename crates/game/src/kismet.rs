@@ -239,7 +239,8 @@ pub enum Effect {
     TargetCard(crate::targetcard::Fate),
     /// a choice for the player (`DisSeqAct_DialogScriptedChoice`): the op, its options, its title
     Choice(u32, Vec<(usize, String)>, String),
-    Location(String),
+    /// a place's name put up, and whether without its sound
+    Location(String, bool),
     /// fade the screen to this opacity of a colour (sRGB), kept so once there or gone
     Fade { to: f32, time: f32, color: [f32; 3], keep: bool },
 
@@ -5677,7 +5678,8 @@ impl Vm {
             }
             "DisSeqAct_ShowLocationDiscovery" => {
                 if let Some(n) = self.ps(op, "m_LocationName") {
-                    self.effects.push(Effect::Location(n));
+                    let silent = self.pb(op, "m_bNoSound") == Some(true);
+                    self.effects.push(Effect::Location(n, silent));
                 }
                 self.fire(op, 0);
             }
@@ -8322,7 +8324,7 @@ pub struct ScriptUi {
     fade_gone: bool,
     alpha: f32,
     /// a location to announce (`location` shows it)
-    pub location: Option<String>,
+    pub location: Option<(String, bool)>,
     /// the lines being said with their subtitles (`m_MainSubtitles`, `m_SecondarySubtitles`)
     said: Vec<Said>,
     /// the subtitle field (`Subtitles`): its text, and its alpha tween (from, to, elapsed)
@@ -10435,7 +10437,7 @@ pub fn apply_effects(
                     q.push_target(f);
                 }
             }),
-            Effect::Location(l) => ui.location = Some(l),
+            Effect::Location(l, silent) => ui.location = Some((l, silent)),
             Effect::Subtitle(t, d) => ui.say(Said { text: t, left: d, total: d, by: None, radius: 0.0, main: true, priority: false }),
             Effect::Stream(name, load) => {
                 // the sublevel's characters come or go

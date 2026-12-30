@@ -1292,7 +1292,7 @@ fn run_script(
             let name = cmd[1..].join(" ").replace('_', " ");
             commands.queue(move |w: &mut World| {
                 if let Some(mut ui) = w.get_resource_mut::<crate::kismet::ScriptUi>() {
-                    ui.location = Some(name);
+                    ui.location = Some((name, false));
                 }
             });
         }

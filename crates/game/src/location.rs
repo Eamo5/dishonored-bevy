@@ -100,7 +100,7 @@ fn start_banner(
     mut sounds: MessageWriter<crate::audio::PostEvent>,
 ) {
     let Some(mut ui) = script_ui else { return };
-    let Some(name) = ui.location.take() else { return };
+    let Some((name, silent)) = ui.location.take() else { return };
     // (a banner up goes; one from before a load is gone already)
     if let Some(e) = banner.root.take() {
         commands.entity(e).try_despawn();
@@ -155,7 +155,10 @@ fn start_banner(
     banner.root = Some(root);
     banner.t = None;
     banner.layout = None;
-    sounds.write(crate::audio::PostEvent::named(SOUND, None));
+    // (`m_bNoSound`: the Tower's and the Flooded District's openings)
+    if !silent {
+        sounds.write(crate::audio::PostEvent::named(SOUND, None));
+    }
 }
 
 #[allow(clippy::type_complexity)]

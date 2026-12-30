@@ -1345,7 +1345,8 @@ fields no longer show their stand-in "WW" behind the title.
   revealed from the middle by the growing mask while the separators slide in across each
   other, the feathered ornaments open at either end and the backing widens from 30%; after
   the HUD tweak's `m_fLocationDiscoveryDuration` (5 s) it fades as the separators draw back,
-  with the `Discovery` music cue. Script: `location NAME`.
+  with the `Discovery` music cue, but for the two that open the Tower and the Flooded District
+  (`m_bNoSound`; before, the cue played over them too). Script: `location NAME`.
 - **The front end and pause screen as their Scaleform movies draw them** (`frontend.rs`):
   the title (`m_StartScreen`: the logo, "PRESS ANY KEY"); the main menu over the menu map's
   flying camera (`m_MainMenu`: blades, compass, splatters, logo, Corvo's portrait, and the
