@@ -820,7 +820,7 @@ pub(crate) fn kill_cam(mode: u8, last_foe: bool) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn sword_input(
+pub(crate) fn sword_input(
     time: Res<Time>,
     swing_marks: Res<crate::arms::SwingMarks>,
 
@@ -879,12 +879,9 @@ fn sword_input(
         return;
     }
     let grabbed = cursor.grab_mode != CursorGrabMode::None || scripted.is_some();
-    // empty hands: attacking or blocking draws the sword (and does nothing more)
+    // empty hands: attacking or blocking draws the sword (`hands.rs`)
     if stats.sheathed {
         sword.blocking = false;
-        if grabbed && (bind.just_pressed(crate::bindings::Act::Primary) || bind.just_pressed(crate::bindings::Act::Block)) {
-            stats.sheathed = false;
-        }
         return;
     }
     let Ok(cg) = cam.single() else { return };

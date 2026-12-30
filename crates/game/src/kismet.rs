@@ -2107,7 +2107,8 @@ pub struct Vm {
     /// the rain box set (`DisSeqAct_SetRainEmitter`): op, emitter, drops, start delay
     pub rain: Option<(u32, Vec<Val>, u32, f32)>,
     /// items put in Corvo's hands (`DisSeqAct_EquipItemType`): targets, item class
-    pub equip: Vec<(Vec<Val>, String)>,
+    /// (who, what, in the left hand, at once: no clip)
+    pub equip: Vec<(Vec<Val>, String, bool, bool)>,
     /// camera lens effects (`DisSeqAct_SpawnCameraLensEffect`): op, and to start (particle
     /// system, looping, life span) or else stop looping
     pub lens: Vec<(u32, Option<(u32, bool, f32)>)>,
@@ -4607,7 +4608,8 @@ impl Vm {
             "DisSeqAct_EquipItemType" => {
                 let targets = self.read(op, "Target");
                 let item = self.ps(op, "m_pItemTypeToEquip").unwrap_or_default();
-                self.equip.push((targets, item));
+                let left = self.ps(op, "m_PreferredUsage").is_some_and(|u| u.ends_with("Secondary"));
+                self.equip.push((targets, item, left, self.pb(op, "m_bDoInstantly").unwrap_or(false)));
                 self.fire(op, 0);
             }
             "DisSeqAct_SpawnCameraLensEffect" => {

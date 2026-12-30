@@ -428,6 +428,9 @@ pub struct PlayerStats {
     /// Hound Pits): attacking or blocking draws the sword again
     #[serde(default)]
     pub sheathed: bool,
+    /// and at once, without its clip (`m_bDoInstantly`)
+    #[serde(skip)]
+    pub sheath_at_once: bool,
     /// the story's current chapter (`DisSeqAct_SetCurrentChapter` tag)
     pub chapter: String,
     /// his things put away by the scripts (`DisSeqAct_BackupAndClearInventory`), until given
@@ -750,6 +753,7 @@ impl Default for PlayerStats {
             keys: Vec::new(),
             unarmed: false,
             sheathed: false,
+            sheath_at_once: false,
             chapter: String::new(),
             damage_taken_bonus: 0.0,
             mana_shield: false,

@@ -324,6 +324,8 @@ pub struct PowerEquipped(pub Power);
 #[derive(Resource)]
 pub struct Powers {
     pub selected: Power,
+    /// what his left hand held, put away (`hands.rs`)
+    pub put_away: Option<Power>,
     pub dark_vision: bool,
     /// seconds of Dark Vision left
     pub dark_vision_left: f32,
@@ -409,6 +411,7 @@ impl Default for Powers {
     fn default() -> Self {
         Self {
             selected: Power::Empty,
+            put_away: None,
             dark_vision: false,
             dark_vision_left: 0.0,
             aiming: false,
@@ -598,6 +601,8 @@ fn remove_arrows(mut commands: Commands, vm: Option<ResMut<crate::kismet::Vm>>, 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct PowersSave {
     selected: Power,
+    #[serde(default)]
+    put_away: Option<Power>,
     dark_vision_left: f32,
     cooldown: f32,
     cooking: Option<(Power, f32)>,
@@ -617,6 +622,7 @@ impl PowersSave {
     pub fn capture(powers: &Powers, time: &TimeControl) -> Self {
         Self {
             selected: powers.selected,
+            put_away: powers.put_away,
             dark_vision_left: if powers.dark_vision { powers.dark_vision_left } else { 0.0 },
             cooldown: powers.cooldown,
             cooking: powers.cooking,
@@ -631,6 +637,7 @@ impl PowersSave {
     pub fn restore(self, powers: &mut Powers, time: &mut TimeControl) {
         *powers = Powers {
             selected: self.selected,
+            put_away: self.put_away,
             dark_vision: self.dark_vision_left > 0.0,
             dark_vision_left: self.dark_vision_left,
             cooldown: self.cooldown,
@@ -917,7 +924,7 @@ impl Shortcuts {
 /// The trials set the shortcuts to their own tools (`DisSeqAct_DLC05_SetPowerWheelShortcuts`: the
 /// keyboard's ten, the pad's four), each slot as they name it or empty, and kept so: as if Corvo
 /// had chosen them.
-fn script_shortcuts(vm: Option<ResMut<crate::kismet::Vm>>, mut slots: ResMut<Shortcuts>) {
+pub(crate) fn script_shortcuts(vm: Option<ResMut<crate::kismet::Vm>>, mut slots: ResMut<Shortcuts>) {
     let Some(mut vm) = vm else { return };
     for (keys, pad) in std::mem::take(&mut vm.wheel_shortcuts) {
         for (i, k) in keys.iter().enumerate() {
@@ -1026,7 +1033,7 @@ fn select_power(
         }
     }
     // lost what was held (a fresh map, a script took it), or an empty hand and something to hold
-    if sel.is_none() && ((powers.selected != Power::Empty && !powers.selected.owned(&stats)) || (powers.selected == Power::Empty && !list.is_empty())) {
+    if sel.is_none() && ((powers.selected != Power::Empty && !powers.selected.owned(&stats)) || (powers.selected == Power::Empty && powers.put_away.is_none() && !list.is_empty())) {
         // a power first (the left hand's natural use), else any item
         sel = Some(list.iter().copied().find(|p| p.key().is_some()).or(list.iter().copied().find(|p| !p.is_ranged())).or(list.first().copied()).unwrap_or(Power::Empty));
     }

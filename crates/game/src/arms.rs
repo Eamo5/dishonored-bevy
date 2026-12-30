@@ -1231,7 +1231,10 @@ fn animate_arms(
     // once)
     if stats.sheathed != st.sheathed {
         st.sheathed = stats.sheathed;
-        if !stats.sheathed && !base_busy {
+        if stats.sheath_at_once {
+            // (`m_bDoInstantly`: before, its clip played over the scene it was put away for)
+            (st.equipping, st.unequipping) = (false, false);
+        } else if !stats.sheathed && !base_busy {
             st.unequipping = false;
             if let Some(cl) = c.equip[p.crouched as usize].or(c.equip[0]) {
                 anim.restart(cl, false, 1.0, 0.1);

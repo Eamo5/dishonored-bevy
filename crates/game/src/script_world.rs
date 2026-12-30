@@ -1178,29 +1178,49 @@ fn script_time(
         }
     }
     // items put in Corvo's hands: empty hands (the sword away), the sword, or a left-hand one
-    for (targets, item) in std::mem::take(&mut vm.equip) {
+    let equips = std::mem::take(&mut vm.equip);
+    for (targets, item, left_hand, at_once) in equips {
         if !targets.iter().any(|v| matches!(v, Val::Player)) {
             continue;
         }
         let it = item.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        // (a power's bare hand, in place of what it holds)
+        let bare = || crate::powers::SHORTCUT_ORDER.iter().copied().find(|p| !p.is_gadget() && p.owned(&stats)).filter(|_| powers.selected.is_gadget() || powers.selected == crate::powers::Power::Empty);
         let left = match it.as_str() {
+            // (his left hand's alone, `EDisEquipUsage_Secondary`, leaves the sword be: Daud bleeding
+            // his hand on Timsh's altar has it to cut with; before, it was gone)
+            "dishonoreditemempty" if left_hand => {
+                if powers.selected != crate::powers::Power::Empty {
+                    powers.put_away = Some(powers.selected);
+                    powers.selected = crate::powers::Power::Empty;
+                }
+                None
+            }
             "dishonoreditemempty" => {
                 stats.sheathed = true;
+                stats.sheath_at_once = at_once;
                 None
             }
             "dishonoredwepsword" => {
                 // (put in his hand, he has it: a challenge's loadout after its inventory was
                 // emptied)
                 stats.sheathed = false;
+                stats.sheath_at_once = at_once;
                 stats.unarmed = false;
                 None
             }
             "dishonoredweppistol" => Some(crate::powers::Power::Pistol),
-            "diswepcrossbow" => Some(crate::powers::Power::Crossbow),
+            "diswepcrossbow" | "disdlc06wepcrossbow" => Some(crate::powers::Power::Crossbow),
+            "diswepgrenade" => Some(crate::powers::Power::Grenade),
             "disgadget_heart" => Some(crate::powers::Power::Heart),
+            "disitempowers" => match powers.put_away.filter(|p| !p.is_gadget() && p.owned(&stats)) {
+                Some(p) if powers.selected == crate::powers::Power::Empty => Some(p),
+                _ => bare(),
+            },
             _ => None,
         };
         if let Some(l) = left {
+            powers.put_away = None;
             powers.selected = l;
         }
     }

@@ -1167,6 +1167,7 @@ pub fn use_focus(
                 if w.contains("sword") {
                     stats.unarmed = false;
                     stats.sheathed = false;
+                    stats.sheath_at_once = false;
                 } else if w.contains("crossbow") {
                     stats.weapons = true;
                     stats.no_crossbow = false;

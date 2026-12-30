@@ -333,6 +333,11 @@ impl Bindings {
         self.state[a.index()] & RELEASED != 0
     }
 
+    /// A press answered: nothing more comes of it this frame.
+    pub fn spend(&mut self, a: Act) {
+        self.state[a.index()] = 0;
+    }
+
     /// The pad holds an action down this frame (`pad::pad_input`, before `update_acts`).
     pub fn pad_hold(&mut self, a: Act) {
         self.pad[a.index()] = true;

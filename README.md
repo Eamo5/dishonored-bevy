@@ -2524,6 +2524,17 @@ fields no longer show their stand-in "WW" behind the title.
     171 of them); touch volumes leave out Corvo or his host while he possesses someone
     (`m_bIgnorePossessingPawn`, `m_bIgnorePossessedPawn`); a tutorial has the pad's own words
     (`m_TutorialMessage_Gamepad`) with one in hand.
+- **Corvo's hands put away and drawn** (`hands.rs`): holding Use with nothing before him to use puts
+  away the sword and what is in the left hand (`Twk_Pawn_PlayerInput`'s `m_fUnequipButtonTime`,
+  0.3 s; `Sword_Ready_UnEquip`, `Powers_Ready_Unequip`): he walks a tenth faster, sees more, and the
+  Boyles' guests stop asking him to. Attacking or using the left hand draws both and does no more;
+  blocking has the sword up at once; while they are still going down only the hand asked for comes
+  back, so one can be kept without the other; the wheel and the shortcuts bring the sword with what
+  they take. Each hand remembers its own (`DisEquipUsageInfo.m_iReequipSlot`), in saves too. The
+  scripts empty each by itself (`DisSeqAct_EquipItemType` with `m_PreferredUsage`), at once with
+  `m_bDoInstantly`: Daud bleeding his hand on Timsh's altar keeps the sword he cuts it with, and both
+  hands are empty round the Hound Pits. Before, nothing could be put away, the left hand's emptying
+  took the sword instead, and the left hand stayed up all through the Hound Pits.
 - **What order the scripts run in**: as the engine's `ExecuteActiveOps` runs its stack (0x00700740,
   0x006e5050, as roshan's r614/blink research decoded it): the op on top with every input it has been
   given, then what its outputs reach, the first link of the first output next, so that all an op leads
