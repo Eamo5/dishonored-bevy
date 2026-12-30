@@ -1754,6 +1754,8 @@ pub struct VmSave {
     /// the tutorial lines up by op: shown at, gone at (none: until hidden)
     #[serde(default)]
     tutorials_up: Vec<(u32, f32, Option<f32>)>,
+    #[serde(default)]
+    tutorials_seen: Vec<u32>,
     /// objectives whose markers the journal turned the other way
     #[serde(default)]
     marker_flips: Vec<String>,
@@ -2234,6 +2236,8 @@ pub struct Vm {
     pub wheel_off: bool,
     /// the tutorial lines up (`DisSeqAct_SetTutorialMessage`, by op): when shown, until when
     tutorials_up: HashMap<u32, (f32, f32)>,
+    /// the hints to be shown once that have been (`m_bShowOnce`)
+    tutorials_seen: HashSet<u32>,
     /// objectives whose markers the journal turned the other way (`OnToggleHUDMarker`)
     marker_flips: std::collections::BTreeSet<String>,
     /// characters dressed differently (`DisSeqAct_NPCSetMaterials`): targets, op, set (else
@@ -2272,7 +2276,7 @@ pub struct Vm {
     pub fall_fx: Vec<(u32, bool)>,
     /// the scripts' switches over Corvo's means
     pub switches: Switches,
-    /// limbs the scripts cut (`DisSeqAct_SeverLimb`): targets, the joint, with gore
+    /// limbs the scripts cut (`DisSeqAct_SeverLimb`): targets, the joint, whether eaten (no piece left)
     pub severs: Vec<(Vec<Val>, String, bool)>,
     /// music boxes the scripts force (true) or forbid (false), by spawner
     /// (`DisSeqAct_PlayMusicBox`; absent: as the Overseer wishes)
@@ -2584,6 +2588,7 @@ impl Vm {
             ammo_mods: Vec::new(),
             wheel_off: false,
             tutorials_up: HashMap::new(),
+            tutorials_seen: HashSet::new(),
             marker_flips: Default::default(),
             switches: Switches::default(),
             severs: Vec::new(),
@@ -5766,7 +5771,12 @@ impl Vm {
                         // (both at once, as a gate's one output drives them: shown if it isn't
                         // up, hidden if it is, as the exe's activation sees the two impulses)
                         match input {
+                            // (one to be shown once, `m_bShowOnce`, seen already: not again)
+                            0 if self.tutorials_seen.contains(&op) => {}
                             0 if !self.tutorials_up.get(&op).is_some_and(|up| self.time < up.1) => {
+                                if self.pb(op, "m_bShowOnce") == Some(true) {
+                                    self.tutorials_seen.insert(op);
+                                }
                                 let secs = self.pf(op, "m_fDuration").filter(|d| *d > 0.0).unwrap_or(f32::INFINITY);
                                 self.effects.push(Effect::Tutorial(t, secs, self.pb(op, "m_bForceDisplay").unwrap_or(false)));
                                 self.tutorials_up.insert(op, (self.time, self.time + secs));
@@ -6452,8 +6462,9 @@ impl Vm {
             // ---------------------------------------------------- characters and things
             "DisSeqAct_SeverLimb" => {
                 let joint = self.ps(op, "m_JointName").unwrap_or_else(|| "neck_jnt".into());
-                let gore = self.pb(op, "m_bShowGore").unwrap_or(true);
-                self.severs.push((self.read(op, "Target"), joint, gore));
+                // (its piece hidden: eaten, the kennel's body's forearm and head)
+                let eaten = self.pb(op, "m_bHideLimb") == Some(true);
+                self.severs.push((self.read(op, "Target"), joint, eaten));
                 self.fire(op, 0);
             }
             "DisSeqAct_PlayMusicBox" => {
@@ -7468,6 +7479,7 @@ impl Vm {
             joints_broken: self.joints_broken.iter().cloned().collect(),
             tower_shots: self.tower_shots.clone(),
             tower_cmds: self.tower_cmds.clone(),
+            tutorials_seen: self.tutorials_seen.iter().copied().collect(),
             tutorials_up: self.tutorials_up.iter().map(|(op, up)| (*op, up.0, up.1.is_finite().then_some(up.1))).collect(),
             marker_flips: self.marker_flips.iter().cloned().collect(),
             arms_mesh: self.arms_mesh.clone(),
@@ -7534,6 +7546,7 @@ impl Vm {
         self.joints_broken = s.joints_broken.into_iter().collect();
         self.tower_shots = s.tower_shots;
         self.tower_cmds = s.tower_cmds;
+        self.tutorials_seen = s.tutorials_seen.into_iter().collect();
         self.tutorials_up = s.tutorials_up.into_iter().map(|(op, at, until)| (op, (at, until.unwrap_or(f32::INFINITY)))).collect();
         self.marker_flips = s.marker_flips.into_iter().collect();
         self.arms_mesh = s.arms_mesh;

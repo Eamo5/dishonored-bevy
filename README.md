@@ -485,6 +485,13 @@ are in the settings file, `pad_binding_set` 0-3):
   (`Gadgets_Grenade_Cooking_In`, `_Idle`), is thrown (`Gadgets_Grenade_Deploy`, out of the hand
   half way through), and the next is taken from the belt (`_Reload`), or with none left the hand
   comes back empty (`_OutOfAmmo`).
+- **The scripts' severed limbs** (`DisSeqAct_SeverLimb`): one whose piece is to be hidden
+  (`m_bHideLimb`) is cut as an eaten one is, gone from the body with nothing left beside it. The body
+  the hounds had in the Overseers' kennel (there only if an earlier choice put it there) lacks its
+  forearm and its head, and only its lower leg lies by it; before, all three did.
+- **Hints shown once** (`DisSeqAct_SetTutorialMessage`'s `m_bShowOnce`, the Outsider's dream's and the
+  Thief trial's): seen, they don't come up again, in a loaded game either; before, each of the three
+  places that ask for them brought them back.
 - **Beheadings and severed limbs** (`gore.rs`): a finisher is a beheading now and then
   (`m_HeadChop`, `m_fBeheadRandomChance` 25%: `Sword_Ready_Fatality_Behead_A/B_Master` with the
   victim's `Generic_Fatality_Behead_*_Slave`); the victim's clip cuts at its
