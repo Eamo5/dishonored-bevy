@@ -10,7 +10,7 @@
 use crate::audio::PostEvent;
 use crate::gamedata::Data;
 use crate::gameplay::{HudMessages, PlayerStats};
-use crate::level::{GROUP_PROP, GROUP_WORLD};
+use crate::level::{GROUP_PROP, GROUP_SHOT, GROUP_WORLD};
 use crate::npc::{Kind, Mode, Npc, NPC_CENTER};
 use crate::player::{Player, RADIUS, STAND_HALF};
 use crate::GameState;
@@ -254,7 +254,7 @@ fn best_host<'a>(
     overrides: &PossessOverrides,
     refused_too: bool,
 ) -> Option<(Entity, bool)> {
-    let filter = QueryFilter::default().exclude_collider(player).groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP));
+    let filter = QueryFilter::default().exclude_collider(player).groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP));
     let mut best: Option<(f32, Entity, bool)> = None;
     let people = npcs.filter_map(|(e, t, npc)| {
         // (the scripts may allow a story character, or forbid anyone)

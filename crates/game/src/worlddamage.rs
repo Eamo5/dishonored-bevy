@@ -6,7 +6,7 @@
 use crate::gamedata::Attrs;
 use crate::gameplay::{HitKind, NpcHit};
 use crate::kismet::Vm;
-use crate::level::{InstanceCollider, LevelInfo, LevelInstance, GROUP_PROP, GROUP_WORLD};
+use crate::level::{InstanceCollider, LevelInfo, LevelInstance, GROUP_PROP, GROUP_SHOT};
 use crate::npc::FromSpawner;
 use crate::player::Player;
 use crate::GameState;
@@ -213,10 +213,10 @@ fn world_damage(
     let scene = &level.scene;
     // each listener's bounds (world boxes)
     let want: std::collections::HashSet<u32> = listeners.iter().flat_map(|&a| vm.g.actors[a as usize].instances.iter().copied()).collect();
-    let mut placed: std::collections::HashMap<u32, (GlobalTransform, Option<Entity>)> = std::collections::HashMap::new();
+    let mut placed: std::collections::HashMap<u32, (GlobalTransform, Vec<Entity>)> = std::collections::HashMap::new();
     for (li, gt, col) in &instances {
         if want.contains(&li.index) {
-            placed.insert(li.index, (*gt, col.map(|c| c.0)));
+            placed.insert(li.index, (*gt, col.map(|c| [Some(c.0), c.1]).into_iter().flatten().flatten().collect()));
         }
     }
     let boxes: Vec<(u32, Vec<(Vec3, Vec3)>, Vec<Entity>)> = listeners
@@ -229,7 +229,7 @@ fn world_damage(
                 let (Some((gt, col)), Some(inst)) = (placed.get(i), scene.instances.get(*i as usize)) else { continue };
                 let Some(mesh) = scene.meshes.get(inst.mesh as usize) else { continue };
                 bx.push(world_box(gt, Vec3::from(mesh.min), Vec3::from(mesh.max)));
-                cols.extend(*col);
+                cols.extend(col);
             }
             if let Some(v) = ka.volume.and_then(|v| scene.volumes.get(v as usize)) {
                 for h in &v.hulls {
@@ -263,7 +263,7 @@ fn world_damage(
             Reach::Hit { collider, at } => point(at, Some(collider), &mut struck),
             Reach::Ray { from, dir, len } => {
                 let Some(ctx) = &ctx else { continue };
-                let mut filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP));
+                let mut filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP));
                 if let Some(pe) = pe {
                     filter = filter.exclude_collider(pe);
                 }

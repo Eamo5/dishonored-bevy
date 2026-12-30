@@ -8,7 +8,7 @@ use crate::anim::{Animator, ClipId};
 use crate::audio::PostEvent;
 use crate::gadgets::Explosion;
 use crate::gameplay::{PlayerStats, Strikeable, Struck, TimeControl};
-use crate::level::{GameAssets, LevelInfo, GROUP_PROP, GROUP_WORLD};
+use crate::level::{GameAssets, LevelInfo, GROUP_PROP, GROUP_SHOT, GROUP_WORLD};
 use crate::npc::{Mode, Npc};
 use crate::player::{Player, PlayerCamera};
 use crate::swim::{Swim, Waters};
@@ -260,7 +260,7 @@ fn fish_target_visible(ctx: &RapierContext, from: Vec3, target: Vec3) -> bool {
     let distance = to.length();
     distance < 0.001 || ctx.cast_ray(from, to / distance, distance, true,
         QueryFilter::default().exclude_sensors()
-            .groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP))).is_none()
+            .groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP))).is_none()
 }
 
 #[cfg(test)]
@@ -272,7 +272,7 @@ mod cover_tests {
 
     #[test]
     fn explosions_respect_fish_cover_and_remove_dead_hosts() {
-        for group in [GROUP_WORLD, GROUP_PROP] {
+        for group in [crate::level::GROUP_WALL, GROUP_PROP] {
             let mut app = App::new();
             app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::scene::ScenePlugin, TransformPlugin, RapierPhysicsPlugin::<NoUserData>::default()))
                 .init_resource::<Assets<Mesh>>().add_message::<Struck>().add_message::<Explosion>().add_message::<PostEvent>()
@@ -395,7 +395,7 @@ mod cover_tests {
             });
         app.update();
         assert!(app.world().resource::<Reachable>().0);
-        for group in [GROUP_WORLD, GROUP_PROP] {
+        for group in [crate::level::GROUP_WALL, GROUP_PROP] {
             let cover = app.world_mut().spawn((Collider::cuboid(0.01, 1.0, 1.0), Transform::from_xyz(0.2, 0.0, 0.0), CollisionGroups::new(group, Group::ALL))).id();
             app.update();
             assert!(!app.world().resource::<Reachable>().0, "even a target within bite reach is blocked");

@@ -28,7 +28,7 @@ impl Plugin for LevelPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(LightTuning::default())
             .add_systems(OnEnter(GameState::InGame), spawn_level.in_set(LevelSpawnSet))
-            .add_systems(Update, (run_sun_probes, stream_volumes, dominant_shadows).run_if(in_state(GameState::InGame)));
+            .add_systems(Update, (run_sun_probes, stream_volumes, fine_colliders, far_lods, dominant_shadows).run_if(in_state(GameState::InGame)));
     }
 }
 
@@ -144,9 +144,132 @@ pub fn stream_volumes(mut commands: Commands, vm: Option<Res<crate::kismet::Vm>>
 pub struct MatSwaps(pub Vec<(u32, Entity, Handle<Ue3Material>)>);
 
 /// Collider entity belonging to a level instance (kept separate so render transforms
-/// can carry non-uniform scale).
+/// can carry non-uniform scale), and the one of its triangles where it has two: its child, met
+/// by shots, sight and light alone.
 #[derive(Component)]
-pub struct InstanceCollider(pub Entity);
+pub struct InstanceCollider(pub Entity, pub Option<Entity>);
+
+/// What an instance's collider stops (`BLOCK_*`): what its instance does, as the level starts
+/// (nothing yet for one the scripts give its collision later), and what of it is this shape's.
+#[derive(Component, Clone, Copy)]
+pub struct Stops {
+    pub own: u8,
+    pub start: u8,
+    pub part: u8,
+}
+
+impl Stops {
+    /// Its groups under a collision the scripts set (`ECollisionType`; none: as the level starts
+    /// it): `BlockAll` stops everything, `BlockMovement` who and what moves, `BlockGameplay`
+    /// shots, blades and sight, `BlockNPCVision` sight, the touching ones nothing.
+    pub fn groups(&self, ct: Option<&str>) -> CollisionGroups {
+        use dhcook::format::{BLOCK_CORVO, BLOCK_LIGHT, BLOCK_LOOSE, BLOCK_NPC, BLOCK_SHOT, BLOCK_SIGHT, NO_CLIMB};
+        let keeps = self.own & (BLOCK_LIGHT | NO_CLIMB);
+        let now = match ct {
+            None | Some("COLLIDE_CustomDefault") => self.start,
+            Some("COLLIDE_BlockAll") => self.own | BLOCK_CORVO | BLOCK_NPC | BLOCK_SHOT,
+            Some("COLLIDE_BlockMovement") => keeps | self.own & BLOCK_LOOSE | BLOCK_CORVO | BLOCK_NPC,
+            Some("COLLIDE_BlockMovement_PlayerOnly") => keeps | BLOCK_CORVO,
+            Some("COLLIDE_BlockGameplay") => keeps | self.own & BLOCK_SIGHT | BLOCK_SHOT,
+            Some("COLLIDE_BlockNPCVision") => keeps | BLOCK_SIGHT,
+            _ => keeps,
+        };
+        collision_groups(now & self.part)
+    }
+}
+
+#[cfg(test)]
+mod stops_tests {
+    use super::*;
+    use dhcook::format::{BLOCK_CORVO, BLOCK_LIGHT, BLOCK_LOOSE, BLOCK_NPC, BLOCK_SHOT, BLOCK_SIGHT};
+
+    /// The scripts' collisions on an instance's two shapes: the hull takes what moves, the
+    /// triangles what flies, sees and shines, and one off at the start comes on.
+    #[test]
+    fn scripted_collision_reaches_each_shape() {
+        let all = BLOCK_CORVO | BLOCK_NPC | BLOCK_LOOSE | BLOCK_SHOT | BLOCK_SIGHT | BLOCK_LIGHT;
+        let hull = Stops { own: all, start: 0, part: BLOCK_CORVO | BLOCK_NPC | BLOCK_LOOSE };
+        let fine = Stops { own: all, start: BLOCK_LIGHT, part: BLOCK_SHOT | BLOCK_SIGHT | BLOCK_LIGHT };
+        let met = |s: &Stops, ct: Option<&str>| s.groups(ct).memberships;
+        assert_eq!(met(&hull, None), Group::NONE);
+        assert_eq!(met(&fine, None), GROUP_LIGHT);
+        assert_eq!(met(&hull, Some("COLLIDE_BlockAll")), GROUP_WORLD | GROUP_NPC_WALL | GROUP_LOOSE);
+        assert_eq!(met(&fine, Some("COLLIDE_BlockAll")), GROUP_SHOT | GROUP_SIGHT | GROUP_LIGHT);
+        assert_eq!(met(&hull, Some("COLLIDE_BlockMovement_PlayerOnly")), GROUP_WORLD);
+        assert_eq!(met(&fine, Some("COLLIDE_BlockMovement")), GROUP_LIGHT);
+        assert_eq!(met(&fine, Some("COLLIDE_BlockNPCVision")), GROUP_SIGHT | GROUP_LIGHT);
+        assert_eq!(met(&hull, Some("COLLIDE_TouchAll")), Group::NONE);
+        // (transparent for sight: `BlockAll` doesn't close it)
+        let grille = Stops { own: all & !BLOCK_SIGHT, start: all & !BLOCK_SIGHT, part: 255 };
+        assert!(!met(&grille, Some("COLLIDE_BlockAll")).intersects(GROUP_SIGHT));
+    }
+}
+
+/// The groups of what stops `bits` (`BLOCK_*`).
+pub fn collision_groups(bits: u8) -> CollisionGroups {
+    use dhcook::format::{BLOCK_CORVO, BLOCK_LIGHT, BLOCK_LOOSE, BLOCK_NPC, BLOCK_SHOT, BLOCK_SIGHT, NO_CLIMB};
+    let mut g = Group::NONE;
+    for (bit, group) in [
+        (BLOCK_CORVO, GROUP_WORLD),
+        (BLOCK_NPC, GROUP_NPC_WALL),
+        (BLOCK_LOOSE, GROUP_LOOSE),
+        (BLOCK_SHOT, GROUP_SHOT),
+        (BLOCK_SIGHT, GROUP_SIGHT),
+        (BLOCK_LIGHT, GROUP_LIGHT),
+        (NO_CLIMB, GROUP_NO_CLIMB),
+    ] {
+        if bits & bit != 0 {
+            g |= group;
+        }
+    }
+    CollisionGroups::new(g, if g.is_empty() { Group::NONE } else { Group::ALL })
+}
+
+/// Meshes with one drawn in their stead from afar (`ReplacementMassiveLOD`), and it: only the one
+/// or the other is drawn, by how far the middle of the far one is.
+#[derive(Component)]
+struct FarLod {
+    at: Vec3,
+    from: f32,
+    far: bool,
+    hid: bool,
+}
+
+fn far_lods(time: Res<Time>, mut every: Local<f32>, cam: Query<&GlobalTransform, With<crate::player::PlayerCamera>>, mut lods: Query<(&mut FarLod, &mut Visibility)>) {
+    *every -= time.delta_secs();
+    if *every > 0.0 {
+        return;
+    }
+    *every = 0.1;
+    let Ok(c) = cam.single() else { return };
+    for (mut l, mut vis) in &mut lods {
+        let hide = l.far != (c.translation().distance(l.at) > l.from);
+        if hide && *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
+            l.hid = true;
+        } else if !hide && l.hid {
+            *vis = Visibility::Inherited;
+            l.hid = false;
+        }
+    }
+}
+
+/// An instance's collider of triangles goes and comes with the main one (streamed out, destroyed).
+#[allow(clippy::type_complexity)]
+fn fine_colliders(mut commands: Commands, gone: Query<&FineCollider, Added<ColliderDisabled>>, mut back: RemovedComponents<ColliderDisabled>, all: Query<&FineCollider, Without<ColliderDisabled>>) {
+    for f in &gone {
+        commands.entity(f.0).try_insert(ColliderDisabled);
+    }
+    for e in back.read() {
+        if let Ok(f) = all.get(e) {
+            commands.entity(f.0).try_remove::<ColliderDisabled>();
+        }
+    }
+}
+
+/// On an instance's main collider: the one of its triangles.
+#[derive(Component)]
+pub struct FineCollider(pub Entity);
 
 #[derive(Component)]
 pub struct LevelLight(pub u32);
@@ -236,7 +359,7 @@ fn run_sun_probes(
     }
     let Ok(ctx) = rapier.single() else { return };
     let to_sun = -wl.sun_dir.normalize_or(Vec3::NEG_Y);
-    let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+    let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_LIGHT));
     let mut shadowed = 0;
     for probe in &p.probes {
         // light environment of the original shaders (ambient from nearby lights)
@@ -264,11 +387,24 @@ fn run_sun_probes(
     commands.remove_resource::<PendingSunProbes>();
 }
 
-/// Collision group bits.
+/// Collision group bits. The level's are told apart by what they stop, as the original's trace
+/// types (`DisPrimTraceMask`): `GROUP_WORLD` Corvo's movement, `GROUP_NPC_WALL` the other
+/// characters', `GROUP_LOOSE` loose things and bodies, `GROUP_SHOT` shots, blades and the
+/// crosshair, `GROUP_SIGHT` sight, `GROUP_LIGHT` the light on Corvo; `GROUP_NO_CLIMB` marks what
+/// he can't climb onto. (5 is `ragdoll::GROUP_RAGDOLL`.)
 pub const GROUP_WORLD: Group = Group::GROUP_1;
 pub const GROUP_PLAYER: Group = Group::GROUP_2;
 pub const GROUP_NPC: Group = Group::GROUP_3;
 pub const GROUP_PROP: Group = Group::GROUP_4;
+pub const GROUP_NPC_WALL: Group = Group::GROUP_6;
+pub const GROUP_LOOSE: Group = Group::GROUP_7;
+pub const GROUP_SHOT: Group = Group::GROUP_8;
+pub const GROUP_SIGHT: Group = Group::GROUP_9;
+pub const GROUP_LIGHT: Group = Group::GROUP_10;
+pub const GROUP_NO_CLIMB: Group = Group::GROUP_11;
+/// Something that stops everything: a wall in the tests.
+#[cfg(test)]
+pub const GROUP_WALL: Group = GROUP_WORLD.union(GROUP_NPC_WALL).union(GROUP_LOOSE).union(GROUP_SHOT).union(GROUP_SIGHT).union(GROUP_LIGHT);
 
 #[derive(Resource, Clone)]
 pub struct LightTuning {
@@ -532,6 +668,8 @@ pub struct GameAssets {
     /// sprite materials of the particle emitters (original shaders, or unlit
     /// approximations), by scene material id
     pub particle_mats: HashMap<u32, ParticleMat>,
+    /// ... of those drawn elsewhere in the order than over the water (by the rank too)
+    pub particle_ranks: HashMap<(u32, i8), ParticleMat>,
     /// meshes of mesh-particle emitters, by scene mesh id
     pub particle_meshes: HashMap<u32, (Handle<Mesh>, ParticleMat)>,
     /// each river krust's stalk and pearl
@@ -1139,6 +1277,7 @@ fn spawn_level(
             mat_id: u32::MAX,
             light_ok: false,
             light_group: 0,
+            rank: 0,
         }
     });
     let mut mb = MatBuilder {
@@ -1170,6 +1309,8 @@ fn spawn_level(
         }
     }
     let mut mesh_cache: HashMap<(u32, usize, bool, bool), Handle<Mesh>> = HashMap::new();
+    let mut ranked: HashMap<(AssetId<Ue3Material>, i8), Handle<Ue3Material>> = HashMap::new();
+    let far_lods: std::collections::HashSet<u32> = scene.instances.iter().filter_map(|i| i.far_lod).collect();
     let mut n_ue3 = 0usize;
     let mut n_entities = 0usize;
     let mut n_lightmapped = 0usize;
@@ -1282,6 +1423,22 @@ fn spawn_level(
                 let mat = match ue_mat {
                     Some(h) => {
                         n_ue3 += 1;
+                        // (drawn before the water or after it, wherever it lies: foam, the
+                        // seabed's weeds)
+                        let h = if inst.rank != 0 {
+                            ranked
+                                .entry((h.id(), inst.rank))
+                                .or_insert_with(|| match ue_assets.get(&h).cloned() {
+                                    Some(mut m) => {
+                                        m.rank = inst.rank;
+                                        ue_assets.add(m)
+                                    }
+                                    None => h.clone(),
+                                })
+                                .clone()
+                        } else {
+                            h
+                        };
                         MatHandle::Ue3(h)
                     }
                     None => {
@@ -1325,8 +1482,8 @@ fn spawn_level(
                 parts.push((mh, mat, full || (sec.uv1.len() == sec.positions.len() && !sec.uv1.is_empty())));
             }
         }
-        let collider = level.colliders.get(i).cloned().flatten();
-        if parts.is_empty() && collider.is_none() {
+        let collider = level.colliders.get(i).cloned().unwrap_or_default();
+        if parts.is_empty() && collider.is_empty() {
             continue;
         }
         // a wall of light's eye: its looks (neutral, threat, friend, unpowered)
@@ -1434,23 +1591,39 @@ fn spawn_level(
                 }
             }
         }
-        if let Some((col, t, r, tris)) = collider {
-            let sections = inst.materials.iter().map(|&m| scene.materials.get(m as usize).map(|d| crate::footsteps::surface_id(&d.surface)).unwrap_or(0)).collect();
-            let ce = commands
-                .spawn((
-                    col,
-                    crate::footsteps::ColliderSurfaces { tris, sections },
-                    RigidBody::Fixed,
-                    CollisionGroups::new(GROUP_WORLD, Group::ALL),
-                    Transform::from_translation(t).with_rotation(r),
-                    DespawnOnExit(GameState::InGame),
-                ))
-                .id();
-            commands.entity(inst_entity).insert(InstanceCollider(ce));
-            if streamed_out {
-                commands.entity(ce).insert(ColliderDisabled);
+        // (one drawn in others' stead from afar, one of those)
+        let far = inst.far_lod.or(far_lods.contains(&(i as u32)).then_some(i as u32));
+        if let Some((fi, from)) = far.and_then(|f| scene.instances.get(f as usize)).and_then(|f| Some((f, f.far_from?))) {
+            if let Some(mr) = scene.meshes.get(fi.mesh as usize) {
+                let at = Mat4::from_cols_array(&fi.transform).transform_point3((Vec3::from(mr.min) + Vec3::from(mr.max)) * 0.5);
+                commands.entity(inst_entity).insert(FarLod { at, from, far: inst.far_lod.is_none(), hid: false });
             }
+        }
+        let mut cols: Vec<Entity> = Vec::new();
+        for shape in collider {
+            // (the component's own surface, its simplified collision's, else its materials')
+            let body = scene.meshes.get(inst.mesh as usize).map(|m| m.body_surface.as_str()).filter(|_| shape.hull).unwrap_or_default();
+            let whole = [inst.surface.as_str(), body].into_iter().find(|s| !s.is_empty()).map(crate::footsteps::surface_id);
+            let sections = inst.materials.iter().map(|&m| whole.unwrap_or_else(|| scene.materials.get(m as usize).map(|d| crate::footsteps::surface_id(&d.surface)).unwrap_or(0))).collect();
+            let stops = Stops { own: inst.blocks, start: if inst.collide { inst.blocks } else { inst.blocks & dhcook::format::BLOCK_LIGHT }, part: shape.part };
+            let mut ce = commands.spawn((shape.collider, crate::footsteps::ColliderSurfaces { tris: shape.tris, sections }, stops.groups(None), stops));
+            if let Some(main) = cols.first() {
+                // (a second shape of the same body)
+                ce.insert((Transform::IDENTITY, ChildOf(*main)));
+            } else {
+                ce.insert((RigidBody::Fixed, Transform::from_translation(shape.at).with_rotation(shape.rotation), DespawnOnExit(GameState::InGame)));
+            }
+            if streamed_out {
+                ce.insert(ColliderDisabled);
+            }
+            cols.push(ce.id());
             n_colliders += 1;
+        }
+        if let Some(&main) = cols.first() {
+            commands.entity(inst_entity).insert(InstanceCollider(main, cols.get(1).copied()));
+            if let Some(&fine) = cols.get(1) {
+                commands.entity(main).insert(FineCollider(fine));
+            }
         }
     }
 
@@ -1465,7 +1638,8 @@ fn spawn_level(
         for hull in &v.hulls {
             let pts: Vec<Vec3> = hull.iter().map(|p| Vec3::from(*p)).collect();
             if let Some(c) = Collider::convex_hull(&pts) {
-                let mut e = commands.spawn((c, RigidBody::Fixed, CollisionGroups::new(GROUP_WORLD, Group::ALL), Transform::IDENTITY, DespawnOnExit(GameState::InGame)));
+                // (movement alone: shots and sight go through, as the original's traces do)
+                let mut e = commands.spawn((c, RigidBody::Fixed, CollisionGroups::new(GROUP_WORLD | GROUP_NPC_WALL | GROUP_LOOSE, Group::ALL), Transform::IDENTITY, DespawnOnExit(GameState::InGame)));
                 if actor.is_some() || v.off {
                     e.insert(ScriptVolume { actor, off: v.off });
                     if v.off {
@@ -1885,6 +2059,15 @@ fn spawn_level(
         game_assets.decal_quad = Some(mesh_assets.add(crate::decals::quad()));
     }
     lap("characters and props");
+    // (the places in the drawing order each material's particles take but the usual one)
+    let mut ranks: HashMap<u32, std::collections::BTreeSet<i8>> = HashMap::new();
+    for (sys, rank) in scene.particle_systems.iter().map(|s| (s, s.rank)).chain(scene.particles.iter().filter_map(|p| Some((scene.particle_systems.get(p.system as usize)?, p.rank?)))) {
+        if rank != dhcook::format::RANK_ABOVE_WATER {
+            for e in &sys.emitters {
+                ranks.entry(e.material).or_default().insert(rank);
+            }
+        }
+    }
     // particle materials: unlit, texture x tint x particle colour
     for e in scene.particle_systems.iter().flat_map(|s| s.emitters.iter()) {
         if game_assets.particle_mats.contains_key(&e.material) {
@@ -1898,11 +2081,18 @@ fn spawn_level(
             // sprites face the camera whichever way they are wound: never culled (a copy, the
             // material may also dress level geometry)
             let h = match ue_assets.get(&h).cloned() {
-                Some(mut m) if !m.key.two_sided && e.mesh.is_none() => {
-                    m.key.two_sided = true;
+                Some(mut m) => {
+                    m.key.two_sided |= e.mesh.is_none();
+                    for &r in ranks.get(&e.material).into_iter().flatten() {
+                        m.rank = r;
+                        let own = ue_assets.add(m.clone());
+                        game_assets.particle_ranks.insert((e.material, r), ParticleMat::Ue3(own));
+                    }
+                    // (over the water and every translucent mesh, whatever lies nearer)
+                    m.rank = dhcook::format::RANK_ABOVE_WATER;
                     ue_assets.add(m)
                 }
-                _ => h,
+                None => h,
             };
             let pm = ParticleMat::Ue3(h);
             game_assets.particle_mats.insert(e.material, pm.clone());
@@ -1971,7 +2161,7 @@ fn fall_out_height(scene: &Scene) -> f32 {
     let floor = scene
         .instances
         .iter()
-        .filter(|i| i.collide)
+        .filter(|i| i.collide && i.blocks & dhcook::format::BLOCK_CORVO != 0)
         .filter_map(|i| {
             let m = scene.meshes.get(i.mesh as usize)?;
             let xf = Mat4::from_cols_array(&i.transform);

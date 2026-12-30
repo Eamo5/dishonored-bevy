@@ -13,7 +13,7 @@
 use crate::anim::{Animator, ClipId};
 use crate::audio::PostEvent;
 use crate::gameplay::{HitKind, NpcHit, PlayerStats};
-use crate::level::{GameAssets, GROUP_WORLD};
+use crate::level::{GameAssets, GROUP_SHOT};
 use crate::npc::{Npc, NpcAnim, NpcRig};
 use crate::particles::SpawnEffect;
 use crate::player::Player;
@@ -228,7 +228,7 @@ fn clouds(
 ) {
     let dt = time.delta_secs() * tc.world_scale();
     let ctx = rapier.single().ok();
-    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT));
     let ppos = player.single().map(|t| t.translation).ok();
     let log = std::env::var("DH_PLAGUE_LOG").is_ok();
     for (e, npc, t, mut c) in &mut carriers {

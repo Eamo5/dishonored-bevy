@@ -7,7 +7,7 @@
 //! piece, `Gore_Neck` at the stump; `m_bAttach`: held to them), and lands on the lens when Corvo
 //! is near (`m_CameraEffectEmitterInfoWhenSevered`).
 
-use crate::level::{GameAssets, LevelInfo, GROUP_PROP, GROUP_WORLD};
+use crate::level::{GameAssets, LevelInfo, GROUP_LOOSE, GROUP_PROP};
 use crate::npc::{NpcPart, NpcRig};
 use crate::player::Player;
 use crate::GameState;
@@ -282,7 +282,7 @@ fn sever(
                 Visibility::default(),
                 RigidBody::Dynamic,
                 ColliderMassProperties::Mass(4.0),
-                CollisionGroups::new(GROUP_PROP, GROUP_WORLD | GROUP_PROP),
+                CollisionGroups::new(GROUP_PROP, GROUP_LOOSE | GROUP_PROP),
                 Velocity { linear: push, angular: spin },
                 Damping { linear_damping: 0.3, angular_damping: 1.5 },
                 SeveredPiece,

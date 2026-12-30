@@ -62,7 +62,7 @@ fn drop_armor(
             gt.compute_transform(),
             bevy_rapier3d::prelude::RigidBody::Dynamic,
             bevy_rapier3d::prelude::Collider::ball(0.12),
-            bevy_rapier3d::prelude::CollisionGroups::new(crate::level::GROUP_PROP, crate::level::GROUP_WORLD | crate::level::GROUP_PROP),
+            bevy_rapier3d::prelude::CollisionGroups::new(crate::level::GROUP_PROP, crate::level::GROUP_LOOSE | crate::level::GROUP_PROP),
             bevy_rapier3d::prelude::Velocity { linear: vel, angular: Vec3::new(3.0, 1.0, 2.0) },
         ));
     }
@@ -112,7 +112,7 @@ fn knock_off(
                 at,
                 bevy_rapier3d::prelude::RigidBody::Dynamic,
                 bevy_rapier3d::prelude::Collider::ball(0.12),
-                bevy_rapier3d::prelude::CollisionGroups::new(crate::level::GROUP_PROP, crate::level::GROUP_WORLD | crate::level::GROUP_PROP),
+                bevy_rapier3d::prelude::CollisionGroups::new(crate::level::GROUP_PROP, crate::level::GROUP_LOOSE | crate::level::GROUP_PROP),
                 bevy_rapier3d::prelude::Velocity { linear: away * 1.5 + Vec3::Y * 2.0, angular: Vec3::new(3.0, 1.0, 2.0) },
             ));
         }

@@ -4,7 +4,7 @@
 //! `DistMap_Alpha`), shaded as `LensFlare_PMAT` shades it (`flare.wgsl`); hidden behind a wall
 //! it fades (the original's occlusion query, here a ray).
 
-use crate::level::{LevelInfo, GROUP_WORLD};
+use crate::level::{LevelInfo, GROUP_SHOT};
 use crate::player::PlayerCamera;
 use crate::GameState;
 use bevy::asset::embedded_asset;
@@ -119,7 +119,7 @@ fn update_flares(
     let Ok((ct, camera)) = cam.single() else { return };
     let eye = ct.translation();
     let ctx = rapier.single().ok();
-    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT));
     let dt = time.delta_secs();
     for (mut f, mut t, mut vis) in &mut flares {
         let at = Vec3::from(f.def.position);

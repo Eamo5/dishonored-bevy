@@ -408,7 +408,7 @@ fn reinforcements(
     }
     let eye = c.translation();
     let ctx = rapier.single().ok();
-    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, crate::level::GROUP_WORLD));
+    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, crate::level::GROUP_SIGHT));
     for (i, sp) in level.scene.spawners.iter().enumerate() {
         let i = i as u32;
         if sp.spawn_on_begin_play || present.contains(&i) || ai.reinforced.contains(&i) {

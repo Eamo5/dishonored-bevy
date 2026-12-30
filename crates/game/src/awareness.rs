@@ -208,7 +208,7 @@ fn update_markers(
         let clear = || {
             rapier.single().ok().is_some_and(|ctx| {
                 let to = head - eye;
-                let filter = bevy_rapier3d::prelude::QueryFilter::default().groups(bevy_rapier3d::prelude::CollisionGroups::new(bevy_rapier3d::prelude::Group::ALL, crate::level::GROUP_WORLD));
+                let filter = bevy_rapier3d::prelude::QueryFilter::default().groups(bevy_rapier3d::prelude::CollisionGroups::new(bevy_rapier3d::prelude::Group::ALL, crate::level::GROUP_SIGHT));
                 ctx.cast_ray(eye, to / d.max(1e-3), (d - 0.3).max(0.0), true, filter).is_none()
             })
         };

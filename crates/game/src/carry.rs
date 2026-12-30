@@ -573,7 +573,7 @@ mod tests {
                 } else { flight.position += step; }
                 flight.peak = flight.peak.max(flight.position.y);
             });
-        app.world_mut().spawn((Collider::cuboid(20.0, 0.1, 20.0), Transform::from_xyz(0.0, -0.1, 0.0), CollisionGroups::new(GROUP_WORLD, Group::ALL)));
+        app.world_mut().spawn((Collider::cuboid(20.0, 0.1, 20.0), Transform::from_xyz(0.0, -0.1, 0.0), CollisionGroups::new(crate::level::GROUP_WALL, Group::ALL)));
         app.update();
         assert!(!app.world().resource::<Flight>().landed);
         for _ in 0..30 { app.update(); }
@@ -601,7 +601,7 @@ mod tests {
             });
         app.update();
         assert_eq!(app.world().resource::<FlightResult>().0.x, 3.0);
-        for group in [GROUP_WORLD, crate::level::GROUP_PROP] {
+        for group in [crate::level::GROUP_WALL, crate::level::GROUP_PROP] {
             let wall = app.world_mut().spawn((Collider::cuboid(0.01, 2.0, 2.0), Transform::from_xyz(1.0, 0.0, 0.0), CollisionGroups::new(group, Group::ALL))).id();
             app.update();
             let result = app.world().resource::<FlightResult>();
@@ -613,7 +613,7 @@ mod tests {
             app.update();
             assert_eq!(app.world().resource::<FlightResult>().0.x, 3.0);
         }
-        app.world_mut().spawn((Collider::cuboid(0.01, 2.0, 2.0), Sensor, Transform::from_xyz(1.0, 0.0, 0.0), CollisionGroups::new(GROUP_WORLD, Group::ALL)));
+        app.world_mut().spawn((Collider::cuboid(0.01, 2.0, 2.0), Sensor, Transform::from_xyz(1.0, 0.0, 0.0), CollisionGroups::new(crate::level::GROUP_WALL, Group::ALL)));
         app.update();
         assert_eq!(app.world().resource::<FlightResult>().0.x, 3.0);
     }

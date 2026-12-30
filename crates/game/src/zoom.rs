@@ -7,7 +7,7 @@
 use crate::audio::PostEvent;
 use crate::bindings::{Act, Bindings};
 use crate::gameplay::PlayerStats;
-use crate::level::GROUP_WORLD;
+use crate::level::GROUP_SHOT;
 use crate::player::{Player, PlayerCamera};
 use crate::GameState;
 use bevy::prelude::*;
@@ -156,7 +156,7 @@ fn lens(
     let reach = if stats.upgrades.iter().any(|u| u == "Twk_Upgrade_Spyglass2") { attrs.attribute("SpyglassDistance", 1, &Default::default(), &[]) * 0.01 } else { 0.0 };
     let label = match (cam.single(), rapier.single()) {
         (Ok(c), Ok(ctx)) if reach > 0.0 => ctx
-            .cast_ray(c.translation(), c.forward().as_vec3(), reach, true, QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD)))
+            .cast_ray(c.translation(), c.forward().as_vec3(), reach, true, QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT)))
             .map(|(_, d)| format!("{d:.0} m"))
             .unwrap_or_default(),
         _ => String::new(),

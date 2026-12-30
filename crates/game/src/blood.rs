@@ -5,7 +5,7 @@
 //! pool and the splatter are decals (`decals.rs`).
 
 use crate::decals::SpawnDecal;
-use crate::level::{LevelInfo, GROUP_WORLD};
+use crate::level::{LevelInfo, GROUP_SHOT};
 use crate::npc::{Ashes, Mode, Npc, NpcRig, ScriptedAnim};
 use crate::ragdoll::{Ragdoll, RagdollPart};
 use crate::GameState;
@@ -74,7 +74,7 @@ fn bleed(
             continue;
         }
         let at = under[rand::random_range(0..under.len())];
-        let floor = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+        let floor = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT));
         let Some((_, hit)) = ctx.cast_ray_and_get_normal(at + Vec3::Y * FLOOR_ABOVE, Vec3::NEG_Y, FLOOR_ABOVE + FLOOR_BELOW, true, floor) else { continue };
         if hit.normal.y < 0.7 || waters.as_ref().is_some_and(|w| w.at(hit.point + Vec3::Y * 0.05).is_some()) {
             continue;
@@ -142,7 +142,7 @@ fn contacts(
         }
         // what it struck, along the way it came
         let dir = was / speed.max(1e-3);
-        let world = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+        let world = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT));
         let Some((_, toi, surface, normal)) = crate::footsteps::ray_surface_normal(&ctx, &surfaces, from, dir, speed * dt + 0.4, world) else { continue };
         let at = from + dir * toi;
         // (in water: its splash, no splatter)

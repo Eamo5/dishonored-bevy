@@ -1157,7 +1157,7 @@ pub(crate) fn sword_input(
                 world_hits.write(WorldDamage::player(Reach::Ray { from: eye, dir: fwd, len: 2.2 }, attrs.sword_damage, "DisDamageType_FastHit_Right"));
                 // a wall in the blade's way: it strikes it and bounces off (`HitEnvironment`), with
                 // the contact system's sparks and sound for the surface
-                let world = QueryFilter::default().exclude_collider(pe).groups(CollisionGroups::new(Group::ALL, crate::level::GROUP_WORLD | crate::level::GROUP_PROP));
+                let world = QueryFilter::default().exclude_collider(pe).groups(CollisionGroups::new(Group::ALL, crate::level::GROUP_SHOT | crate::level::GROUP_PROP));
                 if let (Ok(ctx), Some(level)) = (rapier.single(), level.as_ref()) {
                     if let Some((_, toi, surface, normal)) = crate::footsteps::ray_surface_normal(&ctx, &surfaces, eye, fwd, BLADE_WALL_REACH, world) {
                         let at = eye + fwd * toi;

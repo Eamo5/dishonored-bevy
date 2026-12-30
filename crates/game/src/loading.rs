@@ -50,7 +50,7 @@ pub struct LoadedLevel {
     pub meshes: Vec<Option<Arc<PreparedMesh>>>,
     pub textures: Vec<Option<TexFile>>,
     /// Per instance: collider with its (unscaled) world placement.
-    pub colliders: Vec<Option<InstanceShape>>,
+    pub colliders: Vec<Vec<InstanceShape>>,
     /// `scene.anim_sets`, decoded
     pub anims: Vec<Option<Arc<AnimFile>>>,
     /// Lightmass volume samples
@@ -288,40 +288,93 @@ fn is_pickup_class(c: &str) -> bool {
     c.contains("Pickup") || c == "DisElixirHealth" || c == "DisElixirMana" || c.starts_with("DisKey") || c == "DisAudioLogPlayer" || c == "DisWhaleBoneCharm" || c == "DisDLC07WhaleBoneCharmCracked"
 }
 
-/// A world collider: shape, placement and the mesh section of each triangle.
-pub type InstanceShape = (Collider, Vec3, Quat, Arc<Vec<u8>>);
+/// A world collider: shape, placement, the mesh section of each triangle, and which of what its
+/// instance stops it stops (`BLOCK_*`): the simplified collision movement, the triangles shots,
+/// sight and light.
+#[derive(Clone)]
+pub struct InstanceShape {
+    pub collider: Collider,
+    pub at: Vec3,
+    pub rotation: Quat,
+    pub tris: Arc<Vec<u8>>,
+    pub part: u8,
+    /// its simplified collision, not its triangles
+    pub hull: bool,
+}
 
-fn build_colliders(scene: &Scene, raw: &[Option<MeshFile>]) -> Vec<Option<InstanceShape>> {
-    // Group instances by (mesh, quantized scale) so identical shapes are built once.
-    let mut keys: Vec<Option<(u32, [i32; 3])>> = Vec::with_capacity(scene.instances.len());
-    let mut placement: Vec<(Vec3, Quat, Vec3)> = Vec::with_capacity(scene.instances.len());
-    for inst in &scene.instances {
+/// The colliders of the level's instances, as UE3's `UStaticMeshComponent::LineCheck` picks
+/// them: movement meets the simplified collision, or nothing where the mesh wants one and has
+/// none (`MeshRef::hollow`); shots, blades, sight and light meet the triangles
+/// (`TRACE_ComplexCollision`), as movement does where the mesh turns the simplified off.
+fn build_colliders(scene: &Scene, raw: &[Option<MeshFile>]) -> Vec<Vec<InstanceShape>> {
+    use dhcook::format::{BLOCK_CORVO, BLOCK_LIGHT, BLOCK_LOOSE, BLOCK_NPC, BLOCK_SHOT, BLOCK_SIGHT, NO_CLIMB};
+    const MOVES: u8 = BLOCK_CORVO | BLOCK_NPC | BLOCK_LOOSE | NO_CLIMB;
+    const FINE: u8 = BLOCK_SHOT | BLOCK_SIGHT | BLOCK_LIGHT;
+    let _t = std::time::Instant::now();
+    // (props and breakables are struck, carried and broken as one body: one shape for all)
+    let whole: std::collections::HashSet<u32> = scene.movables.iter().map(|m| m.instance).collect();
+    let scripted: std::collections::HashSet<u32> = scene.kismet.actors.iter().flat_map(|a| a.instances.iter().copied()).collect();
+    // (`DH_NO_SIMPLE_COLLISION`: the triangles everywhere, for comparison)
+    let plain = std::env::var("DH_NO_SIMPLE_COLLISION").is_ok();
+    // Group instances by (mesh, quantized scale, hulls or triangles) so identical shapes are built once.
+    type Key = (u32, [i32; 3], bool);
+    let mut keys: Vec<Vec<(Key, u8)>> = Vec::with_capacity(scene.instances.len());
+    let mut placement: Vec<(Vec3, Quat)> = Vec::with_capacity(scene.instances.len());
+    for (i, inst) in scene.instances.iter().enumerate() {
         let m = Mat4::from_cols_array(&inst.transform);
         let (s, r, t) = m.to_scale_rotation_translation();
-        placement.push((t, r, s));
+        placement.push((t, r));
         // walls of light don't stop anyone: they disintegrate them (security.rs)
-        let ok = inst.collide
-            && !is_pickup_class(&inst.class)
+        let ok = !is_pickup_class(&inst.class)
             && inst.class != "DisWallOfLight"
             && raw.get(inst.mesh as usize).map(|m| m.is_some()).unwrap_or(false)
             && s.is_finite()
             && s.abs().min_element() > 1e-4;
-        keys.push(ok.then(|| (inst.mesh, [(s.x * 1000.0) as i32, (s.y * 1000.0) as i32, (s.z * 1000.0) as i32])));
+        let mut parts = Vec::new();
+        // (one that collides with nothing still keeps the light off Corvo, unseen too: the boxes
+        // about the interiors that keep the outside's off; the scripts may give others all their
+        // collision later)
+        let stops = inst.blocks & BLOCK_LIGHT
+            | if inst.collide {
+                inst.blocks & !BLOCK_LIGHT
+            } else if scripted.contains(&(i as u32)) {
+                MOVES | BLOCK_SHOT | BLOCK_SIGHT
+            } else {
+                0
+            };
+        if ok && stops & !NO_CLIMB != 0 {
+            let sq = [(s.x * 1000.0) as i32, (s.y * 1000.0) as i32, (s.z * 1000.0) as i32];
+            let mesh = &scene.meshes[inst.mesh as usize];
+            let hulls = !plain && !mesh.simple.is_empty();
+            let mut put = |hull: bool, part: u8| {
+                if stops & part & !NO_CLIMB != 0 {
+                    parts.push(((inst.mesh, sq, hull), part));
+                }
+            };
+            if hulls && (mesh.bodies || whole.contains(&(i as u32))) {
+                put(true, MOVES | FINE);
+            } else if hulls {
+                put(true, MOVES);
+                put(false, FINE);
+            } else {
+                put(false, if mesh.hollow && !plain { FINE } else { MOVES | FINE });
+            }
+        }
+        keys.push(parts);
     }
-    let mut unique: Vec<(u32, [i32; 3])> = keys.iter().flatten().copied().collect();
+    let mut unique: Vec<Key> = keys.iter().flatten().map(|k| k.0).collect();
     unique.sort();
     unique.dedup();
-    let built: HashMap<(u32, [i32; 3]), (Collider, Arc<Vec<u8>>)> = unique
+    let built: HashMap<Key, (Collider, Arc<Vec<u8>>)> = unique
         .par_iter()
-        .filter_map(|&(mesh, sq)| {
+        .filter_map(|&key| {
+            let (mesh, sq, hulls) = key;
             let m = raw[mesh as usize].as_ref()?;
             let s = Vec3::new(sq[0] as f32, sq[1] as f32, sq[2] as f32) / 1000.0;
             // the simplified collision where the original has it: convex hulls, all one
             // surface (the mesh's largest section)
-            // (`DH_NO_SIMPLE_COLLISION`: the triangles everywhere, for comparison)
-            let simple = &scene.meshes[mesh as usize].simple;
-            if !simple.is_empty() && std::env::var("DH_NO_SIMPLE_COLLISION").is_err() {
-                let hulls: Vec<Collider> = simple.iter().filter_map(|h| Collider::convex_hull(&h.iter().map(|p| Vec3::from(*p) * s).collect::<Vec<_>>())).collect();
+            if hulls {
+                let hulls: Vec<Collider> = scene.meshes[mesh as usize].simple.iter().filter_map(|h| Collider::convex_hull(&h.iter().map(|p| Vec3::from(*p) * s).collect::<Vec<_>>())).collect();
                 if !hulls.is_empty() {
                     let main = m.sections.iter().enumerate().max_by_key(|(_, &(_, c))| c).map(|(i, _)| i.min(255) as u8).unwrap_or(0);
                     let c = if hulls.len() == 1 {
@@ -329,18 +382,19 @@ fn build_colliders(scene: &Scene, raw: &[Option<MeshFile>]) -> Vec<Option<Instan
                     } else {
                         Collider::compound(hulls.into_iter().map(|h| (Vec3::ZERO, Quat::IDENTITY, h)).collect())
                     };
-                    return Some(((mesh, sq), (c, Arc::new(vec![main]))));
+                    return Some((key, (c, Arc::new(vec![main]))));
                 }
             }
+            let unhit = &scene.meshes[mesh as usize].unhit;
             let verts: Vec<Vec3> = m.positions.iter().map(|p| Vec3::from(*p) * s).collect();
             let section = |i: usize| m.sections.iter().position(|&(f, c)| i as u32 >= f && (i as u32) < f + c).unwrap_or(0).min(255) as u8;
             let (tris, secs): (Vec<[u32; 3]>, Vec<u8>) = m
                 .indices
                 .chunks_exact(3)
                 .enumerate()
-                .filter(|(_, t)| {
+                .filter(|(k, t)| {
                     let (a, b, c) = (verts[t[0] as usize], verts[t[1] as usize], verts[t[2] as usize]);
-                    (b - a).cross(c - a).length_squared() > 1e-12
+                    (b - a).cross(c - a).length_squared() > 1e-12 && (unhit.is_empty() || !unhit.contains(&section(k * 3)))
                 })
                 .map(|(k, t)| ([t[0], t[1], t[2]], section(k * 3)))
                 .unzip();
@@ -354,12 +408,17 @@ fn build_colliders(scene: &Scene, raw: &[Option<MeshFile>]) -> Vec<Option<Instan
             )
             .or_else(|_| Collider::trimesh(verts, tris))
             .ok()?;
-            Some(((mesh, sq), (c, Arc::new(secs))))
+            Some((key, (c, Arc::new(secs))))
         })
         .collect();
+    info!("collision: {} shapes in {:.1} s", built.len(), _t.elapsed().as_secs_f32());
     keys.iter()
         .zip(placement.iter())
-        .map(|(k, (t, r, _))| k.and_then(|k| built.get(&k).map(|(c, s)| (c.clone(), *t, *r, s.clone()))))
+        .map(|(k, (at, rotation))| {
+            k.iter()
+                .filter_map(|(k, part)| built.get(k).map(|(c, s)| InstanceShape { collider: c.clone(), at: *at, rotation: *rotation, tris: s.clone(), part: *part, hull: k.2 }))
+                .collect()
+        })
         .collect()
 }
 

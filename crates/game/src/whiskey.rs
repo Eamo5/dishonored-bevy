@@ -11,7 +11,7 @@ use bevy_rapier3d::prelude::{CollisionGroups, Group, QueryFilter, ReadRapierCont
 use crate::audio::PostEvent;
 use crate::gadgets::Explosion;
 use crate::gameplay::{HitKind, TimeControl};
-use crate::level::{GameAssets, GROUP_NPC, GROUP_PLAYER, GROUP_PROP, GROUP_WORLD};
+use crate::level::{GameAssets, GROUP_NPC, GROUP_PLAYER, GROUP_PROP, GROUP_SHOT};
 use crate::particles::SpawnEffect;
 use crate::GameState;
 
@@ -84,7 +84,7 @@ fn fly_bottles(
         return;
     }
     let Ok(ctx) = rapier.single() else { return };
-    let all = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP | GROUP_NPC | GROUP_PLAYER));
+    let all = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP | GROUP_NPC | GROUP_PLAYER));
     for (e, mut b, mut t) in &mut bottles {
         b.life -= dt;
         b.vel.y -= GRAVITY * dt;

@@ -12,7 +12,7 @@
 //!   such record it keeps), and its paths won't enter the wall (`security::walls_barring`).
 
 use crate::danger::DangerZones;
-use crate::level::{LevelInfo, GROUP_WORLD};
+use crate::level::{LevelInfo, GROUP_SIGHT};
 use crate::npc::{Alert, Mode, Npc};
 use crate::player::Player;
 use crate::security::Devices;
@@ -66,7 +66,7 @@ fn witness(
             if !ally || !heeds || d > WITNESS_RANGE {
                 continue;
             }
-            let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+            let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
             if ctx.as_ref().is_some_and(|c| c.cast_ray(eye, (at - eye) / d.max(1e-3), (d - 0.3).max(0.0), true, filter).is_some()) {
                 continue;
             }

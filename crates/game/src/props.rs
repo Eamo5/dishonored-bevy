@@ -12,7 +12,7 @@ use crate::bindings::{hint, Act, Bindings};
 use crate::gadgets::Explosion;
 use crate::gameplay::{HitKind, Noise, NoiseKind, NpcStagger, Strikeable, Struck};
 use crate::interact::InteractFocus;
-use crate::level::{GameAssets, InstanceCollider, LevelInfo, LevelInstance, GROUP_NPC, GROUP_PLAYER, GROUP_PROP, GROUP_WORLD};
+use crate::level::{GameAssets, InstanceCollider, LevelInfo, LevelInstance, GROUP_LOOSE, GROUP_NPC, GROUP_PLAYER, GROUP_PROP, GROUP_SHOT, GROUP_SIGHT};
 use crate::npc::Npc;
 use crate::particles::SpawnEffect;
 use crate::player::{Player, PlayerCamera};
@@ -38,6 +38,7 @@ impl Plugin for PropsPlugin {
             .add_systems(PostUpdate, scale_prop_physics.before(PhysicsSet::SyncBackend).run_if(in_state(GameState::InGame)))
             .add_systems(PostUpdate, unscale_prop_physics.after(PhysicsSet::Writeback).run_if(in_state(GameState::InGame)))
             .add_systems(OnEnter(GameState::InGame), ((|mut h: ResMut<Held>| *h = Held::default()), setup_props.after(crate::level::LevelSpawnSet)))
+            .add_systems(Update, held_hides_nothing.run_if(in_state(GameState::InGame)))
             .add_systems(Update, prop_focus.after(crate::interact::FocusSet).before(crate::interact::use_focus).run_if(in_state(GameState::InGame)))
             .add_systems(Update, (restore_props, restore_prop_states, restore_held_prop, pulled_props, hold_prop, make_tanks, prop_impacts, prop_hits, prop_step_meshes, tank_misses, sync_props, burst_tanks, prop_events, script_physics, prop_gusts, wake_props).chain().after(crate::player::PlayerMoveSet).run_if(in_state(GameState::InGame)));
     }
@@ -109,7 +110,7 @@ const MASS: [f32; 4] = [0.4, 2.0, 8.0, 25.0];
 /// A factory's whale oil tank's mass for a push (see `script_physics`).
 const TANK_MASS: f32 = 5.0;
 /// The groups a loose prop collides with.
-const LOOSE: Group = GROUP_WORLD.union(GROUP_PROP).union(GROUP_NPC).union(GROUP_PLAYER).union(crate::ragdoll::GROUP_RAGDOLL);
+const LOOSE: Group = GROUP_LOOSE.union(GROUP_PROP).union(GROUP_NPC).union(GROUP_PLAYER).union(crate::ragdoll::GROUP_RAGDOLL);
 
 #[derive(Resource, Default)]
 struct PropPhysicsStep(Vec<(Entity, f32, Velocity, f32, Option<Damping>)>);
@@ -624,6 +625,22 @@ fn wake_props(mut commands: Commands, rapier: ReadRapierContext, mut props: Quer
     }
 }
 
+/// A prop in Corvo's hands keeps him from no one's sight, as one let go of does again.
+fn held_hides_nothing(held: Res<Held>, mut last: Local<Option<(Entity, Group)>>, props: Query<&Prop>, mut bodies: Query<&mut CollisionGroups>) {
+    let body = held.0.and_then(|e| props.get(e).ok()).and_then(|p| p.body);
+    if last.map(|l| l.0) == body {
+        return;
+    }
+    if let Some((Ok(mut g), hid)) = last.take().map(|(b, hid)| (bodies.get_mut(b), hid)) {
+        g.memberships |= hid;
+    }
+    if let Some((b, Ok(mut g))) = body.map(|b| (b, bodies.get_mut(b))) {
+        let hid = g.memberships & GROUP_SIGHT;
+        g.memberships &= !GROUP_SIGHT;
+        *last = Some((b, hid));
+    }
+}
+
 /// A broken prop's piece, gone after a while.
 #[derive(Component)]
 struct Chunk(f32);
@@ -671,7 +688,7 @@ fn setup_props(
             prop.dormant = m.tank.is_none() && !prop.hung && m.pool.is_none();
             commands
                 .entity(body)
-                .try_remove::<crate::footsteps::ColliderSurfaces>()
+                .try_remove::<(crate::footsteps::ColliderSurfaces, crate::level::Stops)>()
                 .try_insert((
                     at,
                     // (a whale oil tank stays seated in its receptacle until taken, a PA speaker
@@ -679,7 +696,7 @@ fn setup_props(
                     if m.tank.is_some() || prop.hung || prop.dormant { RigidBody::Fixed } else { RigidBody::Dynamic },
                     shape,
                     ColliderMassProperties::Mass(MASS[m.weight.min(3) as usize]),
-                    CollisionGroups::new(GROUP_PROP, with),
+                    CollisionGroups::new(if inst.blocks & dhcook::format::BLOCK_SIGHT != 0 { GROUP_PROP | GROUP_SIGHT } else { GROUP_PROP }, with),
                     Velocity::zero(),
                     Damping { linear_damping: 0.1, angular_damping: 0.4 },
                     Ccd::enabled(),
@@ -715,7 +732,7 @@ pub(crate) fn prop_focus(
     player: Query<(Entity, &Player)>,
     cam: Query<&GlobalTransform, With<PlayerCamera>>,
     (carry, possession, peek, stats): (Res<crate::carry::Carry>, Res<crate::possession::Possession>, Res<crate::keyhole::Peek>, Res<crate::gameplay::PlayerStats>),
-    (mut sfx, attrs, paused): (MessageWriter<PostEvent>, Res<crate::gamedata::Attrs>, Res<crate::hud::Paused>),
+    (mut sfx, attrs, paused, doors, usables): (MessageWriter<PostEvent>, Res<crate::gamedata::Attrs>, Res<crate::hud::Paused>, Query<(), With<crate::interact::Door>>, Query<&crate::interact::Usable>),
 ) {
     if paused.0 { return; }
     let Some(level) = level else { return };
@@ -731,14 +748,25 @@ pub(crate) fn prop_focus(
             held.0 = None;
             return;
         };
+        // (a door, a lever, a socket under the crosshair is used with it in hand,
+        // `m_bUsableWhileCarryingSomething`; before, Use let go of it whatever he looked at)
+        let using = focus.0
+            && match focus.1 {
+                Some(e) => doors.contains(e) || usables.get(e).is_ok_and(|u| !u.hands_free),
+                None => !focus.2.is_empty(),
+            };
         // (drop, throw: the context line's, `prompts`)
         focus.0 = true;
-        focus.1 = None;
+        if !using {
+            focus.1 = None;
+            focus.2.clear();
+            focus.3.clear();
+        }
         let throw = bind.just_pressed(Act::Primary);
         // (damage taken drops it too: the original's hurt handler, as roshan's r614/blink
         // research decoded it)
         let hurt = stats.damage_flash > 0.9;
-        if bind.just_pressed(Act::Use) || throw || hurt || stats.dead || possession.host.is_some() {
+        if bind.just_pressed(Act::Use) && !using || throw || hurt || stats.dead || possession.host.is_some() {
             held.0 = None;
             held.1 = 0.3;
             prop.released = 0.35;
@@ -771,7 +799,7 @@ pub(crate) fn prop_focus(
     }
     // what Corvo looks at, within reach
     let Ok(ctx) = rapier.single() else { return };
-    let filter = QueryFilter::default().exclude_collider(pe).groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP | GROUP_NPC));
+    let filter = QueryFilter::default().exclude_collider(pe).groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP | GROUP_NPC));
     let Some((hit, toi)) = ctx.cast_ray(c.translation(), c.forward().as_vec3(), crate::interact::USE_REACH, true, filter) else { return };
     if std::env::var("DH_PROP_LOG").is_ok() && bind.just_pressed(Act::Use) {
         info!("prop focus: ray hits {hit} at {toi:.2} (strikeable {:?})", strikeables.get(hit).ok().map(|s| s.0));
@@ -1077,7 +1105,7 @@ pub fn break_pieces(commands: &mut Commands, assets: &GameAssets, b: &dhcook::fo
             Visibility::default(),
             RigidBody::Dynamic,
             Collider::ball(0.08 * t.scale.max_element().max(0.2)),
-            CollisionGroups::new(GROUP_PROP, GROUP_WORLD | GROUP_PROP),
+            CollisionGroups::new(GROUP_PROP, GROUP_LOOSE | GROUP_PROP),
             Velocity { linear: dir * 3.0, angular: dir.cross(Vec3::Y) * 8.0 },
             DespawnOnExit(GameState::InGame),
         ));

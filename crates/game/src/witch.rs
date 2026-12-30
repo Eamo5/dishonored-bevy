@@ -15,7 +15,7 @@
 //!   `Sword_Power_SummonTentacle`: `tentacle`).
 
 use crate::audio::PostEvent;
-use crate::level::GROUP_WORLD;
+use crate::level::{GROUP_SHOT, GROUP_SIGHT};
 use crate::npc::{Mode, MoveKind, Npc, Swing};
 use crate::particles::SpawnEffect;
 use crate::player::Player;
@@ -116,7 +116,7 @@ fn witch_powers(
 ) {
     let Ok((pt, _)) = player.single() else { return };
     let ctx = rapier.single().ok();
-    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
     let ppos = pt.translation;
     let eye = ppos + Vec3::Y * 0.6;
     let clear = |from: Vec3, to: Vec3| {
@@ -339,7 +339,7 @@ fn fly_magic(
         return;
     }
     let ctx = rapier.single().ok();
-    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | crate::level::GROUP_PROP));
+    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | crate::level::GROUP_PROP));
     let ppos = player.single().ok().map(|t| t.translation);
     for (e, mut m, mut t) in &mut bolts {
         m.life -= dt;

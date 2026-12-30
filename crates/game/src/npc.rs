@@ -4,7 +4,7 @@
 
 use crate::anim::{Animator, CharAnims, ClipId, LocoMix};
 use crate::gameplay::{HitKind, Noise, NoiseKind, NpcHit, NpcStagger, PlayerHit, PlayerStats, TimeControl};
-use crate::level::{GameAssets, LevelInfo, LevelSpawnSet, GROUP_NPC, GROUP_PLAYER, GROUP_PROP, GROUP_WORLD};
+use crate::level::{GameAssets, LevelInfo, LevelSpawnSet, GROUP_LOOSE, GROUP_NPC, GROUP_NPC_WALL, GROUP_PLAYER, GROUP_PROP, GROUP_SHOT, GROUP_SIGHT};
 use crate::player::Player;
 use crate::world_light::{LitActor, WorldLighting};
 use crate::GameState;
@@ -1214,7 +1214,7 @@ pub struct PlayerTrail {
 }
 
 pub fn npc_groups() -> CollisionGroups {
-    CollisionGroups::new(GROUP_NPC, GROUP_WORLD | GROUP_PLAYER | GROUP_NPC | GROUP_PROP)
+    CollisionGroups::new(GROUP_NPC, GROUP_NPC_WALL | GROUP_PLAYER | GROUP_NPC | GROUP_PROP)
 }
 
 fn display_name(pawn: &str) -> &'static str {
@@ -2694,7 +2694,7 @@ fn npc_shots(
                 let way = (end + side * (0.5 + rand::random::<f32>() * 0.5) + Vec3::Y * (rand::random::<f32>() - 0.5) * 0.8 - s.from).normalize_or(dir);
                 end = s.from + way * MISS_REACH;
                 if let (Some(level), Ok(ctx)) = (level.as_ref(), rapier.single()) {
-                    let world = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP));
+                    let world = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP));
                     if let Some((_, toi, surface, normal)) = crate::footsteps::ray_surface_normal(&ctx, &surfaces, s.from, way, MISS_REACH, world) {
                         end = s.from + way * toi;
                         let struck = crate::impacts::struck(surface);
@@ -2723,7 +2723,7 @@ fn npc_shots(
             let way = (past - s.from).normalize_or(dir);
             end = s.from + way * MISS_REACH;
             if let (Some(level), Ok(ctx)) = (level.as_ref(), rapier.single()) {
-                let world = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP));
+                let world = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP));
                 if let Some((_, toi, surface, normal)) = crate::footsteps::ray_surface_normal(&ctx, &surfaces, s.from, way, MISS_REACH, world) {
                     end = s.from + way * toi;
                     let struck = crate::impacts::struck(surface);
@@ -2906,7 +2906,7 @@ fn spawn_requested(
 /// Whether the player's view takes in a place with nothing of the level in between.
 pub(crate) fn in_sight(ctx: Option<&RapierContext>, cam: &GlobalTransform, at: Vec3) -> bool {
     let to = at - cam.translation();
-    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, crate::level::GROUP_WORLD));
+    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
     let ahead = cam.forward().as_vec3().dot(to.normalize_or_zero()) > 0.5;
     ahead && ctx.is_some_and(|x| x.cast_ray(cam.translation(), to.normalize_or_zero(), (to.length() - 0.3).max(0.0), true, walls).is_none())
 }
@@ -4022,7 +4022,7 @@ fn npc_hearing(
     let corvo = player.single().ok().map(|t| t.translation);
     let ctx = rapier.single().ok();
     let now = time.elapsed_secs();
-    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
     let log = std::env::var_os("DH_HEAR_LOG").is_some();
     // (not in one room with it, heard only with a clear line from it past the level's walls, as
     // the noise's dispatch traces outside the rooms, 0x00C5A760 -> 0x00BB50D0, as roshan's
@@ -4597,7 +4597,7 @@ pub(crate) fn npc_perception(
             let filter = QueryFilter::default()
                 .exclude_collider(e)
                 .exclude_collider(pe)
-                .groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+                .groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
             let toward = (eye - pt.translation).with_y(0.0).normalize_or(Vec3::Z);
             let across = toward.cross(Vec3::Y).normalize_or(Vec3::X) * 0.1;
             let base = Vec3::new(pt.translation.x, feet, pt.translation.z) + toward * 0.35;
@@ -4797,7 +4797,7 @@ pub(crate) fn npc_perception(
                         let to = *p + Vec3::Y * 0.7 - eye;
                         let d = to.length();
                         let in_view = sight.is_none_or(|s| vision_range(s, fwd, to / d.max(1e-3), d, false, npc.in_convo).is_some());
-                        in_view && ctx.cast_ray(eye, to / d.max(1e-3), (d - 0.4).max(0.0), true, QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD))).is_none()
+                        in_view && ctx.cast_ray(eye, to / d.max(1e-3), (d - 0.4).max(0.0), true, QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT))).is_none()
                     })
                     .map(|(o, _, _, w, _)| (*o, *w))
                     .collect();
@@ -4853,7 +4853,7 @@ pub(crate) fn npc_perception(
                     if sight.is_some_and(|s| body_seen(s, eye, fwd, *b, light, SEE_DEATH, npc.in_convo)) || sight.is_none() && b.distance(eye) < 14.0 && (*b - eye).normalize_or_zero().dot(fwd) > 0.3 {
                         let d = b.distance(eye);
                         let dir = (*b + Vec3::Y * 0.2 - eye).normalize_or_zero();
-                        let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+                        let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
                         if ctx.cast_ray(eye, dir, d - 0.3, true, filter).is_none() {
                             npc.witnessed_death = true;
                             // (unsuspecting, its attention at investigating at most: taken
@@ -4899,7 +4899,7 @@ pub(crate) fn npc_perception(
                     let d = b.distance(eye);
                     if seen {
                         let dir = (*b + Vec3::Y * 0.2 - eye).normalize_or_zero();
-                        let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+                        let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
                         if ctx.cast_ray(eye, dir, d - 0.3, true, filter).is_none() {
                             npc.found_bodies.push(*body);
                             npc.checking = Some(*body);
@@ -4958,7 +4958,7 @@ pub(crate) fn npc_perception(
                 }) && {
                     let d = b.distance(eye);
                     let dir = (b + Vec3::Y * 0.2 - eye).normalize_or_zero();
-                    let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+                    let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
                     ctx.cast_ray(eye, dir, d - 0.3, true, filter).is_none()
                 }
             };
@@ -5004,7 +5004,7 @@ pub(crate) fn npc_perception(
                 let d = b.distance(eye);
                 d < 14.0 && (b - eye).normalize_or_zero().dot(fwd) > 0.5 && {
                     let dir = (b + Vec3::Y * 0.2 - eye).normalize_or_zero();
-                    let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+                    let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
                     ctx.cast_ray(eye, dir, d - 0.3, true, filter).is_none()
                 }
             };
@@ -5075,7 +5075,7 @@ fn escape_explosions(
     mut npcs: Query<(Entity, &mut Npc, &Transform), (Without<crate::possession::Possessed>, Without<ScriptedAnim>)>,
 ) {
     let Ok(ctx) = rapier.single() else { return };
-    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_NPC_WALL));
     for (e, mut npc, t) in &mut npcs {
         let dt = time.delta_secs() * if npc.out_of_bend { tc.own_scale() } else { tc.world_scale() };
         if npc.is_down() || npc.kind == Kind::Story {
@@ -5172,7 +5172,8 @@ pub(crate) fn npc_brain(
     // (the bodies lying about, for a searcher done looking one over)
     let downed: Vec<(Entity, Vec3, String)> = npcs.iter().filter(|(_, n, _)| n.is_down() && !n.corpse).map(|(e, n, t)| (e, t.translation, n.faction.clone())).collect();
     let factions = level.as_ref().map(|l| &l.scene.factions);
-    let wall_filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+    let wall_filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
+    let way_filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_NPC_WALL));
     // NPCs that just entered combat alert their neighbours
     let mut alerts: Vec<(Vec3, Vec3)> = Vec::new();
     // attack tokens: swings already in progress count against the limit
@@ -5681,7 +5682,7 @@ pub(crate) fn npc_brain(
                     // directions 45 degrees apart (from a random one) open for 2 m, up to 10 m
                     // (a point within reach of a step isn't one: it would be come to at once)
                     let open = |dir: Vec3, len: f32| {
-                        let reach = ctx.cast_ray(pos, dir, len, true, wall_filter).map_or(len, |(_, toi)| toi - 0.5);
+                        let reach = ctx.cast_ray(pos, dir, len, true, way_filter).map_or(len, |(_, toi)| toi - 0.5);
                         (reach > 2.0).then(|| pos + dir * reach)
                     };
                     let around = || {
@@ -5929,7 +5930,7 @@ pub(crate) fn npc_brain(
                 } else if let Some(ls) = npc.last_seen {
                     // reached the last known position: follow the player's trail
                     if pos.distance(ls) < 1.5 {
-                        let filter = QueryFilter::default().exclude_collider(e).groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+                        let filter = QueryFilter::default().exclude_collider(e).groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
                         let newest_visible = trail.points.iter().enumerate().rev().find(|(_, p)| {
                             let to = **p - pos;
                             let dl = to.length();
@@ -6673,7 +6674,7 @@ pub(crate) fn npc_brain(
         // (`AllyCombatTarget`: +1.0, at least to investigating, never busted: they go to look),
         // as roshan's r614/blink research decoded it
         let ctx = rapier.single().ok();
-        let world = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+        let world = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
         for (_, mut npc, t) in &mut npcs {
             if npc.is_down() || !npc.hostile() || npc.alert == Alert::Combat {
                 continue;
@@ -6888,7 +6889,7 @@ pub(crate) fn npc_move(
     let kill_y = level.as_ref().map(|l| l.kill_height()).unwrap_or(dhcook::KILL_Z_DEFAULT);
     let ppos = player.single().map(|t| t.translation).ok();
     let ctx = rapier.single().ok();
-    let ground_filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, crate::level::GROUP_WORLD));
+    let ground_filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_NPC_WALL));
     for (me, mut npc, mut t, kcc, out) in &mut npcs {
         let dt = if npc.out_of_bend { dt_own } else { dt_world };
         // falling over (bodies lose their controller, so this comes first)
@@ -8115,7 +8116,7 @@ fn drop_swords(mut commands: Commands, mut npcs: Query<(&Npc, &mut NpcAnim, &Ani
                 Visibility::default(),
                 RigidBody::Dynamic,
                 shape,
-                CollisionGroups::new(GROUP_PROP, GROUP_WORLD.union(GROUP_PROP)),
+                CollisionGroups::new(GROUP_PROP, GROUP_LOOSE.union(GROUP_PROP)),
                 ColliderMassProperties::Mass(1.2),
                 Damping { linear_damping: 0.3, angular_damping: 0.8 },
                 DespawnOnExit(GameState::InGame),

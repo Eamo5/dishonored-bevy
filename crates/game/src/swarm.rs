@@ -11,7 +11,7 @@ use crate::anim::{Animator, ClipId};
 use crate::audio::PostEvent;
 use crate::gamedata::Data;
 use crate::gameplay::{HitKind, NpcHit, NpcStagger, PlayerStats, TimeControl};
-use crate::level::{GameAssets, LevelInfo, GROUP_PROP, GROUP_WORLD};
+use crate::level::{GameAssets, LevelInfo, GROUP_PROP, GROUP_SHOT, GROUP_SIGHT, GROUP_WORLD};
 use crate::npc::{Kind, Mode, Npc};
 use crate::world_light::{LitActor, WorldLighting};
 use crate::GameState;
@@ -830,7 +830,7 @@ fn kill_rats(mut commands: Commands, mut kills: MessageReader<KillRats>, mut swa
                     let to = t.translation + Vec3::Y * 0.05 - k.source;
                     let distance = to.length();
                     if distance > 0.05 && context.as_ref().is_some_and(|ctx| ctx.cast_ray(k.source, to / distance, distance - 0.05, true,
-                        QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP))).is_some()) {
+                        QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP))).is_some()) {
                         return true;
                     }
                     if k.miss > 0.0 && rand::random::<f32>() < k.miss {
@@ -965,10 +965,10 @@ mod kill_tests {
             .add_systems(Last, |ctx: ReadRapierContext, mut result: ResMut<MovementResult>| {
                 result.0 = rat_ground_step(&ctx.single().unwrap(), Vec3::ZERO, Vec3::X * 2.0);
             });
-        app.world_mut().spawn((Collider::cuboid(5.0, 0.1, 5.0), Transform::from_xyz(0.0, -0.1, 0.0), CollisionGroups::new(GROUP_WORLD, Group::ALL)));
+        app.world_mut().spawn((Collider::cuboid(5.0, 0.1, 5.0), Transform::from_xyz(0.0, -0.1, 0.0), CollisionGroups::new(crate::level::GROUP_WALL, Group::ALL)));
         app.update();
         assert_eq!(app.world().resource::<MovementResult>().0, Vec3::X * 2.0);
-        for group in [GROUP_WORLD, GROUP_PROP] {
+        for group in [crate::level::GROUP_WALL, GROUP_PROP] {
             let wall = app.world_mut().spawn((Collider::cuboid(0.01, 0.5, 1.0), Transform::from_xyz(1.0, 0.5, 0.0), CollisionGroups::new(group, Group::ALL))).id();
             app.update();
             let stopped = app.world().resource::<MovementResult>().0;
@@ -994,7 +994,7 @@ mod kill_tests {
             });
         app.update();
         assert!(app.world().resource::<VisibilityResult>().0);
-        let wall = app.world_mut().spawn((Collider::cuboid(0.1, 2.0, 2.0), Transform::from_xyz(1.0, 0.0, 0.0), CollisionGroups::new(GROUP_WORLD, Group::ALL))).id();
+        let wall = app.world_mut().spawn((Collider::cuboid(0.1, 2.0, 2.0), Transform::from_xyz(1.0, 0.0, 0.0), CollisionGroups::new(crate::level::GROUP_WALL, Group::ALL))).id();
         app.update();
         assert!(!app.world().resource::<VisibilityResult>().0);
         app.world_mut().despawn(wall);
@@ -1024,7 +1024,7 @@ mod kill_tests {
                     assert_eq!(rat_ground_step(&ctx, touching, Vec3::ZERO), touching);
                 });
             app.world_mut().spawn((Collider::cuboid(0.01, 0.5, 5.0),
-                Transform::from_translation(rotation * Vec3::new(1.0, 0.5, 0.0)).with_rotation(rotation), CollisionGroups::new(GROUP_WORLD, Group::ALL)));
+                Transform::from_translation(rotation * Vec3::new(1.0, 0.5, 0.0)).with_rotation(rotation), CollisionGroups::new(crate::level::GROUP_WALL, Group::ALL)));
             app.update();
             let slid = app.world().resource::<MovementResult>().0;
             assert!(slid.x > 0.85 && slid.x < 0.93, "{slid:?}");
@@ -1486,7 +1486,7 @@ fn swarm_target_visible(ctx: &RapierContext, center: Vec3, target: Vec3) -> bool
     let to = target - eye;
     let distance = to.length();
     distance < 0.01 || ctx.cast_ray(eye, to / distance, distance, true,
-        QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP))).is_none()
+        QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT | GROUP_PROP))).is_none()
 }
 
 /// A swarm's step kept out of the level's rat repulsors and the lit lights the rats shun

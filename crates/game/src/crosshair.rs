@@ -317,7 +317,7 @@ fn update_crosshair(
             if off.with_y(0.0).length() > 0.4 || off.y.abs() > 0.95 {
                 return false;
             }
-            let world = bevy_rapier3d::prelude::QueryFilter::default().groups(bevy_rapier3d::prelude::CollisionGroups::new(bevy_rapier3d::prelude::Group::ALL, crate::level::GROUP_WORLD));
+            let world = bevy_rapier3d::prelude::QueryFilter::default().groups(bevy_rapier3d::prelude::CollisionGroups::new(bevy_rapier3d::prelude::Group::ALL, crate::level::GROUP_SHOT));
             ctx.as_ref().is_none_or(|ctx| ctx.cast_ray(eye, to.normalize(), to.length() - 0.5, true, world).is_none())
         })
     };

@@ -456,6 +456,12 @@ struct Cooker<'a> {
     tex_ids: HashMap<String, u32>,
     tex_jobs: Vec<(u32, TexJob)>,
     props_cache: HashMap<(usize, i32), Arc<Props>>,
+    /// the meshes drawn from afar in others' stead (their components, the instances), and the
+    /// instances waiting for theirs
+    far_lod_insts: HashMap<(String, i32), u32>,
+    pending_far_lods: Vec<(u32, (String, i32))>,
+    /// a class's defaults and its supers' (`chain_full`)
+    class_defaults: HashMap<String, Vec<(Arc<upk::Package>, Arc<Props>)>>,
     failed_meshes: HashSet<String>,
     mesh_section_mats: HashMap<String, Vec<u32>>,
     /// door meshes' keyhole sockets in mesh space
@@ -802,6 +808,7 @@ pub fn cook_map(assets: &Assets, map: &str, root: &Path, opts: CookOptions, prog
     c.scene.loadouts = levels.iter().flat_map(|p| gamedata::loadouts_in(p)).collect();
     log::info!("{map}: {} script ops, {} variables, {} actors", c.scene.kismet.ops.len(), c.scene.kismet.vars.len(), c.scene.kismet.actors.len());
     c.resolve_light_shadows();
+    c.resolve_far_lods();
     c.assign_routes();
     c.cook_props();
     // cook_props creates player_arms; scene animation sets must be bound only
@@ -1072,6 +1079,16 @@ fn merged_props(assets: &Assets, obj: &Obj) -> Option<upk::props::Props> {
     Some(out)
 }
 
+/// A component's or a particle system's place in the drawing order (`RANK_ABOVE_WATER`), where
+/// it sets one.
+fn sort_rank(c: &Chain) -> Option<i8> {
+    let name = match c.get("DisTranslucencySortPriority")? {
+        Value::Enum(n) => n.clone(),
+        _ => return None,
+    };
+    ["DTSP_BelowWater", "DTSP_JustBelowWater", "DTSP_Water", "DTSP_JustAboveWater", "DTSP_AboveWater", "DTSP_AboveEverything"].iter().position(|n| *n == name).map(|i| i as i8 - 2)
+}
+
 impl Chain {
     fn get(&self, name: &str) -> Option<&Value> {
         self.0.iter().find_map(|(_, p)| p.get(name))
@@ -1175,6 +1192,9 @@ impl<'a> Cooker<'a> {
             tex_ids: HashMap::new(),
             tex_jobs: Vec::new(),
             props_cache: HashMap::new(),
+            class_defaults: HashMap::new(),
+            far_lod_insts: HashMap::new(),
+            pending_far_lods: Vec::new(),
             failed_meshes: HashSet::new(),
             mesh_section_mats: HashMap::new(),
             keyhole_sockets: HashMap::new(),
@@ -1216,6 +1236,20 @@ impl<'a> Cooker<'a> {
             actor_base: HashMap::new(),
             particle_system_ids: HashMap::new(),
         }
+    }
+
+    /// An object's archetypes and then its class's defaults (a placed actor of none ends at
+    /// itself in `chain`).
+    fn chain_full(&mut self, obj: &Obj) -> Chain {
+        let mut c = self.chain(obj);
+        let class = obj.class();
+        if !self.class_defaults.contains_key(&class) {
+            let d = ["DishonoredGame", "Engine", "GameFramework", "Core"].iter().find_map(|p| self.assets.find(&format!("{p}.Default__{class}")));
+            let d = d.map(|d| self.chain(&d).0).unwrap_or_default();
+            self.class_defaults.insert(class.clone(), d);
+        }
+        c.0.extend(self.class_defaults[&class].iter().cloned());
+        c
     }
 
     fn chain(&mut self, obj: &Obj) -> Chain {
@@ -1866,6 +1900,68 @@ impl<'a> Cooker<'a> {
         Ok(())
     }
 
+    /// Whether a component collides as the level starts, and what it stops (`BLOCK_*`): its trace
+    /// types (`m_CollisionTraceTypes`, field by field through its archetypes; a static mesh's
+    /// class has them all on, a skeletal one's none), and what its actor's `ShouldTrace` answers
+    /// (as roshan's r614/blink research decoded it from the original): the world's geometry
+    /// everything; anything else stops movement and shots only where actor and component block
+    /// (`bBlockActors`, `BlockActors`), and sight only a mover (interp and physics actors), a
+    /// door, or a usable whose tweak says `m_bShouldTraceAsWorldGeometry`, unless it is
+    /// transparent for vision (the actor's own say with `m_bOverrideDefaultVisionTransparency`,
+    /// else its tweak's or its mesh's).
+    fn blocks(&mut self, comp: &Obj, actor: &Obj, mesh: Option<&Obj>) -> (bool, u8) {
+        let (cch, ach) = (self.chain_full(comp), self.chain_full(actor));
+        let class = &actor.class();
+        let fixed = mesh.is_some();
+        let mask = |k: &str| {
+            cch.0.iter().find_map(|(_, p)| match p.get("m_CollisionTraceTypes") {
+                Some(Value::Struct(_, s)) => s.iter().find(|q| q.name == k).and_then(|q| if let Value::Bool(b) = q.value { Some(b) } else { None }),
+                _ => None,
+            }).unwrap_or(fixed)
+        };
+        let world = ach.bool("bWorldGeometry").unwrap_or(false);
+        let collide = ach.bool("bCollideActors").unwrap_or(false) && cch.bool("CollideActors").unwrap_or(fixed);
+        let stops = world || ach.bool("bBlockActors").unwrap_or(false) && cch.bool("BlockActors").unwrap_or(fixed);
+        let npc_only = ach.bool("bCollideOnlyWithNPCMovement").unwrap_or(false);
+        let tweak = ["m_pDoorTweaks", "m_pUsableObjTweaks", "m_pBreakableTweaks", "m_pMovableTweaks", "m_pWhaleOilTweaks"].iter().find_map(|k| ach.obj(self.assets, k)).map(|t| self.chain(&t));
+        let tweak_is = |k: &str| tweak.as_ref().and_then(|t| t.bool(k)).unwrap_or(false);
+        let through = if ach.bool("m_bOverrideDefaultVisionTransparency").unwrap_or(false) {
+            ach.bool("m_bTransparentForVisionChecks").unwrap_or(false)
+        } else {
+            tweak_is("m_bTransparentForVisionChecks") || mesh.is_some_and(|m| self.chain(m).bool("m_bTransparentForVisionChecks").unwrap_or(false))
+        };
+        let mover = ["InterpActor", "KActor", "KActorFromStatic"].iter().any(|b| self.class_is(class, b));
+        let seen = world || mover || self.class_is(class, "DisDoor") || tweak_is("m_bShouldTraceAsWorldGeometry");
+        let mut b = 0;
+        let mut put = |on: bool, bit: u8| b |= if on { bit } else { 0 };
+        put(stops && !npc_only && mask("m_bTraceForMove_Player"), BLOCK_CORVO);
+        put(stops && mask("m_bTraceForMove_NonPlayerPawn"), BLOCK_NPC);
+        put(!npc_only && cch.bool("BlockRigidBody").unwrap_or(fixed), BLOCK_LOOSE);
+        put(stops && !npc_only && mask("m_bTraceForGameplay_Projectile"), BLOCK_SHOT);
+        put(seen && !npc_only && !through && mask("m_bTraceForGameplay_VisionLOS"), BLOCK_SIGHT);
+        put(fixed && cch.bool("CastShadow").unwrap_or(true) && cch.bool("bUsePrecomputedShadows").unwrap_or(false), BLOCK_LIGHT);
+        put(ach.bool("m_bRejectPlayerMantle").unwrap_or(false), NO_CLIMB);
+        (collide, b)
+    }
+
+    /// The surface of a mesh's simplified collision (`RB_BodySetup.PhysMaterial`).
+    fn body_surface(&mut self, body: &Obj) -> String {
+        let name = self.chain(body).obj_path("PhysMaterial").map(|p| p.rsplit('.').next().unwrap_or(&p).to_string()).unwrap_or_default();
+        name.strip_prefix("Phm_").unwrap_or(&name).to_string()
+    }
+
+    /// ... and of a physics asset's: the first of its bodies' that names one.
+    fn asset_surface(&mut self, pa: &Obj) -> String {
+        let Ok(pp) = pa.props() else { return String::new() };
+        upk::props::object_array(&pa.pkg, &pp, "BodySetup").into_iter().filter_map(|b| self.assets.resolve(&pa.pkg, b)).map(|b| self.body_surface(&b)).find(|s| !s.is_empty()).unwrap_or_default()
+    }
+
+    /// The surface a component is made of whatever its materials say (`PhysMaterialOverride`).
+    fn surface_override(&self, cch: &Chain) -> String {
+        let name = cch.obj_path("PhysMaterialOverride").map(|p| p.rsplit('.').next().unwrap_or(&p).to_string()).unwrap_or_default();
+        name.strip_prefix("Phm_").unwrap_or(&name).to_string()
+    }
+
     fn mesh_instance(&mut self, comp: &Obj, actor: &Obj, ue_world: Mat4) -> Result<()> {
         let cch = self.chain(comp);
         let Some(mesh_path) = cch.obj_path("StaticMesh") else { return Ok(()) };
@@ -1873,7 +1969,6 @@ impl<'a> Cooker<'a> {
             bail!("unresolved mesh {mesh_path}");
         };
         let hidden_comp = cch.bool("HiddenGame").unwrap_or(false);
-        let collide = cch.bool("CollideActors").unwrap_or(true) && cch.bool("BlockActors").unwrap_or(true);
         let cast_shadow = cch.bool("CastShadow").unwrap_or(true);
         let reflect = reflect_bits(cch.get("ReflectionChannels"), 0);
         // per-instance material overrides
@@ -1895,6 +1990,8 @@ impl<'a> Cooker<'a> {
         let hidden_actor = ach.bool("bHidden").unwrap_or(false);
         let actor_class = actor.class();
         let actor_name = actor.name().to_string();
+        let (collide, blocks) = self.blocks(comp, actor, Some(&mesh_obj));
+        let surface = self.surface_override(&cch);
         let cooked = if comp.class() == "SplineMeshComponent" { self.cook_spline_mesh(&mesh_obj, comp, &cch)? } else { self.cook_mesh(&mesh_obj)? };
         let Some((mesh_id, section_mats)) = cooked else { return Ok(()) };
         let mut materials = section_mats;
@@ -2028,6 +2125,15 @@ impl<'a> Cooker<'a> {
         });
         let world = ue_to_bevy(ue_world);
         let index = self.scene.instances.len() as u32;
+        let far_from = cch.float("MassiveLODDistance").filter(|d| *d > 0.0).map(|d| d * UNIT);
+        if far_from.is_some() {
+            self.far_lod_insts.insert((comp.pkg.name.clone(), comp.idx), index);
+        }
+        if let Some((pkg, Value::Object(o))) = cch.get_pkg("ReplacementMassiveLOD") {
+            if *o > 0 {
+                self.pending_far_lods.push((index, (pkg.name.clone(), *o)));
+            }
+        }
         self.actor_ref(actor).instances.push(index);
         if matches!(actor_class.as_str(), "DishonoredMovable" | "DishonoredBreakableNavBlock" | "DisWhaleOilBattery" | "DisSpeaker_PA") {
             self.movable(actor, index);
@@ -2040,6 +2146,8 @@ impl<'a> Cooker<'a> {
             transform: world.to_cols_array(),
             visible: !hidden_comp && !hidden_actor,
             collide,
+            blocks,
+            surface,
             cast_shadow,
             dynamic,
             actor: actor_name,
@@ -2050,6 +2158,9 @@ impl<'a> Cooker<'a> {
             light_shadows: Vec::new(),
             irrelevant_lights: Vec::new(),
             reflect,
+            rank: sort_rank(&cch).unwrap_or(0),
+            far_lod: None,
+            far_from,
             soul,
             colors,
         });
@@ -2140,6 +2251,16 @@ impl<'a> Cooker<'a> {
         false
     }
 
+    /// The meshes drawn in others' stead from afar, once all are read.
+    fn resolve_far_lods(&mut self) {
+        for (i, parent) in std::mem::take(&mut self.pending_far_lods) {
+            let Some(&p) = self.far_lod_insts.get(&parent) else { continue };
+            if let Some(inst) = self.scene.instances.get_mut(i as usize) {
+                inst.far_lod = Some(p);
+            }
+        }
+    }
+
     /// Match the instances' shadow maps and irrelevant lights to the dominant lights.
     fn resolve_light_shadows(&mut self) {
         let mut n = 0;
@@ -2211,7 +2332,9 @@ impl<'a> Cooker<'a> {
             // hull), else the triangles
             let simple = cch.obj(self.assets, "PhysicsAsset").map(|pa| self.physics_asset_hulls(&pa, &data, pose.as_ref().map(|p| p.1.as_slice()))).unwrap_or_default();
             let id = self.scene.meshes.len() as u32;
-            self.scene.meshes.push(MeshRef { name: mesh_obj.path(), file, min, max, simple, ..Default::default() });
+            let bodies = !simple.is_empty();
+            let body_surface = cch.obj(self.assets, "PhysicsAsset").map(|pa| self.asset_surface(&pa)).unwrap_or_default();
+            self.scene.meshes.push(MeshRef { name: mesh_obj.path(), file, min, max, simple, bodies, body_surface, ..Default::default() });
             self.mesh_ids.insert(key.clone(), id);
             self.mesh_section_mats.insert(key.clone(), section_mats.clone());
             (id, section_mats)
@@ -2264,6 +2387,7 @@ impl<'a> Cooker<'a> {
         }
         self.actor_ref(actor).instances.push(index);
         let soul = self.soul(actor);
+        let (collide, blocks) = self.blocks(comp, actor, None);
         self.scene.instances.push(Instance {
             soul,
             colors: None,
@@ -2271,7 +2395,9 @@ impl<'a> Cooker<'a> {
             materials: section_mats,
             transform: world.to_cols_array(),
             visible: !hidden,
-            collide: actor_class == "DisDoor" || cch.bool("BlockActors").unwrap_or(false),
+            collide: collide || actor_class == "DisDoor",
+            blocks,
+            surface: self.surface_override(&cch),
             cast_shadow: true,
             dynamic: true,
             actor: actor.name().to_string(),
@@ -2282,6 +2408,9 @@ impl<'a> Cooker<'a> {
             light_shadows: Vec::new(),
             irrelevant_lights: Vec::new(),
             reflect: 0,
+            rank: sort_rank(&cch).unwrap_or(0),
+            far_lod: None,
+            far_from: None,
         });
         Ok(())
     }
@@ -2323,8 +2452,11 @@ impl<'a> Cooker<'a> {
             })
             .collect();
         let simple = self.simple_collision(obj);
+        let hollow = simple.is_empty() && data.props.bool("UseSimpleBoxCollision") != Some(false);
+        let unhit = data.sections.iter().enumerate().filter(|(_, s)| !s.collide).map(|(i, _)| i.min(255) as u8).collect();
         let id = self.scene.meshes.len() as u32;
-        self.scene.meshes.push(MeshRef { name: obj.path(), file, min, max, simple, ..Default::default() });
+        let body_surface = self.chain(obj).obj(self.assets, "BodySetup").map(|b| self.body_surface(&b)).unwrap_or_default();
+        self.scene.meshes.push(MeshRef { name: obj.path(), file, min, max, simple, hollow, unhit, body_surface, ..Default::default() });
         self.mesh_ids.insert(key.clone(), id);
         self.mesh_section_mats.insert(key, mats.clone());
         Ok(Some((id, mats)))
@@ -2394,7 +2526,8 @@ impl<'a> Cooker<'a> {
             mf.write(&self.root.join(&file))?;
         }
         let id = self.scene.meshes.len() as u32;
-        self.scene.meshes.push(MeshRef { name: format!("{} (spline {})", obj.path(), comp.name()), file, min, max, simple: Vec::new(), ..Default::default() });
+        let (hollow, unhit) = self.scene.meshes.get(base as usize).map(|m| (m.hollow, m.unhit.clone())).unwrap_or_default();
+        self.scene.meshes.push(MeshRef { name: format!("{} (spline {})", obj.path(), comp.name()), file, min, max, simple: Vec::new(), hollow, unhit, ..Default::default() });
         Ok(Some((id, mats)))
     }
 
@@ -5819,6 +5952,8 @@ impl<'a> Cooker<'a> {
                 transform: Mat4::IDENTITY.to_cols_array(),
                 visible: false,
                 collide: false,
+                blocks: 0,
+                surface: String::new(),
                 cast_shadow: true,
                 dynamic: true,
                 actor: name.clone(),
@@ -5829,6 +5964,9 @@ impl<'a> Cooker<'a> {
                 light_shadows: Vec::new(),
                 irrelevant_lights: Vec::new(),
                 reflect: 0,
+                rank: 0,
+                far_lod: None,
+                far_from: None,
                 soul: None,
                 colors: None,
             });
@@ -6874,6 +7012,12 @@ impl<'a> Cooker<'a> {
             };
             self.actor_ref(actor).lock = Some(lock);
         }
+        let flag = |k: &str| chains.iter().find_map(|c| c.bool(k));
+        let hands_free = flag("m_bUsableWhileCarryingSomething") == Some(false);
+        let use_unlocked = flag("m_bUseUponUnlocking") == Some(true);
+        if hands_free {
+            self.actor_ref(actor).hands_free = true;
+        }
         let mut stages = Vec::new();
         if let Some((pkg, Value::Array { count, offset, size })) = chains.iter().find_map(|c| c.get_pkg("m_Stages")) {
             for st in parse_struct_array(pkg, *offset, *size, *count).unwrap_or_default() {
@@ -6980,6 +7124,8 @@ impl<'a> Cooker<'a> {
             playing_anim,
             texts,
             remote: None,
+            hands_free,
+            use_unlocked,
         });
         if let Some(r) = ch.obj(self.assets, "m_pRemoteActorToDrive") {
             self.usable_remotes.push((index, (r.pkg.name.clone(), r.idx)));
@@ -7888,6 +8034,8 @@ impl<'a> Cooker<'a> {
                 transform: Mat4::IDENTITY.to_cols_array(),
                 visible: false,
                 collide: false,
+                blocks: 0,
+                surface: String::new(),
                 cast_shadow: true,
                 dynamic: true,
                 actor: name.clone(),
@@ -7898,6 +8046,9 @@ impl<'a> Cooker<'a> {
                 light_shadows: Vec::new(),
                 irrelevant_lights: Vec::new(),
                 reflect: 0,
+                rank: 0,
+                far_lod: None,
+                far_from: None,
                 soul: None,
                 colors: None,
             });
@@ -8037,7 +8188,7 @@ impl<'a> Cooker<'a> {
         let max_draw = cch.float("MaxDrawDistance").unwrap_or(0.0) * UNIT;
         let index = self.scene.particles.len() as u32;
         self.actor_ref(actor).particles.push(index);
-        self.scene.particles.push(ParticleInstance { system, transform: ue_to_bevy(ue_world).to_cols_array(), active, max_draw });
+        self.scene.particles.push(ParticleInstance { system, transform: ue_to_bevy(ue_world).to_cols_array(), active, max_draw, rank: sort_rank(&cch) });
         Ok(())
     }
 
@@ -8057,7 +8208,8 @@ impl<'a> Cooker<'a> {
 
     fn cook_particle_system(&mut self, ps: &Obj) -> Result<Option<u32>> {
         let props = ps.props()?;
-        let mut def = ParticleSystemDef { name: ps.path(), emitters: Vec::new() };
+        let rank = sort_rank(&self.chain(ps)).unwrap_or(crate::format::RANK_ABOVE_WATER);
+        let mut def = ParticleSystemDef { name: ps.path(), emitters: Vec::new(), rank };
         for e in object_array(&ps.pkg, &props, "Emitters") {
             let Some(em) = self.assets.resolve(&ps.pkg, e) else { continue };
             if !em.class().contains("Emitter") {

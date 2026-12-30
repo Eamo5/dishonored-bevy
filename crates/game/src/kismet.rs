@@ -4085,7 +4085,7 @@ impl Vm {
                         }
                     }
                 }
-                self.ai_fx.push(crate::script_world::AiFx::Collision { targets, block: collision_blocks(&ct) });
+                self.ai_fx.push(crate::script_world::AiFx::Collision { targets, kind: ct });
                 self.fire(op, 0);
             }
             "DisSeqAct_WallofLightControl" | "DisSeqAct_DefenceTower" => {
@@ -7429,7 +7429,7 @@ impl Vm {
         // (the collision the scripts set, put back on what it was set on)
         self.collision = s.collision;
         for (a, ct) in &self.collision {
-            self.ai_fx.push(crate::script_world::AiFx::Collision { targets: vec![Val::Actor(*a)], block: collision_blocks(ct) });
+            self.ai_fx.push(crate::script_world::AiFx::Collision { targets: vec![Val::Actor(*a)], kind: ct.clone() });
         }
         // (those on their way sent again)
         let ops = self.g.ops.len() as u32;
@@ -8396,7 +8396,7 @@ fn setup(
         if let Some(t) = a.item_trigger.as_ref() {
             let label = t.text.trim().trim_start_matches("`GBA_Use`").trim();
             let mut ec = commands.spawn((
-                Usable { actor: i as u32, label: if label.is_empty() { "Use".into() } else { label.to_string() }, name: t.name.clone(), trigger: None },
+                Usable { actor: i as u32, label: if label.is_empty() { "Use".into() } else { label.to_string() }, name: t.name.clone(), trigger: None, hands_free: true },
                 crate::interact::NeedsItem { item: t.item.clone(), quantity: t.quantity, remove: t.remove, radius: t.radius },
                 Transform::from_translation(Vec3::from(a.position)),
                 DespawnOnExit(GameState::InGame),
@@ -8419,7 +8419,7 @@ fn setup(
             _ => (String::new(), String::new()),
         };
         let mut ec = commands.spawn((
-            Usable { actor: i as u32, label: if label.is_empty() { "Use".into() } else { label }, name, trigger },
+            Usable { actor: i as u32, label: if label.is_empty() { "Use".into() } else { label }, name, trigger, hands_free: a.hands_free },
             Transform::from_translation(Vec3::from(a.position) + Vec3::Y * 0.2),
             DespawnOnExit(GameState::InGame),
         ));
@@ -8684,7 +8684,7 @@ fn talk_prompts(
                 let (package, object) = npc.pawn.split_once('.').unwrap_or((&npc.pawn, &npc.pawn));
                 // (the HUD's "Talk", `m_InteractionTexts[29]`, under their name)
                 let name = data.0.pawn_names.get(object).or(data.0.pawn_names.get(package)).cloned().unwrap_or_default();
-                commands.entity(e).try_insert(Usable { actor: a, label: "Talk".into(), name, trigger: None });
+                commands.entity(e).try_insert(Usable { actor: a, label: "Talk".into(), name, trigger: None, hands_free: true });
             }
             (None, Some(_)) => {
                 commands.entity(e).try_remove::<Usable>();
@@ -8977,7 +8977,7 @@ fn world_events(
         let (eye, fwd) = (c.translation(), c.forward().as_vec3());
         vm.player_view = Some((eye, fwd));
         let ctx = rapier.single().ok();
-        let walls = bevy_rapier3d::prelude::QueryFilter::default().groups(bevy_rapier3d::prelude::CollisionGroups::new(bevy_rapier3d::prelude::Group::ALL, crate::level::GROUP_WORLD));
+        let walls = bevy_rapier3d::prelude::QueryFilter::default().groups(bevy_rapier3d::prelude::CollisionGroups::new(bevy_rapier3d::prelude::Group::ALL, crate::level::GROUP_SIGHT));
         let g = vm.g.clone();
         for (ev, op) in g.ops.iter().enumerate().filter(|(_, o)| o.class == "SeqEvent_LOS") {
             let ev = ev as u32;

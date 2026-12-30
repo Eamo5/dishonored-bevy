@@ -31,7 +31,7 @@
 
 use crate::audio::PostEvent;
 use crate::gameplay::{HudMessages, Noise, NoiseKind, PlayerStats};
-use crate::level::{GameAssets, LevelInfo, GROUP_WORLD};
+use crate::level::{GameAssets, LevelInfo, GROUP_SIGHT, GROUP_WORLD};
 use crate::npc::{Mode, Npc, NPC_CENTER, NPC_HALF, NPC_RADIUS};
 use crate::powers::Power;
 use crate::world_light::WorldLighting;
@@ -234,7 +234,7 @@ fn assassin_pulls(
 ) {
     let Some(level) = level else { return };
     let ctx = rapier.single().ok();
-    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
     let dt = time.delta_secs() * tc.own_scale().max(tc.world_scale());
     let able = |spell: &dhcook::format::NpcPullSpell| stats.power("ArcaneBond") >= spell.bond && Power::Pull.level(&stats) >= spell.leader;
     let daud_holds = player_pull.as_ref().and_then(|p| p.shield());

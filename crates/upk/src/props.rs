@@ -253,8 +253,11 @@ pub struct ObjectData<'a> {
 static COMPONENT_CLASSES: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
 
 /// Install the set of class names deriving from `Component` (built from script packages).
+/// (None: the script packages weren't there; components are then told by their names.)
 pub fn set_component_classes(set: std::collections::HashSet<String>) {
-    let _ = COMPONENT_CLASSES.set(set);
+    if !set.is_empty() {
+        let _ = COMPONENT_CLASSES.set(set);
+    }
 }
 
 pub fn is_component_class(name: &str) -> bool {

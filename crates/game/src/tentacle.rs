@@ -22,7 +22,7 @@
 use crate::anim::Animator;
 use crate::audio::PostEvent;
 use crate::gameplay::{HitKind, PlayerStats, Strikeable, Struck, TimeControl};
-use crate::level::{GameAssets, LevelInfo, GROUP_PROP, GROUP_WORLD};
+use crate::level::{GameAssets, LevelInfo, GROUP_PROP, GROUP_SIGHT};
 use crate::particles::SpawnEffect;
 use crate::player::Player;
 use crate::world_light::{LitActor, WorldLighting};
@@ -271,7 +271,7 @@ fn tentacle_brain(
     let dt = time.delta_secs() * tc.world_scale();
     let Ok((pe, pt, mut p, grabbed)) = player.single_mut() else { return };
     let ctx = rapier.single().ok();
-    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
     let ppos = pt.translation;
     let d_i = (settings.difficulty as usize).min(3);
     let log = std::env::var("DH_WITCH_LOG").is_ok();

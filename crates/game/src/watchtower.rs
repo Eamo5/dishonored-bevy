@@ -22,7 +22,7 @@
 
 use crate::audio::PostEvent;
 use crate::gameplay::PlayerStats;
-use crate::level::{GameAssets, LevelInfo, LevelSpawnSet, GROUP_PROP, GROUP_WORLD};
+use crate::level::{GameAssets, LevelInfo, LevelSpawnSet, GROUP_PROP, GROUP_SHOT, GROUP_SIGHT};
 use crate::particles::SpawnEffect;
 use crate::player::{Player, PlayerCamera};
 use crate::GameState;
@@ -333,7 +333,7 @@ fn towers(
     let mut blind = 0.0f32;
     let Ok((pe, pt)) = player.single() else { return };
     let chest = pt.translation + Vec3::Y * 0.3;
-    let walls = QueryFilter::default().exclude_collider(pe).exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP));
+    let walls = QueryFilter::default().exclude_collider(pe).exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT | GROUP_PROP));
     for (te, mut t) in &mut towers {
         let t = &mut *t;
         let Some(d) = level.scene.security.get(t.index) else { continue };
@@ -881,7 +881,7 @@ mod projectile_tests {
         app.world_mut().resource_mut::<crate::gameplay::TimeControl>().bend_remaining = 0.0;
         let cover = app.world_mut().spawn((Collider::cuboid(2.0, 0.1, 2.0), Transform::from_xyz(0.0, 5.0, 0.0),
             CollisionGroups::new(GROUP_PROP, Group::ALL))).id();
-        for group in [GROUP_PROP, GROUP_WORLD] {
+        for group in [GROUP_PROP, crate::level::GROUP_WALL] {
             app.world_mut().entity_mut(cover).insert(CollisionGroups::new(group, Group::ALL));
             let mut t = app.world_mut().get_mut::<Tower>(tower).unwrap();
             t.state = State::Explore;
@@ -914,7 +914,7 @@ mod projectile_tests {
             air_time: 0.0, spawn: Vec3::ZERO, mantle: None, step_timer: 0.0,
             fall_speed: 0.0, power_jump: 0.0, pull: Vec3::ZERO, air_peak: 0.0, speed_cap: 0.0, crawl: false, rise: false,
         })).id();
-        let cover = app.world_mut().spawn((Collider::cuboid(0.01, 2.0, 2.0), Transform::from_xyz(4.0, 0.0, 0.0), CollisionGroups::new(GROUP_WORLD, Group::ALL))).id();
+        let cover = app.world_mut().spawn((Collider::cuboid(0.01, 2.0, 2.0), Transform::from_xyz(4.0, 0.0, 0.0), CollisionGroups::new(crate::level::GROUP_WALL, Group::ALL))).id();
         app.update();
         let fire = |app: &mut App, y| {
             app.world_mut().resource_mut::<Messages<crate::gadgets::Explosion>>().clear();
@@ -927,7 +927,7 @@ mod projectile_tests {
         let hit = fire(&mut app, 0.0).unwrap();
         assert!((hit.x - (2.0 - crate::player::RADIUS - 0.12)).abs() < 0.001, "nearer player must intercept before farther wall: {hit:?}");
         app.world_mut().get_mut::<Transform>(cover).unwrap().translation.x = 1.0;
-        for group in [GROUP_WORLD, GROUP_PROP] {
+        for group in [crate::level::GROUP_WALL, GROUP_PROP] {
             app.world_mut().entity_mut(cover).insert(CollisionGroups::new(group, Group::ALL));
             let hit = fire(&mut app, 0.0).unwrap();
             assert!((hit.x - 0.89).abs() < 0.001, "nearer cover must intercept before player: {hit:?}");
@@ -950,7 +950,7 @@ mod projectile_tests {
             .insert_resource(LevelInfo { scene: dhcook::format::Scene { security: vec![dhcook::format::Security {
                 blast: Some(dhcook::format::TrapBlast::default()), ..default()
             }], ..default() } }).add_systems(Last, fly_arrows);
-        app.world_mut().spawn((Collider::cuboid(0.01, 2.0, 2.0), Transform::from_xyz(2.0, 0.0, 0.0), CollisionGroups::new(GROUP_WORLD, Group::ALL)));
+        app.world_mut().spawn((Collider::cuboid(0.01, 2.0, 2.0), Transform::from_xyz(2.0, 0.0, 0.0), CollisionGroups::new(crate::level::GROUP_WALL, Group::ALL)));
         app.update();
         let fire = |app: &mut App| {
             app.world_mut().resource_mut::<Messages<crate::gadgets::Explosion>>().clear();
@@ -989,7 +989,7 @@ fn fly_arrows(
     let Ok(ctx) = rapier.single() else { return };
     let dt = time.delta_secs() * tc.world_scale();
     let pl = player.single().ok();
-    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP));
+    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP));
     for (e, mut a, mut t) in &mut arrows {
         a.life -= dt;
         a.vel.y -= a.gravity * dt;

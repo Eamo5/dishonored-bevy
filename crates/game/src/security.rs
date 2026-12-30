@@ -23,7 +23,7 @@ impl Plugin for SecurityPlugin {
         app.init_resource::<Devices>()
             .add_systems(OnEnter(GameState::InGame), setup.after(LevelSpawnSet))
             .add_systems(Update, (use_devices, tank_seats, walls.before(crate::powers::update_projectiles), wall_sparks, eyes, pylons, alarms, receptacle_events).chain().run_if(in_state(GameState::InGame)))
-            .add_systems(Update, insert_tank.after(crate::interact::FocusSet).before(crate::interact::use_focus).run_if(in_state(GameState::InGame)));
+            .add_systems(Update, insert_tank.after(crate::interact::FocusSet).before(crate::props::prop_focus).before(crate::interact::use_focus).run_if(in_state(GameState::InGame)));
     }
 }
 
@@ -731,7 +731,7 @@ fn setup(
         };
         if let Some((label, name)) = label {
             commands.spawn((
-                Usable { actor: SECURITY_USABLE + i as u32, label: label.into(), name: name.into(), trigger: None },
+                Usable { actor: SECURITY_USABLE + i as u32, label: label.into(), name: name.into(), trigger: None, hands_free: false },
                 Transform::from_translation(Vec3::from(s.position) + Vec3::Y * 0.3),
                 DespawnOnExit(GameState::InGame),
             ));

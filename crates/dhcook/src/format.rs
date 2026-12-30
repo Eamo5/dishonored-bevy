@@ -311,6 +311,22 @@ pub struct AmbientSound {
 pub struct ParticleSystemDef {
     pub name: String,
     pub emitters: Vec<EmitterDef>,
+    /// where it is drawn among what is translucent (`DisTranslucencySortPriority`): `RANK_*`
+    #[serde(default = "above_water")]
+    pub rank: i8,
+}
+
+/// The orders translucent things are drawn in (`EDisTranslucencySortPriority`), by their place
+/// from the water's and everything else's own: under it (-2, -1), over it (1, and particles' 2),
+/// over everything (3). Those of one order go by their distance.
+pub const RANK_ABOVE_WATER: i8 = 2;
+
+fn above_water() -> i8 {
+    RANK_ABOVE_WATER
+}
+
+fn is_zero(v: &i8) -> bool {
+    *v == 0
 }
 
 /// A cooked UE3 raw distribution: lookup table sampled at `(t - start) * scale`; each entry
@@ -391,6 +407,9 @@ pub struct ParticleInstance {
     pub active: bool,
     /// metres, 0 = unlimited
     pub max_draw: f32,
+    /// its own place in the drawing order, else its system's (`ParticleSystemDef::rank`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<i8>,
 }
 
 /// Arkane post-process parameters (defaults from `Default__WorldInfo`).
@@ -1168,6 +1187,10 @@ pub struct KActor {
     /// camera actors: field of view (degrees)
     #[serde(default)]
     pub fov: f32,
+    /// a usable object not to be used with a thing in hand (`m_bUsableWhileCarryingSomething`
+    /// off: the ways out to other maps)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hands_free: bool,
     /// its `DrawScale3D`, where it has one: what a scene's own for it (`KTrack::Color`, a lift's
     /// ropes paid out) is measured against
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2608,6 +2631,20 @@ pub struct MeshRef {
     /// collides pawns and traces with instead of the triangles (`UseSimpleBoxCollision`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub simple: Vec<Vec<[f32; 3]>>,
+    /// it collides bodies with its simplified collision and has none: nothing walks against it
+    /// or rests on it (shots and sight meet its triangles all the same)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hollow: bool,
+    /// the surface of its simplified collision (`RB_BodySetup.PhysMaterial`), where it has one of
+    /// its own
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body_surface: String,
+    /// `simple` are a skinned mesh's bodies (its physics asset's): shots and sight meet them too
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bodies: bool,
+    /// the sections left out of its collision triangles (`FStaticMeshElement.EnableCollision`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unhit: Vec<u8>,
     /// a skinned mesh's lesser LODs, for a distance (`LODInfo.DisplayFactor`)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lods: Vec<MeshLod>,
@@ -2848,6 +2885,23 @@ pub struct LightMapRef {
     pub coord_bias: [f32; 2],
 }
 
+/// What an instance stops (`Instance.blocks`), as its component's `m_CollisionTraceTypes`
+/// (`DisPrimTraceMask`) and its actor say: Corvo's movement; the other characters'; loose
+/// things, bodies among them (`BlockRigidBody`); shots, blades and the crosshair; sight; the
+/// light reaching Corvo (`CastShadow`). And one Corvo can't climb onto
+/// (`m_bRejectPlayerMantle`).
+pub const BLOCK_CORVO: u8 = 1;
+pub const BLOCK_NPC: u8 = 2;
+pub const BLOCK_LOOSE: u8 = 4;
+pub const BLOCK_SHOT: u8 = 8;
+pub const BLOCK_SIGHT: u8 = 16;
+pub const BLOCK_LIGHT: u8 = 32;
+pub const NO_CLIMB: u8 = 64;
+
+fn blocks_all() -> u8 {
+    BLOCK_CORVO | BLOCK_NPC | BLOCK_LOOSE | BLOCK_SHOT | BLOCK_SIGHT | BLOCK_LIGHT
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Instance {
     pub mesh: u32,
@@ -2856,7 +2910,15 @@ pub struct Instance {
     /// Column-major 4x4 world matrix.
     pub transform: [f32; 16],
     pub visible: bool,
+    /// collides as the level starts (`bCollideActors`, `CollideActors`); else its `blocks` are
+    /// what it stops once the scripts change its collision
     pub collide: bool,
+    /// `BLOCK_*`
+    #[serde(default = "blocks_all")]
+    pub blocks: u8,
+    /// the surface it is made of whatever its materials say (`PhysMaterialOverride`)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub surface: String,
     pub cast_shadow: bool,
     pub dynamic: bool,
     pub actor: String,
@@ -2878,6 +2940,16 @@ pub struct Instance {
     /// the reflections it shows in (its component's `ReflectionChannels`, `REFLECT_*` bits)
     #[serde(default)]
     pub reflect: u16,
+    /// its translucent surfaces' place in the drawing order (`RANK_ABOVE_WATER`)
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rank: i8,
+    /// the instance drawn in its stead from afar (`ReplacementMassiveLOD`: Dunwall Tower's
+    /// houses as one)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub far_lod: Option<u32>,
+    /// one such: from how far (m, `MassiveLODDistance`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub far_from: Option<f32>,
     /// what Dark Vision makes of it (its actor's): none, or how it is shown
     #[serde(default)]
     pub soul: Option<Soul>,
@@ -3540,6 +3612,12 @@ pub struct UsableObj {
     /// `kismet.actors` (animated: its `device`)
     #[serde(default)]
     pub remote: Option<u32>,
+    /// not to be used with a thing in hand (`m_bUsableWhileCarryingSomething` off)
+    #[serde(default)]
+    pub hands_free: bool,
+    /// used as it is unlocked (`m_bUseUponUnlocking`)
+    #[serde(default)]
+    pub use_unlocked: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]

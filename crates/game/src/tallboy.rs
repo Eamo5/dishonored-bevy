@@ -6,7 +6,7 @@
 //! Corvo; nothing flies past its life.
 
 use crate::gameplay::{HitKind, PlayerStats};
-use crate::level::{GameAssets, GROUP_PROP, GROUP_WORLD};
+use crate::level::{GameAssets, GROUP_PROP, GROUP_SHOT};
 use crate::npc::Npc;
 use crate::player::Player;
 use crate::GameState;
@@ -82,7 +82,7 @@ fn loose(
     assets: Option<Res<GameAssets>>,
 ) {
     let Ok(ctx) = rapier.single() else { return };
-    let ground = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP));
+    let ground = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP));
     let lead = player.single().map(|p| p.velocity.with_y(0.0)).unwrap_or(Vec3::ZERO);
     for s in shots.read() {
         // (its sound is the loosing clip's cue, `Empty_Bow_Fire`: `npc.rs`)
@@ -116,7 +116,7 @@ fn fly(
 ) {
     let dt = time.delta_secs() * tc.projectile_scale();
     let Ok(ctx) = rapier.single() else { return };
-    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP));
+    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP));
     let pp = player.single().ok().map(|(t, p)| (t.translation, p.body()));
     for (e, mut a, mut t) in &mut arrows {
         a.life -= dt;

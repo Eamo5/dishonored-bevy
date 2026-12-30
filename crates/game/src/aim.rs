@@ -351,7 +351,7 @@ fn assist(
             let to = c - eye;
             let dist = to.length();
             let counts = |x: Entity| Some(x) != me && !pass.contains(&Some(x));
-            let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, crate::level::GROUP_WORLD | crate::level::GROUP_NPC | crate::level::GROUP_PROP)).predicate(&counts);
+            let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, crate::level::GROUP_SHOT | crate::level::GROUP_NPC | crate::level::GROUP_PROP)).predicate(&counts);
             if let Some((hit, toi)) = ctx.cast_ray(eye, to / dist.max(1e-4), (dist - 0.05).max(0.0), true, filter) {
                 if std::env::var("DH_AIM_LOG").is_ok_and(|v| v == "2") {
                     info!("aim assist: {e:?} behind {hit:?} at {toi:.2} of {dist:.2}");

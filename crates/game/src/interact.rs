@@ -387,6 +387,8 @@ pub struct Usable {
     /// what it does (the prompt's verb) and its name above it
     pub label: String,
     pub name: String,
+    /// not with a thing in hand (`m_bUsableWhileCarryingSomething` off)
+    pub hands_free: bool,
     /// a trigger's (`SeqEvent_Used`): from how far (`InteractDistance`, m), and only while its
     /// event and its touch are on
     pub trigger: Option<f32>,
@@ -771,7 +773,7 @@ fn find_focus(
     let fwd = cg.forward().as_vec3();
     // what is behind a wall can't be used
     let ctx = rapier.single().ok();
-    let world = bevy_rapier3d::prelude::QueryFilter::default().groups(bevy_rapier3d::prelude::CollisionGroups::new(bevy_rapier3d::prelude::Group::ALL, crate::level::GROUP_WORLD));
+    let world = bevy_rapier3d::prelude::QueryFilter::default().groups(bevy_rapier3d::prelude::CollisionGroups::new(bevy_rapier3d::prelude::Group::ALL, crate::level::GROUP_SHOT));
     let blocked = |to: Vec3| -> bool {
         let d = to.length();
         ctx.as_ref().and_then(|c| c.cast_ray(eye, to / d.max(1e-3), (d - 0.35).max(0.0), true, world)).is_some()
@@ -1258,7 +1260,8 @@ pub fn use_focus(
         let lock = level.as_ref().and_then(|l| l.scene.kismet.actors.get(u.actor as usize)).and_then(|a| a.lock.as_ref());
         if let Some(lock) = lock.filter(|_| vm.as_ref().is_some_and(|v| v.scripted_locked(u.actor))) {
             let at = player.single().ok().map(|t| t.translation);
-            if stats.keys.iter().any(|k| lock.keys.iter().any(|m| m.eq_ignore_ascii_case(k))) {
+            if let Some(key) = stats.keys.iter().find(|k| lock.keys.iter().any(|m| m.eq_ignore_ascii_case(k))) {
+                msgs.push(format!("You used: {key}"));
                 if !lock.unlock_sound.is_empty() {
                     timed.schedule(&[(0.0, lock.unlock_sound.clone())], at);
                 }
@@ -1289,7 +1292,9 @@ pub fn use_focus(
         let at = Some(gt.translation());
         if door.locked {
             // a key on the ring opens it (and it swings open at once, as the original's do)
-            if door.key_in(&stats.keys).is_some() {
+            // (his key ring's `m_UseMessage`, "You used: `k")
+            if let Some(key) = door.key_in(&stats.keys).cloned() {
+                msgs.push(format!("You used: {key}"));
                 door.locked = false;
                 if let Some(s) = sounds.filter(|s| !s.unlocked.is_empty()) {
                     timed.schedule(&[(0.0, s.unlocked.clone())], at);

@@ -5,7 +5,7 @@
 //! with them, and the level scripts can switch layers. Under water, the water's own fog layer
 //! (`DishonoredWaterVolumeInfo.m_FogComponent`) is all there is.
 
-use crate::level::{LevelInfo, GROUP_WORLD};
+use crate::level::{LevelInfo, GROUP_SHOT};
 use crate::player::PlayerCamera;
 use crate::GameState;
 use bevy::asset::{embedded_asset, RenderAssetUsages};
@@ -159,7 +159,7 @@ fn update_fog(
     if state.probe_t <= 0.0 {
         state.probe_t = 0.25;
         if let Ok(ctx) = rapier.single() {
-            state.indoors = ctx.cast_ray(eye, Vec3::Y, 60.0, true, QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD))).is_some();
+            state.indoors = ctx.cast_ray(eye, Vec3::Y, 60.0, true, QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT))).is_some();
         }
     }
     let scene = &level.scene;

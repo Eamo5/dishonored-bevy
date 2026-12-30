@@ -12,6 +12,10 @@ pub struct MeshSection {
     pub first_index: u32,
     pub num_faces: u32,
     pub material_index: i32,
+    /// in the mesh's collision triangles (`EnableCollision`)
+    pub collide: bool,
+    /// casts shadows (`bEnableShadowCasting`)
+    pub shadow: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -28,6 +32,8 @@ pub struct StaticMeshData {
     pub bounds_extent: [f32; 3],
     pub bounds_radius: f32,
     pub lightmap_coord_index: i32,
+    /// how many triangles its collision tree holds
+    pub kdop_tris: usize,
     pub props: Props,
 }
 
@@ -87,7 +93,7 @@ pub fn read_static_mesh(pkg: &Package, idx: i32) -> Result<StaticMeshData> {
     out.bounds_radius = r.f32()?;
     let _body_setup = r.i32()?;
     let _kdop_nodes = r.bulk_array()?;
-    let _kdop_tris = r.bulk_array()?;
+    out.kdop_tris = r.bulk_array()?.1;
     let _internal_version = r.i32()?;
     let nlods = r.count(16)?;
     if nlods == 0 {
@@ -98,9 +104,9 @@ pub fn read_static_mesh(pkg: &Package, idx: i32) -> Result<StaticMeshData> {
     let nsec = r.count(32)?;
     for _ in 0..nsec {
         let material = r.i32()?;
-        let _f10 = r.i32()?;
-        let _f14 = r.i32()?;
-        let _shadow = r.i32()?;
+        let collide = r.i32()? != 0;
+        let _old_collide = r.i32()?;
+        let shadow = r.i32()? != 0;
         let first_index = r.u32()?;
         let num_faces = r.u32()?;
         let _min_v = r.i32()?;
@@ -116,7 +122,7 @@ pub fn read_static_mesh(pkg: &Package, idx: i32) -> Result<StaticMeshData> {
                 r.skip(n * if i < 2 { 4 } else { 2 })?;
             }
         }
-        out.sections.push(MeshSection { material, first_index, num_faces, material_index });
+        out.sections.push(MeshSection { material, first_index, num_faces, material_index, collide, shadow });
     }
 
     // Position stream

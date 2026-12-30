@@ -7,7 +7,7 @@ use crate::audio::PostEvent;
 use crate::footsteps::{impact_surface, ray_surface, ColliderSurfaces};
 use crate::gamedata::{Attrs, Data};
 use crate::gameplay::{HitKind, HudMessages, Noise, NoiseKind, NpcHit, NpcStagger, PlayerStats, TimeControl};
-use crate::level::{GameAssets, GROUP_NPC, GROUP_PROP, GROUP_WORLD};
+use crate::level::{GameAssets, GROUP_NPC, GROUP_PROP, GROUP_SHOT, GROUP_WORLD};
 use crate::npc::Npc;
 use crate::player::{Player, PlayerCamera, RADIUS, STAND_HALF};
 use crate::worlddamage::{Reach, WorldDamage};
@@ -771,7 +771,7 @@ pub(crate) fn bolt_focus(
         let distance = to.length();
         if distance > crate::interact::USE_REACH || distance < 0.05 || to.dot(direction) / distance < 0.94 { return None; }
         let not_host = |collider| bolt.attachment.is_none_or(|a| collider != a.npc);
-        let filter = QueryFilter::default().exclude_collider(pe).predicate(&not_host).groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP | GROUP_NPC));
+        let filter = QueryFilter::default().exclude_collider(pe).predicate(&not_host).groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP | GROUP_NPC));
         if ctx.cast_ray(eye, to / distance, (distance - 0.08).max(0.0), true, filter).is_some() { return None; }
         Some((e, distance, bolt.attachment.map(|a| a.npc)))
     }).min_by(|a, b| a.1.total_cmp(&b.1));
@@ -1508,7 +1508,7 @@ fn use_power(
             aim.fire(&data, &stats, sel);
             // (a regular bolt that will kill: the kill cam follows it, as the option has it)
             let lethal = (kind == HitKind::Bolt && data.pawn("arrow.m_bKillCamEnabled", 0.0) > 0.0)
-                .then(|| ray_surface(&ctx, &surfaces, eye, dir, 80.0, QueryFilter::default().exclude_collider(pe).groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_NPC | GROUP_PROP))))
+                .then(|| ray_surface(&ctx, &surfaces, eye, dir, 80.0, QueryFilter::default().exclude_collider(pe).groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_NPC | GROUP_PROP))))
                 .flatten()
                 .and_then(|(hit, toi, _)| {
                     let (_, nt, n) = npcs.get(hit).ok()?;
@@ -1569,7 +1569,7 @@ fn use_power(
             aim.fire(&data, &stats, sel);
             // its flash at the pistol's muzzle (drawn with the hands), its tracer off from there
             // (`Ps_PlayerPistol_StdMuzzle_01`, `Ps_Pistol_StdTracer_01`)
-            let filter = QueryFilter::default().exclude_collider(pe).groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_NPC | GROUP_PROP));
+            let filter = QueryFilter::default().exclude_collider(pe).groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_NPC | GROUP_PROP));
             let shot = crate::footsteps::ray_surface_normal(&ctx, &surfaces, eye, dir, 80.0, filter);
             // (its path, for a grenade it passes)
             gunshots.write(crate::gadgets::Gunshot { from: eye, to: eye + dir * shot.map_or(80.0, |s| s.1) });
@@ -1671,7 +1671,7 @@ fn windblast_gusts(
     }
     let Ok(ctx) = rapier.single() else { return };
     let dt = time.delta_secs() * tc.own_scale();
-    let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+    let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT));
     for g in powers.gusts.iter_mut() {
         g.t += dt;
         if g.t < WINDBLAST_NOTIFY {
@@ -1997,7 +1997,7 @@ pub(crate) fn update_projectiles(
         if len <= 0.0 {
             continue;
         }
-        let mut filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_NPC | GROUP_PROP));
+        let mut filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_NPC | GROUP_PROP));
         if let Some(pe) = pe {
             filter = filter.exclude_collider(pe);
         }

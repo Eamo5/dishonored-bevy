@@ -2591,6 +2591,11 @@ fields no longer show their stand-in "WW" behind the title.
   10 cm beside it: a door on its panel however it stands open, a character on its body, a trigger on
   its cylinder. Before, each had a reach of its own from 1.7 to 2.6 m, a door answered anywhere within
   53 degrees of a point over its foot (the wall and the drawer beside it too), and people within 41.
+- **Using things with something in hand** (`m_bUsableWhileCarryingSomething`): doors, levers, valves
+  and sockets answer Use with a prop or a whale oil tank carried, but for the ways out to other maps
+  and people. Before, Use let go of it whatever he looked at.
+  A key's use is told (`DisKeyRing.m_UseMessage`: "You used: Drawbridge Cell Key"), and the levers and
+  valves told to are used as they are unlocked (`m_bUseUponUnlocking`), not at a second press.
 - **Corvo's hands put away and drawn** (`hands.rs`): holding Use with nothing before him to use puts
   away the sword and what is in the left hand (`Twk_Pawn_PlayerInput`'s `m_fUnequipButtonTime`,
   0.3 s; `Sword_Ready_UnEquip`, `Powers_Ready_Unequip`): he walks a tenth faster, sees more, and the
@@ -2918,9 +2923,43 @@ fields no longer show their stand-in "WW" behind the title.
   as UE3's spline mesh vertex factory does it (the mesh's Z along the spline, X and Y across
   in the frame `SplineXDir` sets, scale and roll interpolated), baked at cook time and lit by
   their own lightmaps.
-- **Collision**: static meshes collide through their simplified collision hulls
-  (`BodySetup.AggGeom`) where the original has them and `UseSimpleBoxCollision` is on, else
-  through their triangles.
+- **Collision**: what stops whom is told piece by piece, as the original's traces ask it
+  (`level.rs`'s groups, `Instance.blocks`; how the engine asks was decoded and measured by roshan's
+  r614/blink research, the data is read from the levels by our own cook).
+  - Every component says which of seven traces it stops (`m_CollisionTraceTypes`,
+    `DisPrimTraceMask`: movement of Corvo, of the others, of things; the crosshair, shots, blades and
+    sight), through its archetypes and its class's defaults. Of the maps' 189,000 colliding pieces
+    60,000 stop no one walking (cables, plates, plaster, shrubs, trim: the levels have plain unseen
+    boxes and ramps there instead) and 13,000 stop only that (those boxes). Before, all of them
+    stopped everything: Corvo caught on trim, guards were blind and bolts stuck in the air behind
+    unseen walls, and blocking volumes (movement alone too) did both.
+  - What moves meets the simplified collision (`BodySetup.AggGeom`: boxes, spheres, capsules, convex
+    hulls), or the triangles where a mesh turns it off (`UseSimpleBoxCollision`), or nothing where it
+    wants one and has none (1,649 meshes: a harp, posters, webs, water); shots, blades, sight and
+    lights always meet the triangles, but for the sections left out of them (`EnableCollision`), so a
+    railing's box no longer hides Corvo or stops a bolt between its bars.
+  - Sight passes what is transparent for it (`m_bTransparentForVisionChecks`: 193 fence and grille
+    meshes, 306 of the levels' own pieces, 51 kinds of door), meets props but the one in Corvo's
+    hands, and of the usable things only the solid ones (`m_bShouldTraceAsWorldGeometry`: bins,
+    lockers, chests).
+  - The light on Corvo and on the characters is kept off by what casts shadows (`CastShadow`,
+    `bUsePrecomputedShadows`), colliding or not, the unseen boxes about the interiors too.
+  - Things the scripts move collide only where they say so (`bCollideActors`, off by default: 1,500
+    interp actors), and a script's `SeqAct_ChangeCollision` now gives a thing its collision as well as
+    takes it, by its kind (`BlockMovement`, `BlockGameplay`, `BlockNPCVision`...).
+  - Collision for the characters alone (`bCollideOnlyWithNPCMovement`, 79 unseen walls) lets Corvo by,
+    who before ran into them in the Tower, the Golden Cat and the streets; 25 of the Tower's return
+    can't be climbed onto (`m_bRejectPlayerMantle`).
+  - What a thing is made of, for steps and blows: its component's own surface (`PhysMaterialOverride`),
+    its simplified collision's (`RB_BodySetup.PhysMaterial`), else its materials'.
+- **What is translucent is drawn in the original's order** (`DisTranslucencySortPriority`): under the
+  water, just under it, it and the rest, just over it (the Tower boats' foam, light rays), over it
+  (every particle effect unless it says otherwise), over everything; by distance only
+  within one. Before, distance alone told, and as a sheet of water's middle may be anywhere, it was
+  drawn over the smoke and spray before it.
+- **Dunwall Tower from near and far** (`ReplacementMassiveLOD`, `MassiveLODDistance`): the Tower's
+  return has its 270 houses drawn as one plain mesh from 173 m on. Before, both were drawn at once,
+  the plain one as a dark shell over the walls, windows and lamps.
 - **Effects**: the original Cascade particle systems, placed in the levels and spawned by
   gameplay (explosions, immolation, springrazor shrapnel, Shadow Kill ash, muzzle flashes),
   drawn with their translated shaders.
@@ -3437,8 +3476,6 @@ fields no longer show their stand-in "WW" behind the title.
   endings (`DLC06_Outro_*`, `DLC07_End_*`: the localized `_LOC` file where the script leaves
   it off), each pack's movies (`DLC/PCConsole/DLCnn/Movies`) cooked with its maps. Before,
   only the Tower's intro played: Daud's monologues, endings and credits never did.
-- **Collision**: static meshes collide as their simplified collision says (`AggGeom`: boxes,
-  spheres, capsules and convex hulls; the Prison cells' floors are boxes).
 - **Doors** start as the level leaves them (`m_InitialDoorState`: the Prison cell's is open
   for the interrogation) and tell their scripts when they have swung shut or open (the cell
   locks behind Corvo once closed; the key from the food tray opens it, unlocking and swinging
@@ -5253,7 +5290,7 @@ death), `unplug` (the whale oil tank in the receptacle nearest him taken away), 
 `ko [NAME]` (a sleep dart into the nearest, or the nearest whose name or pawn holds NAME),
 `side [N|lone|NAME]` (3 m off a character's right), `face [NAME]` (aim at the nearest
 character), `save N` / `load N`,
-`travel MAP`, `log` (position, stats, powers, nearby NPCs), `census`, `shot NAME`, `exit`. `DH_NOVSYNC=1` disables vsync for benchmarking; a profiling build (`cargo build --release -p dishonored --features profile --target-dir target-prof`,
+`travel MAP`, `log` (position, stats, powers, nearby NPCs), `census`, `floors` (the navmesh's polygons with no floor for Corvo, or no room to stand), `shot NAME`, `exit`. `DH_NOVSYNC=1` disables vsync for benchmarking; a profiling build (`cargo build --release -p dishonored --features profile --target-dir target-prof`,
 Bevy's tracing spans) run with `DH_PROFILE=1` logs the costliest systems and schedules every five seconds,
 in milliseconds a frame; `cache/sweep.sh` loads
 and screenshots every map. `camat NAME [D] [YAW]` holds the view on a character's face (the one speaking, from

@@ -8,7 +8,7 @@
 
 use crate::audio::PostEvent;
 use crate::gameplay::{HitKind, HudMessages, Noise, NoiseKind, NpcHit, PlayerStats, TimeControl};
-use crate::level::{GameAssets, GROUP_NPC, GROUP_PROP, GROUP_WORLD};
+use crate::level::{GameAssets, GROUP_NPC, GROUP_PROP, GROUP_SHOT};
 use crate::npc::Npc;
 use crate::particles::SpawnEffect;
 use crate::player::Player;
@@ -468,7 +468,7 @@ pub(crate) fn grenade_focus(
     let Ok(ctx) = rapier.single() else { return };
     let eye = camera.translation();
     let dir = camera.forward().as_vec3();
-    let filter = QueryFilter::default().exclude_collider(pe).groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP | GROUP_NPC));
+    let filter = QueryFilter::default().exclude_collider(pe).groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP | GROUP_NPC));
     let nearest = grenades.iter().filter_map(|(e, grenade, t)| {
         let delta = t.translation - eye;
         let along = delta.dot(dir);
@@ -747,7 +747,7 @@ fn use_gadget(
                 };
                 // placed on the surface aimed at, within reach
                 let Ok(ctx) = rapier.single() else { continue };
-                let mut filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP));
+                let mut filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP));
                 if let Ok(pe) = player.single() {
                     filter = filter.exclude_collider(pe);
                 }
@@ -876,7 +876,7 @@ fn fly_grenades(
     let dt = time.delta_secs() * tc.projectile_scale();
     let Ok(ctx) = rapier.single() else { return };
     let pe = player.single().ok();
-    let all = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP | GROUP_NPC | crate::level::GROUP_PLAYER));
+    let all = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP | GROUP_NPC | crate::level::GROUP_PLAYER));
     for (e, mut g, mut t, lingering) in &mut q {
         let in_hand = held.0 == Some(e);
         if in_hand {
@@ -1015,7 +1015,7 @@ fn razors(
 ) {
     let dt = time.delta_secs() * tc.world_scale();
     let Ok(ctx) = rapier.single() else { return };
-    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT));
     // its cylinders (the original's, as roshan's r614/blink research decoded them): 250 x 250 uu
     // along the surface's normal, the blast's widened by the Spring Razor upgrade
     // (`SpringRazorRadiusBonus`)
@@ -1102,7 +1102,7 @@ fn explode(
     mut razors: Query<(&mut Razor, &Transform), Without<Npc>>,) {
     // a blast reaches what it can see (the original's `VisibleCollidingActors`)
     let ctx = rapier.single().ok();
-    let walls = bevy_rapier3d::prelude::QueryFilter::default().groups(bevy_rapier3d::prelude::CollisionGroups::new(bevy_rapier3d::prelude::Group::ALL, crate::level::GROUP_WORLD));
+    let walls = bevy_rapier3d::prelude::QueryFilter::default().groups(bevy_rapier3d::prelude::CollisionGroups::new(bevy_rapier3d::prelude::Group::ALL, GROUP_SHOT));
     let seen = |from: Vec3, to: Vec3| {
         let d = to - from;
         let l = d.length();
@@ -1209,7 +1209,7 @@ fn mines(
 ) {
     let dt = time.delta_secs() * tc.world_scale();
     let Ok(ctx) = rapier.single() else { return };
-    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT));
     for (e, mut m, t) in &mut q {
         let Some(kind) = m.mine else { continue };
         let v = |k: &str, d: f32| data.pawn(&format!("{}.{k}", kind.key()), d);
@@ -1294,7 +1294,7 @@ pub(crate) fn mine_focus(
     }
     let eye = camera.translation();
     let dir = camera.forward().as_vec3();
-    let filter = QueryFilter::default().exclude_collider(pe).groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP | GROUP_NPC));
+    let filter = QueryFilter::default().exclude_collider(pe).groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP | GROUP_NPC));
     let nearest = mines
         .iter()
         .filter_map(|(e, m, t)| {
@@ -1394,7 +1394,7 @@ fn acid_clouds(
 ) {
     let dt = time.delta_secs() * tc.world_scale();
     let ctx = rapier.single().ok();
-    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT));
     let seen = |from: Vec3, to: Vec3| {
         let d = to - from;
         let l = d.length();

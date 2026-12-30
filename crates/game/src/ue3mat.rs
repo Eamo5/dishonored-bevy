@@ -277,6 +277,8 @@ pub struct Ue3Material {
     /// translucent, as UE3 adds its lights before the fog and the translucency; those of one
     /// material and light together)
     pub light_group: u32,
+    /// its place among what is translucent (`dhcook::format::RANK_ABOVE_WATER`), before distance
+    pub rank: i8,
 }
 
 impl From<&Ue3Material> for Ue3Key {
@@ -313,7 +315,8 @@ impl Material for Ue3Material {
         if self.key.light_pass {
             -1.0e7 - self.light_group as f32 * 1.0e4
         } else {
-            0.0
+            // (further than any two things in a level lie apart)
+            self.rank as f32 * 1.0e5
         }
     }
 

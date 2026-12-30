@@ -1140,6 +1140,38 @@ fn run_script(
                 info!("script: tpnpc to {} near {} at {}", pos, n.name, nt.translation);
             }
         }
+        "floors" => {
+            // the navmesh's polygons with no floor for Corvo under their middle, or no room for
+            // someone to stand there
+            use bevy_rapier3d::prelude::*;
+            if let (Some(level), Ok(ctx)) = (level.as_ref(), rapier.single()) {
+                let nm = &level.scene.navmesh;
+                let f = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, crate::level::GROUP_WORLD));
+                let body = Collider::capsule_y(0.5, 0.2);
+                let (mut none, mut tight) = (Vec::new(), Vec::new());
+                for q in nm.polys.iter().filter(|q| q.verts.len() > 2) {
+                    let c = q.verts.iter().filter_map(|&i| nm.verts.get(i as usize)).map(|v| Vec3::from(*v)).sum::<Vec3>() / q.verts.len() as f32;
+                    match ctx.cast_ray(c + Vec3::Y * 1.0, Vec3::NEG_Y, 2.2, true, f) {
+                        None => none.push(c),
+                        Some((_, d)) => {
+                            let mut met = None;
+                            ctx.intersect_shape(c + Vec3::Y * (1.0 - d + 1.15), Quat::IDENTITY, &*body.raw, f, |e| {
+                                met = Some(e);
+                                false
+                            });
+                            tight.extend(met.map(|e| (c, e)));
+                        }
+                    }
+                }
+                info!("script: floors: of {} polygons {} have none, {} no room", nm.polys.len(), none.len(), tight.len());
+                for c in none.iter().take(12) {
+                    info!("script: no floor at {c:.2}");
+                }
+                for (c, e) in tight.iter().take(12) {
+                    info!("script: no room at {c:.2} for {e}");
+                }
+            }
+        }
         "card" => {
             // card KIND NAME PORTRAIT: the HUD's target card (tests; 0 assassinated .. 3 spared)
             if let Some(vm) = vm.as_mut() {

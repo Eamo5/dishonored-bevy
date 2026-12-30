@@ -11,7 +11,7 @@ use bevy_rapier3d::prelude::{CollisionGroups, Group, QueryFilter, ReadRapierCont
 
 use crate::audio::PostEvent;
 use crate::gameplay::{PlayerHit, TimeControl};
-use crate::level::{GameAssets, LevelInfo, GROUP_NPC, GROUP_PLAYER, GROUP_PROP, GROUP_WORLD};
+use crate::level::{GameAssets, LevelInfo, GROUP_NPC, GROUP_PLAYER, GROUP_PROP, GROUP_SHOT};
 use crate::player::Player;
 use crate::GameState;
 
@@ -93,7 +93,7 @@ fn fly_thrown(
     }
     let Ok(ctx) = rapier.single() else { return };
     let pe = player.single().ok();
-    let all = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP | GROUP_NPC | GROUP_PLAYER));
+    let all = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP | GROUP_NPC | GROUP_PLAYER));
     for (e, mut th, mut t) in &mut thrown {
         th.life -= dt;
         if th.life <= 0.0 {

@@ -54,7 +54,8 @@ pub enum AiFx {
     /// characters whose deaths go unnoticed (`DisSeqAct_SetIgnoreDeath`): by everyone, or by
     /// the ignorers given ("Optional Ignorer")
     IgnoreDeath { targets: Vec<Val>, ignorers: Vec<Val> },
-    Collision { targets: Vec<Val>, block: bool },
+    /// (the `ECollisionType`)
+    Collision { targets: Vec<Val>, kind: String },
     /// off (0), on (1), toggle (2), switch polarity (3)
     Wall { targets: Vec<Val>, cmd: usize },
     Bell { targets: Vec<Val>, on: bool },
@@ -397,7 +398,7 @@ fn apply_ai_fx(
     data: Res<crate::gamedata::Data>,
     mut npcs: Query<(&mut Npc, &FromSpawner, &mut Transform), Without<crate::player::Player>>,
     player: Query<&Transform, With<crate::player::Player>>,
-    colliders: Query<(&LevelInstance, &InstanceCollider)>,
+    (colliders, stops): (Query<(&LevelInstance, &InstanceCollider)>, Query<&crate::level::Stops>),
     mut commands: Commands,
     (mut devices, mut patrols): (ResMut<crate::security::Devices>, ResMut<crate::patrol::Patrols>),
     (mut stats, mut sfx, attrs): (ResMut<PlayerStats>, MessageWriter<crate::audio::PostEvent>, Res<crate::gamedata::Attrs>),
@@ -579,14 +580,20 @@ fn apply_ai_fx(
                     }
                 }
             }
-            AiFx::Collision { targets, block } => {
+            AiFx::Collision { targets, kind } => {
                 let insts: Vec<u32> = targets.iter().filter_map(|v| actor(v)).flat_map(|a| a.instances.clone()).collect();
                 for (li, c) in &colliders {
-                    if insts.contains(&li.index) {
-                        if block {
-                            commands.entity(c.0).try_remove::<ColliderDisabled>();
+                    if !insts.contains(&li.index) {
+                        continue;
+                    }
+                    for e in [Some(c.0), c.1].into_iter().flatten() {
+                        if let Ok(s) = stops.get(e) {
+                            commands.entity(e).try_insert(s.groups(Some(&kind)));
+                        } else if crate::kismet::collision_blocks(&kind) {
+                            // (a loose prop's body)
+                            commands.entity(e).try_remove::<ColliderDisabled>();
                         } else {
-                            commands.entity(c.0).try_insert(ColliderDisabled);
+                            commands.entity(e).try_insert(ColliderDisabled);
                         }
                     }
                 }
@@ -1336,7 +1343,7 @@ fn script_traces(vm: Option<ResMut<Vm>>, rapier: bevy_rapier3d::prelude::ReadRap
         let hit = (d > 0.001)
             .then_some(())
             .and(ctx.as_ref())
-            .and_then(|c| c.cast_ray(a, (b - a) / d, d, true, QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, crate::level::GROUP_WORLD | crate::level::GROUP_PROP))))
+            .and_then(|c| c.cast_ray(a, (b - a) / d, d, true, QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, crate::level::GROUP_SHOT | crate::level::GROUP_PROP))))
             .map(|(_, toi)| toi);
         vm.trace_done(op, hit.is_some(), hit.unwrap_or(d));
     }

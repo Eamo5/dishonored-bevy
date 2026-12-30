@@ -249,7 +249,7 @@ fn lens_effects(
             let mats: Vec<String> = sys.emitters.iter().map(|e| format!("{}:{}{}", e.name, e.material, if assets.particle_mats.contains_key(&e.material) { "" } else { "(no mat)" })).collect();
             info!("lens {op:#x} -> {} {:?}", sys.name, mats);
         }
-        let emitters = emitter_states(&mut commands, sys, &assets, &mut meshes, xf.w_axis.truncate(), false);
+        let emitters = emitter_states(&mut commands, sys, None, &assets, &mut meshes, xf.w_axis.truncate(), false);
         // (the effect actor's LifeSpan ends even a looping one)
         let life = if life > 0.0 { Some(life) } else if looping { None } else { Some(20.0) };
         commands.spawn((
@@ -350,10 +350,10 @@ impl SpawnEffect {
 pub struct EffectTag(pub Entity);
 
 /// Emitter states for a system (sprite emitters get a dynamic mesh with the material).
-fn emitter_states(commands: &mut Commands, sys: &dhcook::format::ParticleSystemDef, assets: &GameAssets, meshes: &mut Assets<Mesh>, origin: Vec3, view: bool) -> Vec<EmitterState> {
+fn emitter_states(commands: &mut Commands, sys: &dhcook::format::ParticleSystemDef, rank: Option<i8>, assets: &GameAssets, meshes: &mut Assets<Mesh>, origin: Vec3, view: bool) -> Vec<EmitterState> {
     let mut states = Vec::new();
     for e in &sys.emitters {
-        let mat = assets.particle_mats.get(&e.material).cloned();
+        let mat = assets.particle_ranks.get(&(e.material, rank.unwrap_or(sys.rank))).or(assets.particle_mats.get(&e.material)).cloned();
         let (entity, mesh) = match (mat, e.mesh) {
             (Some(mat), None) => {
                 let mesh = meshes.add(placeholder_mesh());
@@ -403,7 +403,7 @@ fn spawn_effects(
             _ => m.rot,
         };
         let xf = Mat4::from_rotation_translation(rot, base + m.at);
-        let emitters = emitter_states(&mut commands, sys, &assets, &mut meshes, base + m.at, m.view);
+        let emitters = emitter_states(&mut commands, sys, None, &assets, &mut meshes, base + m.at, m.view);
         if std::env::var("DH_PFX_LOG").is_ok() {
             let mats: Vec<String> = sys.emitters.iter().map(|e| format!("{}:{}{}", e.name, e.material, if assets.particle_mats.contains_key(&e.material) { "" } else { "(no mat)" })).collect();
             info!("effect {} -> {} {:?}", m.name, sys.name, mats);
@@ -647,7 +647,7 @@ fn spawn_emitters(mut commands: Commands, level: Option<Res<LevelInfo>>, assets:
         if !xf.is_finite() {
             continue;
         }
-        let states = emitter_states(&mut commands, sys, &assets, &mut meshes, xf.transform_point3(Vec3::ZERO), false);
+        let states = emitter_states(&mut commands, sys, inst.rank, &assets, &mut meshes, xf.transform_point3(Vec3::ZERO), false);
         let (scale, _, _) = xf.to_scale_rotation_translation();
         commands.spawn((
             ParticleEmitter {
@@ -1112,7 +1112,7 @@ fn simulate(
     // the world particles strike (its geometry), within a budget of rays a frame
     let rctx = rapier.single().ok();
     let rays_left = std::cell::Cell::new(4000u32);
-    let world = bevy_rapier3d::prelude::QueryFilter::default().groups(bevy_rapier3d::prelude::CollisionGroups::new(bevy_rapier3d::prelude::Group::ALL, crate::level::GROUP_WORLD));
+    let world = bevy_rapier3d::prelude::QueryFilter::default().groups(bevy_rapier3d::prelude::CollisionGroups::new(bevy_rapier3d::prelude::Group::ALL, crate::level::GROUP_SHOT));
     let ray_fn = |from: Vec3, dir: Vec3, len: f32| -> Option<(Vec3, Vec3)> {
         let c = rctx.as_ref()?;
         if rays_left.get() == 0 {

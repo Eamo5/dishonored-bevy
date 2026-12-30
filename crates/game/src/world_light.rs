@@ -5,7 +5,7 @@
 //! lighting storage buffer, and a few times per second we estimate its irradiance from
 //! nearby static lights (with line-of-sight checks) plus sun visibility.
 
-use crate::level::GROUP_WORLD;
+use crate::level::GROUP_LIGHT;
 use crate::GameState;
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
@@ -222,7 +222,7 @@ impl WorldLighting {
         // the baked light volume (indirect lighting, as the original light environments use
         // it): ambient term, its strongest incident direction, baked sun shadowing
         let vol = self.volume.sample(p);
-        let mut filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+        let mut filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_LIGHT));
         if let Some(e) = exclude {
             filter = filter.exclude_collider(e);
         }

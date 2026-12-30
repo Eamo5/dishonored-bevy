@@ -29,7 +29,7 @@ use bevy_rapier3d::prelude::{CollisionGroups, Group, QueryFilter, ReadRapierCont
 use crate::audio::PostEvent;
 use crate::gameplay::{NpcStagger, PlayerStats};
 use crate::interact::Pickup;
-use crate::level::{LevelInfo, GROUP_WORLD};
+use crate::level::{LevelInfo, GROUP_SHOT};
 use crate::npc::{FromSpawner, Npc};
 use crate::powers::Power;
 use crate::GameState;
@@ -383,7 +383,7 @@ fn aim(
                     }
                 }
             }
-            let filter = QueryFilter::default().exclude_collider(pe).groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+            let filter = QueryFilter::default().exclude_collider(pe).groups(CollisionGroups::new(Group::ALL, GROUP_SHOT));
             // (in sight: nothing of the world between)
             things.retain(|(_, at)| {
                 let to = *at - eye;

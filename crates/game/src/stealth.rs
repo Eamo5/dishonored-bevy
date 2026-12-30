@@ -4,7 +4,7 @@
 //! through its curve, plus his stance's bonus. Each onlooker adds what nearness gives
 //! (`npc::npc_perception`).
 
-use crate::level::{LevelInfo, GROUP_WORLD};
+use crate::level::{LevelInfo, GROUP_LIGHT};
 use crate::player::Player;
 use crate::GameState;
 use bevy::prelude::*;
@@ -151,7 +151,7 @@ fn player_visibility(
 /// a clear line to him. A directional light counts where it reaches him; the sky light counts
 /// twice its brightness everywhere.
 pub fn light_value(lights: &[Light], baked: f32, p: Vec3, ctx: Option<&RapierContext>) -> f32 {
-    let filter = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+    let filter = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_LIGHT));
     // (a clear line from him: towards a light, stopping short of its fixture)
     let clear = |dir: Vec3, len: f32| ctx.is_none_or(|c| c.cast_ray(p, dir, len, true, filter).is_none());
     let mut sum = baked;

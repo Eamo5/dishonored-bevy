@@ -6,7 +6,7 @@
 //! as it ends; it holds until another says otherwise).
 
 use crate::anim::{AnimPose, Animator};
-use crate::level::GROUP_WORLD;
+use crate::level::GROUP_SHOT;
 use crate::npc::{Npc, NpcAnim, NpcRig, NpcVisual, ScriptedAnim, NPC_CENTER};
 use crate::player::Player;
 use crate::GameState;
@@ -73,7 +73,7 @@ fn place_feet(
     let Ok(ctx) = rapier.single() else { return };
     let Ok(pt) = player.single() else { return };
     let dt = time.delta_secs().min(0.05);
-    let ground = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+    let ground = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT));
     let log = std::env::var_os("DH_FEET_LOG").is_some();
     for (e, npc, t, rig, anim, st, children, feet) in &mut npcs {
         if anim.frozen || t.translation.distance_squared(pt.translation) > NEAR * NEAR {

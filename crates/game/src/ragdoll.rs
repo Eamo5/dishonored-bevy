@@ -7,7 +7,7 @@
 //! gives it back to its clips.
 
 use crate::anim::Animator;
-use crate::level::{LevelInfo, GROUP_PROP, GROUP_WORLD};
+use crate::level::{LevelInfo, GROUP_LOOSE, GROUP_PROP};
 use crate::npc::{Mode, Npc, NpcRig, NpcVisual, ScriptedAnim};
 use crate::GameState;
 use bevy::prelude::*;
@@ -165,7 +165,7 @@ fn spawn_parts(
 ) -> Vec<(Entity, usize)> {
     // let go of against a wall: brought back to this side of it
     if let (Some(from), Some(ctx)) = (clear_from, ctx) {
-        let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+        let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_LOOSE));
         let mut back = 0.0f32;
         let mut dir = Vec3::ZERO;
         for &(_, _, p, _) in &bodies {
@@ -213,7 +213,7 @@ fn spawn_parts(
                 Transform::from_translation(p).with_rotation(r),
                 RigidBody::Dynamic,
                 Collider::compound(shapes),
-                CollisionGroups::new(GROUP_RAGDOLL, GROUP_WORLD | GROUP_PROP),
+                CollisionGroups::new(GROUP_RAGDOLL, GROUP_LOOSE | GROUP_PROP),
                 // (flesh: about water's density, the trunk's bodies heavier by their scale)
                 ColliderMassProperties::Density(1000.0 * b.mass_scale.max(0.1)),
                 Friction::coefficient(0.8),

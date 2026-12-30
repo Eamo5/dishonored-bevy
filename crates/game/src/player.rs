@@ -3,7 +3,7 @@
 use crate::footsteps::{Footfall, Gait, Walker};
 use crate::gameplay::{Noise, NoiseKind, PlayerStats};
 use crate::hud::Paused;
-use crate::level::{LevelInfo, LevelSpawnSet, GROUP_NPC, GROUP_PLAYER, GROUP_PROP, GROUP_WORLD};
+use crate::level::{LevelInfo, LevelSpawnSet, GROUP_NO_CLIMB, GROUP_NPC, GROUP_PLAYER, GROUP_PROP, GROUP_WORLD};
 use crate::powers::Powers;
 use crate::{Config, GameState};
 use bevy::camera::Exposure;
@@ -1248,6 +1248,7 @@ pub(crate) fn mantle_dest(ctx: &bevy_rapier3d::prelude::RapierContext, e: Entity
     // face once found
     const STEP: f32 = 0.12;
     const BOX_HALF: f32 = 0.33;
+    let no_climb = |e: Entity| ctx.colliders.entity2collider().get(&e).and_then(|h| ctx.colliders.colliders.get(*h)).is_some_and(|c| c.collision_groups().memberships.bits() & GROUP_NO_CLIMB.bits() != 0);
     let reach = 0.5;
     let shape = Collider::cuboid(RADIUS - 0.01, BOX_HALF, RADIUS - 0.01);
     let opts = bevy_rapier3d::prelude::ShapeCastOptions { max_time_of_impact: 1.0, target_distance: 0.0, stop_at_penetration: false, compute_impact_geometry_on_penetration: true };
@@ -1259,13 +1260,17 @@ pub(crate) fn mantle_dest(ctx: &bevy_rapier3d::prelude::RapierContext, e: Entity
     while h <= limit.min(top_room - 2.0 * BOX_HALF) + 1e-3 {
         let from = Vec3::new(t.translation.x, feet.y + h + BOX_HALF, t.translation.z);
         match ctx.cast_shape(from, Quat::IDENTITY, dir * reach, shape.raw.as_ref(), opts, filter) {
-            Some((_, hit)) if face.is_none() => {
+            Some((struck, hit)) if face.is_none() => {
                 // (the query puts what it hit first: the box's own outward normal at the contact,
                 // the second, points into the face)
                 if let Some(d) = hit.details {
                     let n = -d.normal2;
                     let flat = n.with_y(0.0).normalize_or_zero();
                     if n.y.abs() <= 20f32.to_radians().sin() && -flat.dot(fwd) >= 45f32.to_radians().cos() {
+                        // (one that turns his climbs down, `m_bRejectPlayerMantle`)
+                        if no_climb(struck) {
+                            return None;
+                        }
                         face = Some(from + dir * reach * hit.time_of_impact + d.witness2);
                         dir = -flat;
                     }
@@ -1285,7 +1290,7 @@ pub(crate) fn mantle_dest(ctx: &bevy_rapier3d::prelude::RapierContext, e: Entity
     let probe = Vec3::new(face.x, feet.y + edge + STEP, face.z) + dir * 0.35;
     let (top_e, top) = ctx.cast_ray_and_get_normal(probe, Vec3::NEG_Y, STEP * 2.0 + 0.3, true, filter)?;
     let h = top.point.y - feet.y;
-    if top.normal.y < 45f32.to_radians().cos() || !(least - STEP..=MANTLE_MAX).contains(&h) {
+    if no_climb(top_e) || top.normal.y < 45f32.to_radians().cos() || !(least - STEP..=MANTLE_MAX).contains(&h) {
         return None;
     }
     let fwd = dir;

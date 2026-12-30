@@ -7,7 +7,7 @@
 //! - the wrist bow (`DisTweaks_NPCFireBow`): in `npc.rs`, as their ranged attack.
 
 use crate::audio::{event_id, PostEvent, StopEvent};
-use crate::level::GROUP_WORLD;
+use crate::level::GROUP_SIGHT;
 use crate::npc::{Mode, Npc};
 use crate::particles::SpawnEffect;
 use crate::player::{Player, PlayerCamera};
@@ -90,7 +90,7 @@ fn whaler_powers(
     let (dt_world, dt_own) = (time.delta_secs() * tc.world_scale(), time.delta_secs() * tc.own_scale());
     let Ok((pt, mut p)) = player.single_mut() else { return };
     let ctx = rapier.single().ok();
-    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+    let walls = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
     let eye = pt.translation + Vec3::Y * 0.6;
     let clear = |from: Vec3, to: Vec3| {
         let d = to - from;

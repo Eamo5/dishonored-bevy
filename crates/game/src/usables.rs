@@ -27,7 +27,7 @@ impl Plugin for UsablesPlugin {
             .add_systems(OnEnter(GameState::InGame), spawn_usables.after(crate::level::LevelSpawnSet))
             .add_systems(
                 Update,
-                (restore_usables, scripted_stages, (usable_focus.after(crate::interact::FocusSet).before(crate::interact::use_focus), hold_usables).chain(), audiograph_cards).run_if(in_state(GameState::InGame)),
+                (restore_usables, scripted_stages, (usable_focus.after(crate::interact::FocusSet).before(crate::interact::use_focus).before(crate::props::prop_focus), hold_usables).chain(), audiograph_cards).run_if(in_state(GameState::InGame)),
             );
     }
 }
@@ -328,12 +328,16 @@ fn usable_focus(
         focus.0 = true;
         return;
     }
-    if focus.0 || carry.carrying() || possession.host.is_some() || held.0.is_some() || player.single().is_ok_and(|p| p.locked) {
+    if focus.0 || carry.carrying() || possession.host.is_some() || player.single().is_ok_and(|p| p.locked) {
         return;
     }
     let Ok(c) = cam.single() else { return };
     let (eye, fwd) = (c.translation(), c.forward().as_vec3());
     let seen = |r: &UsableRig, v: Option<&InheritedVisibility>| {
+        // (a thing in hand: those that may be used so)
+        if held.0.is_some() && level.scene.usables.get(r.index as usize).is_none_or(|u| u.hands_free) {
+            return false;
+        }
         let to = r.center - eye;
         // (not in a sublevel streamed out: a Hound Pits variant's)
         // (nor one the scripts turned off)
@@ -396,8 +400,9 @@ fn usable_focus(
         return;
     }
     if r.locked {
-        match key {
-            Some(_) => {
+        match &key {
+            Some(k) => {
+                msgs.push(format!("You used: {k}"));
                 r.locked = false;
                 log.locks.insert(r.index, false);
                 if let Some(actor) = r.actor {
@@ -411,7 +416,10 @@ fn usable_focus(
                 }
             }
         }
-        return;
+        // (used at once with its key in some, `m_bUseUponUnlocking`)
+        if key.is_none() || !u.use_unlocked {
+            return;
+        }
     }
     // a security device's circuitry: rewired with a Rewire Tool
     if u.label.contains("Circuitry") {

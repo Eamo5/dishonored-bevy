@@ -13,7 +13,7 @@ use crate::audio::{event_id, PostEvent, StopEvent};
 use crate::gadgets::Explosion;
 use crate::gameplay::{HitKind, PlayerStats, Strikeable, Struck, TimeControl};
 use crate::interact::{Pickup, PickupKind};
-use crate::level::{GameAssets, LevelInfo, GROUP_PROP, GROUP_WORLD};
+use crate::level::{GameAssets, LevelInfo, GROUP_PROP, GROUP_SHOT, GROUP_SIGHT};
 use crate::particles::SpawnEffect;
 use crate::player::{Player, PlayerCamera};
 use crate::world_light::{LitActor, WorldLighting};
@@ -190,7 +190,7 @@ mod cover_tests {
 
     #[test]
     fn krust_perception_obeys_cover_but_ignores_triggers_and_own_shell() {
-        for group in [GROUP_WORLD, GROUP_PROP] {
+        for group in [crate::level::GROUP_WALL, GROUP_PROP] {
             let mut app = App::new();
             app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::scene::ScenePlugin, TransformPlugin, RapierPhysicsPlugin::<NoUserData>::default()))
                 .init_resource::<Assets<Mesh>>().init_resource::<TimeControl>().init_resource::<PlayerStats>()
@@ -417,7 +417,7 @@ mod cover_tests {
         let host = crate::possession::Host { npc_type: None, rooted: true, fish: false, seat: Vec3::ZERO, facing: Vec3::X };
         let entity = app.world_mut().spawn((test_krust(shell), Animator::new(lib, &skeleton, vec![]), Transform::from_xyz(20.0, 0.0, 0.0), host)).id();
         let cover = app.world_mut().spawn((Transform::from_xyz(1.0, 0.0, 0.0), Collider::cuboid(0.01, 2.0, 2.0),
-            CollisionGroups::new(GROUP_WORLD, Group::ALL))).id();
+            CollisionGroups::new(crate::level::GROUP_WALL, Group::ALL))).id();
         let blast = |app: &mut App| {
             app.world_mut().write_message(Explosion { at: Vec3::ZERO, radius: 3.0, full: 3.0, damage: 100.0,
                 effect: "", player: None, kind: HitKind::Explosion, silent: false });
@@ -844,7 +844,7 @@ fn krust_hits(
             let d = at.distance(b.at);
             let blocked = d < b.radius && d > 0.001 && context.as_ref().is_some_and(|ctx| ctx.cast_ray(b.at, (at - b.at) / d, d, true,
                 QueryFilter::default().exclude_collider(k.collider).exclude_sensors()
-                    .groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP))).is_some());
+                    .groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP))).is_some());
             if d < b.radius && !blocked {
                 let k = if d <= b.full { 1.0 } else { (1.0 - (d - b.full) / (b.radius - b.full).max(0.01)).max(0.0) };
                 hits.push((e, "DishonoredDamageType_Explosion", b.damage * k, b.at));
@@ -920,7 +920,7 @@ fn krust_brain(
     let Some(level) = level else { return };
     let ctx = rapier.single().ok();
     let target = player.single().ok().filter(|_| !stats.dead && possession.host.is_none()).map(|(t, p)| (t.translation + Vec3::Y * 0.35, p.velocity));
-    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP));
+    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT | GROUP_PROP));
     let log_on = std::env::var("DH_KRUST_LOG").is_ok();
     let mut any_open = false;
     for (e, mut k, mut a, g, mut root) in &mut krusts {
@@ -1277,7 +1277,7 @@ fn possessed_krust(
             // at what Corvo aims at
             let Ok(c) = cam.single() else { continue };
             let (eye, dir) = (c.translation(), c.forward().as_vec3());
-            let mut filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP | crate::level::GROUP_NPC)).exclude_collider(k.collider);
+            let mut filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP | crate::level::GROUP_NPC)).exclude_collider(k.collider);
             if let Ok(pe) = player.single() {
                 filter = filter.exclude_collider(pe);
             }
@@ -1337,7 +1337,7 @@ fn fly_spit(
 ) {
     let dt = time.delta_secs() * tc.world_scale();
     let Ok(ctx) = rapier.single() else { return };
-    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP));
+    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP));
     let pp = player.single().ok().map(|(t, p)| (t.translation, p.body()));
     for (e, mut s, mut t) in &mut spits {
         s.life -= dt;
@@ -1444,7 +1444,7 @@ mod tests {
 
     #[test]
     fn fast_spit_hits_cover_before_player_and_ignores_its_source() {
-        for group in [GROUP_WORLD, GROUP_PROP] {
+        for group in [crate::level::GROUP_WALL, GROUP_PROP] {
             let mut app = App::new();
             app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::scene::ScenePlugin, TransformPlugin, RapierPhysicsPlugin::<NoUserData>::default()))
                 .init_resource::<Assets<Mesh>>().init_resource::<TimeControl>().init_resource::<PlayerStats>()
