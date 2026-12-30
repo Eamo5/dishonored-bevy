@@ -2210,6 +2210,8 @@ pub struct Vm {
     pub attach_pickups: Vec<(Vec<Val>, Vec<Val>, bool)>,
     /// Corvo is inside a creature (the possession proxy)
     player_proxy: bool,
+    /// a Blink is moving Corvo
+    blinking: bool,
     /// characters standing in trigger volumes (volume actor, spawner)
     npc_touching: HashSet<(u32, u32)>,
     /// the spawners whose characters are down (bodies set off only what lets them)
@@ -2543,6 +2545,7 @@ impl Vm {
             possess_overrides: Vec::new(),
             set_physics: Vec::new(),
             player_proxy: false,
+            blinking: false,
             npc_touching: HashSet::new(),
             down_spawners: HashSet::new(),
             npc_touch_actors: None,
@@ -3081,6 +3084,11 @@ impl Vm {
             return false;
         }
         !classes("IgnoredClassProximityTypes").iter().any(|c| mine.contains(&c.as_str()))
+    }
+
+    /// Whether a volume's touch events take no notice of a Blink through it (`m_bIgnoreBlink`).
+    fn ignores_blink(&self, actor: u32) -> bool {
+        self.events_of.get(&actor).is_some_and(|evs| evs.iter().any(|ev| self.pb(*ev, "m_bIgnoreBlink") == Some(true)))
     }
 
     /// A volume touched (0) or left (1) by someone; left by everyone, "Empty" (2).
@@ -9083,6 +9091,7 @@ fn world_events(
     }
     // Corvo inside a creature is the possession proxy (its own triggers)
     vm.player_proxy = possession.body.is_some();
+    vm.blinking = powers.as_ref().is_some_and(|p| p.blink.is_some());
     // patrollers reaching their nav points
     if vm.patrol_points.is_none() {
         let pts: Vec<(u32, Vec3)> = vm
@@ -9267,6 +9276,16 @@ fn world_events(
             let pose = parry::math::Pose::translation(at.x, at.y, at.z);
             if hulls.iter().any(|h| parry::query::intersection_test(&parry::math::Pose::IDENTITY, h.raw.as_ref(), &pose, &capsule).unwrap_or_else(|_| h.contains_point(Vec3::ZERO, Quat::IDENTITY, at))) {
                 inside.insert(*actor);
+            }
+        }
+        // (a Blink under way: the volumes whose events ignore it (`m_bIgnoreBlink`) stay as they
+        // were until it ends, our reading, so that one flown past isn't touched and one landed in is)
+        if vm.blinking {
+            let held: Vec<u32> = inside.symmetric_difference(&vm.touching).copied().filter(|a| vm.ignores_blink(*a)).collect();
+            for a in held {
+                if !inside.remove(&a) {
+                    inside.insert(a);
+                }
             }
         }
         let entered: Vec<u32> = inside.difference(&vm.touching).copied().collect();
