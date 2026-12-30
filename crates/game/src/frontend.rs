@@ -29,8 +29,8 @@ const MOVIE: &str = "MainMenu";
 /// where the movie places its screens (stage units)
 const MAIN_AT: Vec2 = Vec2::new(640.0, 353.95);
 const START_AT: Vec2 = Vec2::new(640.0, 372.1);
-/// "PRESS ANY KEY": the start screen's `_txt_mc` field, its middle
-const PRESS_AT: Vec2 = Vec2::new(640.0, 372.1 + 187.9 + 18.0);
+/// "PRESS ANY KEY": the middle of its line at the top of the start screen's `_txt_mc` field
+const PRESS_AT: Vec2 = Vec2::new(640.0, 372.1 + 187.9 - 18.0 + 15.0);
 /// the buttons' label
 const TEXT_SIZE: f32 = 25.0;
 const TEXT_COLOR: Color = Color::srgb(0xe3 as f32 / 255.0, 0xf2 as f32 / 255.0, 0xd6 as f32 / 255.0);

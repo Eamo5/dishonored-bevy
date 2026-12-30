@@ -2971,13 +2971,8 @@ impl<'a> Cooker<'a> {
             }
             emissive_color = [e[0] * mult, e[1] * mult, e[2] * mult];
         }
-        // Water sheets running down walls/windows: a subtle distortion effect we don't reproduce.
-        let water_slide = chain_txt.contains("water_slide_pmat");
-        let invisible = water_slide
-            // highlight overlays shown only while the player focuses an interactable
-            || chain_txt.contains("golden_focus_pmat")
-            // distant flocks: a scrolling flipbook ribbon that reads as a grey band without its shader
-            || (chain_txt.contains("wind_motion_pmat") && path.contains("bird"))
+        // highlight overlays shown only while the player focuses an interactable
+        let invisible = chain_txt.contains("golden_focus_pmat")
             || path.contains("invisible")
             || path.contains("coll_model")
             || path.contains(".collision")
@@ -3013,8 +3008,9 @@ impl<'a> Cooker<'a> {
             None
         };
         // Only real water surfaces (Materials_ref.water_materials.* parents, VFX spillways);
-        // names alone are misleading ("waterlock" walls, "underwater" ground).
-        let water = !water_slide
+        // names alone are misleading ("waterlock" walls, "underwater" ground); not the water
+        // running down walls and windows.
+        let water = !chain_txt.contains("water_slide_pmat")
             && (chain_txt.contains("water_materials.") || chain_txt.contains("water_spillway"))
             && matches!(blend, Blend::Translucent | Blend::Opaque);
         let opacity = match blend {
@@ -3210,6 +3206,7 @@ impl<'a> Cooker<'a> {
                     tint: [srgb_to_linear(t[0]), srgb_to_linear(t[1]), srgb_to_linear(t[2])],
                     radial_blur: ch.float("RadialBlurPercent").unwrap_or(100.0) / 100.0,
                     darkness: ch.float("OcclusionMaskDarkness").unwrap_or(0.3),
+                    trace: ch.float("TraceDistance").unwrap_or(100000.0) * UNIT,
                 }
             }),
         });

@@ -830,7 +830,13 @@ impl MatBuilder<'_> {
         }
         let ue = def.ue3.as_ref()?;
         let mut m = self.ue_base.clone()?;
-        let lit = !ue.unlit && matches!(ue.blend, Blend::Opaque | Blend::Masked) && !matches!(policy, Policy::PointLight | Policy::SpotLight | Policy::PointLightShadowed | Policy::SpotLightShadowed);
+        // (translucent surfaces take the dominant light through their own shadow map: the water)
+        let lit = !ue.unlit
+            && match ue.blend {
+                Blend::Opaque | Blend::Masked => !matches!(policy, Policy::PointLight | Policy::SpotLight | Policy::PointLightShadowed | Policy::SpotLightShadowed),
+                Blend::Translucent => policy == Policy::DirectionalLightMap,
+                _ => false,
+            };
         let program = programs.get(ue.map, policy, lit, shaders)?;
         m.key = Ue3Key::new(program, ue.blend, ue.two_sided);
         m.map = ue.map;

@@ -71,6 +71,8 @@ mod notescreen;
 mod optscreen;
 mod savescreen;
 mod frontend;
+mod partphase;
+mod distort;
 mod menuopen;
 mod vignette;
 mod gadgets;
@@ -291,7 +293,7 @@ fn main() -> AppExit {
         .add_plugins((menu::MenuPlugin, save::SavePlugin, settings::SettingsPlugin, mission::MissionPlugin, ppgraph::PostGraphPlugin, watchtower::WatchTowerPlugin, highlight::HighlightPlugin, stealth::StealthPlugin, hudfx::HudFxPlugin, skip::SkipPlugin, pickuplog::PickupLogPlugin, targetcard::TargetCardPlugin, gauges::GaugesPlugin, zones::ZonesPlugin))
         .add_plugins((flash::FlashPlugin, awareness::AwarenessPlugin, location::LocationPlugin, crosshair::CrosshairPlugin, intwindow::IntWindowPlugin, hudtext::HudTextPlugin, softshadow::SoftShadowPlugin, tallboy::TallboyPlugin, plague::PlaguePlugin, objnotify::ObjNotifyPlugin, oxygen::OxygenPlugin, playerstate::PlayerStatePlugin, grenadeind::GrenadeIndPlugin, prompts::PromptsPlugin, tutwindow::TutWindowPlugin))
         .add_plugins((gamedata::GameDataPlugin, journal::JournalPlugin, possession::PossessionPlugin, store::StorePlugin, swarm::SwarmPlugin, gadgets::GadgetsPlugin, whiskey::WhiskeyPlugin, thrown::ThrownPlugin, campaign::CampaignPlugin, heart::HeartPlugin, security::SecurityPlugin, wheel::WheelPlugin, travel::TravelPlugin, magic::MagicPlugin))
-        .add_plugins((bloom::BloomPlugin, danger::DangerPlugin, avoid::AvoidPlugin, distrust::DistrustPlugin, patrol::PatrolPlugin, crumbs::CrumbsPlugin))
+        .add_plugins(((bloom::BloomPlugin, distort::DistortPlugin), danger::DangerPlugin, avoid::AvoidPlugin, distrust::DistrustPlugin, patrol::PatrolPlugin, crumbs::CrumbsPlugin))
         .add_plugins(dock::DockPlugin)
         .add_plugins({
             #[cfg(feature = "profile")]

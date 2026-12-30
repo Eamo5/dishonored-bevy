@@ -3134,6 +3134,10 @@ pub struct LightShafts {
     pub tint: [f32; 3],
     pub radial_blur: f32,
     pub darkness: f32,
+    /// how far from the world's origin, against its direction, a directional light's shafts come
+    /// from (`TraceDistance`, m)
+    #[serde(default)]
+    pub trace: f32,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]

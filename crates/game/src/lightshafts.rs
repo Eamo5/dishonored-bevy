@@ -57,6 +57,10 @@ pub struct ArkShafts {
     pub params: Vec4,
     pub tint: Vec4,
     pub extra: Vec4,
+    pub light: Vec4,
+    pub right: Vec4,
+    pub up: Vec4,
+    pub forward: Vec4,
 }
 
 /// The level's shaft-casting light onto the player's camera: where it stands on the screen, and
@@ -81,15 +85,15 @@ fn update_shafts(
             }
             continue;
         };
-        // the light: far off along the way the sun's light comes from, or where it stands
-        let at = if light.kind == dhcook::format::LightKind::Directional {
-            g.translation() - Vec3::from(light.direction).normalize_or(Vec3::NEG_Y) * 1000.0
-        } else {
+        // the light: far off along the way the sun's light comes from, or where it stands (the sun
+        // as `UDirectionalLightComponent::GetPosition` has it, `TraceDistance` from the world's
+        // origin and not from the camera)
+        let point = light.kind != dhcook::format::LightKind::Directional;
+        let at = if point {
             Vec3::from(light.position)
+        } else {
+            Vec3::from(light.direction).normalize_or(Vec3::NEG_Y) * -if sh.trace > 0.0 { sh.trace } else { 1000.0 }
         };
-        let to_light = (at - g.translation()).normalize_or(Vec3::Y);
-        let fwd = g.forward().as_vec3();
-        let facing = fwd.dot(to_light);
         let local = g.affine().inverse().transform_point3(at);
         let (sw, shh) = (w.physical_width().max(1) as f32, w.physical_height().max(1) as f32);
         let aspect = sw / shh;
@@ -97,9 +101,11 @@ fn update_shafts(
         let depth = (-local.z).max(1e-3);
         let ndc = Vec2::new(local.x / depth / (t * aspect), local.y / depth / t);
         let uv = Vec2::new(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-        // (gone as it comes round behind)
-        let fade = 1.0 - ((facing - 0.0) / 0.15).clamp(0.0, 1.0);
-        if fade >= 1.0 {
+        // (none with it behind the camera; a point light's fading out to five times its radius)
+        let away = local.length() + 2.0;
+        let reach = light.radius.max(0.01);
+        let fade = if point { (away / (5.0 * reach)).clamp(0.0, 1.0) } else { 0.0 };
+        if local.z >= 0.0 || fade >= 1.0 {
             if cur.is_some() {
                 commands.entity(e).remove::<ArkShafts>();
             }
@@ -107,11 +113,15 @@ fn update_shafts(
         }
         let inv = Vec2::new(1.0, shh / sw);
         let s = ArkShafts {
-            origin: Vec4::new(uv.x * inv.x, uv.y * inv.y, fade, 0.0),
+            origin: Vec4::new(uv.x * inv.x, uv.y * inv.y, fade, if point { 1.0 } else { 0.0 }),
             aspect: Vec4::new(1.0, sw / shh, 1.0, shh / sw),
-            params: Vec4::new(1.0 / sh.occlusion_range.max(1.0), sh.bloom_scale, 1.0, sh.darkness),
+            params: Vec4::new(1.0 / sh.occlusion_range.max(1.0), sh.bloom_scale, 1.5 - 0.5 * sh.darkness, sh.darkness),
             tint: Vec4::new(sh.tint[0], sh.tint[1], sh.tint[2], sh.bloom_threshold),
-            extra: Vec4::new(sh.screen_blend_threshold, pp.near, sh.radial_blur.clamp(0.0, 1.0), 0.0),
+            light: (at - g.translation()).extend(reach),
+            right: (g.right() * (t * aspect)).extend(0.0),
+            up: (g.up() * t).extend(0.0),
+            forward: g.forward().extend(0.0),
+            extra: Vec4::new(sh.screen_blend_threshold, pp.near, 0.0, 0.0),
         };
         if cur != Some(&s) {
             commands.entity(e).insert(s);

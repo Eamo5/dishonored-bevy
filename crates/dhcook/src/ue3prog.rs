@@ -31,6 +31,9 @@ pub enum Policy {
     /// the bloom parts (`TBloomPartMesh*Shader<FBloomPartMeshPolicy>`): what of the surface
     /// blooms (Arkane's `BloomColor` material input), LogLuv-encoded
     BloomPart,
+    /// how a translucent surface bends the picture behind it
+    /// (`TDistortionMesh*Shader<FDistortMeshAccumulatePolicy>`)
+    Distort,
 }
 
 /// Two material uniform slots of a shadowed dynamic light pass: the shadow map's coordinate
@@ -65,6 +68,7 @@ impl Policy {
                 "TBasePassPixelShaderFDirectionalLightMapTexturePolicyNoSkyLightFALSEFALSE",
             ),
             Policy::BloomPart => ("TBloomPartMeshVertexShader<FBloomPartMeshPolicy>", "TBloomPartMeshPixelShader<FBloomPartMeshPolicy>"),
+            Policy::Distort => ("TDistortionMeshVertexShader<FDistortMeshAccumulatePolicy>", "TDistortionMeshPixelShader<FDistortMeshAccumulatePolicy>"),
         }
     }
 }

@@ -6,6 +6,7 @@
 //! turns the image over into the target, as UE3's mirrored view would have drawn it.
 
 use crate::player::PlayerCamera;
+use crate::ue3mat::Ue3Material;
 use crate::GameState;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::RenderTarget;
@@ -129,18 +130,31 @@ struct ReflectSurface {
 }
 
 /// Screen-relative render targets follow the physical viewport, including DPI
-/// and resolution changes. Resize both passes together so the flip fills its target.
-fn resize_targets(main: Query<&Camera, With<PlayerCamera>>, mut surfaces: Query<(&ReflectSurface, &mut Sprite)>, mut images: ResMut<Assets<Image>>) {
+/// and resolution changes. Resize both passes together so the flip fills its target, and have the
+/// materials that sample it take it anew: theirs hold the texture as it was (the water mirrored
+/// nothing in a window of another size than the first).
+fn resize_targets(main: Query<&Camera, With<PlayerCamera>>, mut surfaces: Query<(&ReflectSurface, &mut Sprite)>, mut images: ResMut<Assets<Image>>, mut materials: ResMut<Assets<Ue3Material>>) {
     let Some(viewport) = main.single().ok().and_then(Camera::physical_viewport_size).filter(|s| s.x > 0 && s.y > 0) else { return };
     for (surface, mut sprite) in &mut surfaces {
         if surface.share <= 0.0 {
             continue;
         }
         let size = UVec2::new(((viewport.x as f32 * surface.share) as u32).max(16), ((viewport.y as f32 * surface.share) as u32).max(16));
+        let mut resized = false;
         for handle in [&surface.target, &sprite.image] {
             if images.get(handle).is_some_and(|image| image.size() != size) {
                 if let Some(mut image) = images.get_mut(handle) {
                     image.resize(bevy::render::render_resource::Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 });
+                    resized = true;
+                }
+            }
+        }
+        if resized {
+            let users: Vec<AssetId<Ue3Material>> = materials.iter().filter(|(_, m)| m.textures().contains(&&surface.target)).map(|(id, _)| id).collect();
+            for id in users {
+                // (marked changed: its bind group is made again)
+                if let Some(mut m) = materials.get_mut(id) {
+                    std::ops::DerefMut::deref_mut(&mut m);
                 }
             }
         }
@@ -272,7 +286,7 @@ mod tests {
     #[test]
     fn resizing_keeps_both_passes_matched_and_preserves_fixed_targets() {
         let mut app = App::new();
-        app.init_resource::<Assets<Image>>().add_systems(Update, resize_targets);
+        app.init_resource::<Assets<Image>>().init_resource::<Assets<Ue3Material>>().add_systems(Update, resize_targets);
         let camera = app.world_mut().spawn((PlayerCamera, Camera::default())).id();
         let mut handles = Vec::new();
         for share in [0.5, 0.0] {

@@ -569,10 +569,35 @@ are in the settings file, `pad_binding_set` 0-3):
   prints them): the occlusion (near things
   against the far within `OcclusionDepthRange`) darkens towards `OcclusionMaskDarkness`, the
   bloom near the light (over `BloomThreshold`, `BloomScale`) is drawn out towards it once and
-  added tinted (`BloomTint`) where the scene is dark (`BloomScreenBlendThreshold`); fading as the
-  light comes round behind. `Light Shafts` turns them off. Before, they were drawn out twice, and
+  added tinted (`BloomTint`) where the scene is dark (`BloomScreenBlendThreshold`). `Light Shafts`
+  turns them off. Before, they were drawn out twice, and
   whatever stood dark against the sun was lost in haze; measured on the original's title screen,
   the far water's share of it is 0.045 of white, 0.052 of it by one blur and 0.135 by two.
+  - What feeds the shaders is the engine's too (its renderer, 0x00837480, and what it sets,
+    0x00820300). The sun's shafts come from a point `TraceDistance` (1000 m) from the *world's*
+    origin, as `UDirectionalLightComponent::GetPosition` has it; ours had it as far from the
+    camera, and at the Golden Cat, 400 m out, they came from up to 20 degrees off. What isn't
+    occluded is lit a little (by `1.5 - OcclusionMaskDarkness / 2`), and the shafts go on until the
+    light is behind the camera. On the title screen the posts and the boat stood in twice the haze
+    of the original's: 0.057 of white against 0.030, now 0.035.
+  - A point light's (Kingsparrow's lamp) has a shader of its own
+    (`TDownsampleLightShaftsPixelShader<TRUE>`): only what lies within a third of its radius of
+    it blooms, what stands before it hides it, and it is gone at five radii.
+- **Distortion** (`distort.rs`): UE3's own pass, before missing altogether. A translucent material may
+  bend what is seen through it, and 550 of the game's 3,382 shader maps do: water, glass, hot air, the
+  waves of Windblast, shockwaves and screams. Each has a shader that tells how far
+  (`TDistortionMeshPixelShader`); they are added up against the scene's depth, and the scene, its
+  translucent surfaces on it, is drawn again moved by that (`FDistortionApplyScreenPixelShader`), under
+  the shafts, bloom and grading. Things under water waver, and Windblast is seen to go. `DH_NO_DISTORT`
+  turns it off, `DH_SHOW_DISTORT` shows what is added up.
+  - With it, what had been left out of the cook for want of it is drawn: the water running down the
+    lighthouse's 55 windows, its walls and roof in the storm, the champagne and wine fountains at the
+    Boyles', and the flocks of birds over nine maps.
+- **Sunlight on what is translucent**: 958 water surfaces, decals, puddles and panes of glass have a
+  shadow map of their own for the level's sun, as the walls have, and the original lights them
+  through it. Ours left the sun off everything translucent. The Flooded District's water is brown
+  where the sun falls on it, and on the title screen the near water no longer ends in a dark
+  straight line: the sunlit part runs on to the jagged shadow it has in the original.
 - **The colours the original's**: the level's colour LUT is baked with its own shader
   (`FArkPpDofLutBlenderPS`), but where D3D9 has its pixels, their middles on the whole numbers. Before,
   each was taken half a pixel on: red and green came out a half step brighter than they should, blue
@@ -3789,7 +3814,9 @@ fields no longer show their stand-in "WW" behind the title.
   streets' one at a time as Corvo goes), saved with the game. Of several drawing into one target,
   the nearest draws (each would draw over the others whole). Before, the captures into one target
   were one camera on the first one's plane with all their channels, always on, so the sewers'
-  water mirrored from the wrong height. `DH_REFLECT_LOG`.
+  water mirrored from the wrong height. `DH_REFLECT_LOG`. The materials take a target again when
+  it is made anew for the window's size; for a time they kept the first, and in any window but one of
+  1920x1080 the water mirrored nothing.
 - **Physics bursts** (`RB_RadialImpulseActor`, set off by the scripts' `SeqAct_Toggle`) throw
   the loose props in reach outward (`ImpulseRadius`, `ImpulseStrength`, falloff); thrown props
   hurt whom they strike (their tweak's `m_Damage`, `DisDamageType_Impact`), going faster than

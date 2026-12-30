@@ -18,15 +18,13 @@
 //! compose are the original's shaders by hand (`bloom.wgsl`). `DH_NO_BLOOM=1` turns it off;
 //! `DH_BLOOM_DEBUG=GAIN` shows the bloom alone (times GAIN), `DH_BLOOM_LOG` what it draws.
 
+use crate::partphase::{Part3d, PartBatch};
 use crate::postfx::ArkGrade;
 use crate::ue3mat::{Ue3Material, Ue3Programs};
 use bevy::asset::embedded_asset;
 use bevy::camera::Viewport;
-use bevy::core_pipeline::core_3d::{TransparentSortingInfo3d, CORE_3D_DEPTH_FORMAT};
+use bevy::core_pipeline::core_3d::CORE_3D_DEPTH_FORMAT;
 use bevy::core_pipeline::{schedule::Core3d, Core3dSystems, FullscreenShader};
-use bevy::ecs::entity::EntityHash;
-use bevy::ecs::system::{lifetimeless::SRes, SystemParamItem};
-use bevy::math::FloatOrd;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{
     DrawMesh, MeshInputUniform, MeshPipeline, MeshPipelineKey, MeshPipelineSystems, MeshUniform, RenderMeshInstances, SetMaterialBindGroup,
@@ -34,17 +32,13 @@ use bevy::pbr::{
 };
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
-use bevy::render::batching::gpu_preprocessing::{batch_and_prepare_sorted_render_phase, BatchedInstanceBuffers, IndirectParametersCpuMetadata, UntypedPhaseIndirectParametersBuffers};
-use bevy::render::batching::{GetBatchData, GetFullBatchData};
+use bevy::render::batching::gpu_preprocessing::{batch_and_prepare_sorted_render_phase, BatchedInstanceBuffers};
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
-use bevy::render::mesh::{allocator::MeshAllocator, RenderMesh};
+use bevy::render::mesh::RenderMesh;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_phase::{
-    sort_phase_system, AddRenderCommand, CachedRenderPipelinePhaseItem, DrawFunctionId, DrawFunctions, PhaseItem, PhaseItemExtraIndex, SetItemPipeline,
-    SortedPhaseItem, SortedRenderPhasePlugin, ViewSortedRenderPhases,
-};
+use bevy::render::render_phase::{sort_phase_system, AddRenderCommand, DrawFunctions, SetItemPipeline, SortedRenderPhasePlugin, ViewSortedRenderPhases};
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer};
 use bevy::render::render_resource::{
     AsBindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendState, Buffer, CachedRenderPipelineId,
@@ -60,9 +54,6 @@ use bevy::render::view::{ExtractedView, Msaa, RetainedViewEntity, ViewDepthTextu
 use bevy::render::{Extract, Render, RenderApp, RenderDebugFlags, RenderStartup, RenderSystems};
 use bevy::shader::ShaderDefVal;
 use dhcook::ue3prog::Policy;
-use indexmap::IndexMap;
-use nonmax::NonMaxU32;
-use std::ops::Range;
 
 pub struct BloomPlugin;
 
@@ -90,7 +81,7 @@ impl Plugin for BloomPlugin {
                     (prepare_post_pipelines, prepare_bloom_textures).in_set(RenderSystems::PrepareResources),
                     queue_bloom_parts.in_set(RenderSystems::QueueMeshes),
                     sort_phase_system::<BloomPart3d>.in_set(RenderSystems::PhaseSort),
-                    batch_and_prepare_sorted_render_phase::<BloomPart3d, BloomPipeline>.in_set(RenderSystems::PrepareResources),
+                    batch_and_prepare_sorted_render_phase::<BloomPart3d, PartBatch>.in_set(RenderSystems::PrepareResources),
                 ),
             )
             // in the original's order: after the fog (drawn with the scene) and the light shafts,
@@ -300,111 +291,11 @@ impl SpecializedMeshPipeline for BloomPipeline {
     }
 }
 
+/// The phase the parts are drawn in.
+struct Bloom;
+type BloomPart3d = Part3d<Bloom>;
+
 type DrawBloomPart = (SetItemPipeline, SetMeshViewBindGroup<0>, SetMeshViewBindingArrayBindGroup<1>, SetMeshBindGroup<2>, SetMaterialBindGroup<3>, DrawMesh);
-
-struct BloomPart3d {
-    sorting_info: TransparentSortingInfo3d,
-    distance: FloatOrd,
-    entity: (Entity, MainEntity),
-    pipeline: CachedRenderPipelineId,
-    draw_function: DrawFunctionId,
-    batch_range: Range<u32>,
-    extra_index: PhaseItemExtraIndex,
-    indexed: bool,
-}
-
-impl PhaseItem for BloomPart3d {
-    fn entity(&self) -> Entity {
-        self.entity.0
-    }
-    fn main_entity(&self) -> MainEntity {
-        self.entity.1
-    }
-    fn draw_function(&self) -> DrawFunctionId {
-        self.draw_function
-    }
-    fn batch_range(&self) -> &Range<u32> {
-        &self.batch_range
-    }
-    fn batch_range_mut(&mut self) -> &mut Range<u32> {
-        &mut self.batch_range
-    }
-    fn extra_index(&self) -> PhaseItemExtraIndex {
-        self.extra_index.clone()
-    }
-    fn batch_range_and_extra_index_mut(&mut self) -> (&mut Range<u32>, &mut PhaseItemExtraIndex) {
-        (&mut self.batch_range, &mut self.extra_index)
-    }
-}
-
-impl SortedPhaseItem for BloomPart3d {
-    type SortKey = FloatOrd;
-    fn sort_key(&self) -> Self::SortKey {
-        self.distance
-    }
-    fn sort(items: &mut IndexMap<(Entity, MainEntity), BloomPart3d, EntityHash>) {
-        items.sort_by_key(|_, i| i.distance);
-    }
-    fn recalculate_sort_keys(items: &mut IndexMap<(Entity, MainEntity), Self, EntityHash>, view: &ExtractedView) {
-        let rangefinder = view.rangefinder3d();
-        for item in items.values_mut() {
-            item.distance = FloatOrd(item.sorting_info.sort_distance(&rangefinder));
-        }
-    }
-    fn indexed(&self) -> bool {
-        self.indexed
-    }
-}
-
-impl CachedRenderPipelinePhaseItem for BloomPart3d {
-    fn cached_pipeline(&self) -> CachedRenderPipelineId {
-        self.pipeline
-    }
-}
-
-impl GetBatchData for BloomPipeline {
-    type Param = (SRes<RenderMeshInstances>, SRes<RenderAssets<RenderMesh>>, SRes<MeshAllocator>);
-    type BatchSetCompareData = AssetId<Mesh>;
-    type BatchCompareData = ();
-    type BufferData = MeshUniform;
-
-    fn get_batch_data((mesh_instances, _, mesh_allocator): &SystemParamItem<Self::Param>, (_, main_entity): (Entity, MainEntity)) -> Option<(Self::BufferData, Option<(Self::BatchSetCompareData, Self::BatchCompareData)>)> {
-        let RenderMeshInstances::CpuBuilding(ref mesh_instances) = **mesh_instances else { return None };
-        let mi = mesh_instances.get(&main_entity)?;
-        let first_vertex_index = mesh_allocator.mesh_vertex_slice(&mi.mesh_asset_id()).map(|s| s.range.start).unwrap_or(0);
-        Some((MeshUniform::new(&mi.transforms, first_vertex_index, mi.material_bindings_index().slot, None, None, None, None), None))
-    }
-}
-
-impl GetFullBatchData for BloomPipeline {
-    type BufferInputData = MeshInputUniform;
-
-    fn get_index_and_compare_data((mesh_instances, _, _): &SystemParamItem<Self::Param>, main_entity: MainEntity) -> Option<(NonMaxU32, Option<(Self::BatchSetCompareData, Self::BatchCompareData)>)> {
-        let RenderMeshInstances::GpuBuilding(ref mesh_instances) = **mesh_instances else { return None };
-        let mi = mesh_instances.get(&main_entity)?;
-        Some((NonMaxU32::new(mi.gpu_specific.current_uniform_index())?, mi.should_batch().then_some((mi.mesh_asset_id(), ()))))
-    }
-
-    fn get_binned_batch_data((mesh_instances, _, mesh_allocator): &SystemParamItem<Self::Param>, main_entity: MainEntity) -> Option<Self::BufferData> {
-        let RenderMeshInstances::CpuBuilding(ref mesh_instances) = **mesh_instances else { return None };
-        let mi = mesh_instances.get(&main_entity)?;
-        let first_vertex_index = mesh_allocator.mesh_vertex_slice(&mi.mesh_asset_id()).map(|s| s.range.start).unwrap_or(0);
-        Some(MeshUniform::new(&mi.transforms, first_vertex_index, mi.material_bindings_index().slot, None, None, None, None))
-    }
-
-    fn write_batch_indirect_parameters_metadata(indexed: bool, base_output_index: u32, batch_set_index: Option<NonMaxU32>, buffers: &mut UntypedPhaseIndirectParametersBuffers, offset: u32) {
-        let meta = IndirectParametersCpuMetadata { base_output_index, batch_set_index: batch_set_index.map(u32::from).unwrap_or(!0) };
-        if indexed {
-            buffers.indexed.set(offset, meta);
-        } else {
-            buffers.non_indexed.set(offset, meta);
-        }
-    }
-
-    fn get_binned_index(_: &SystemParamItem<Self::Param>, _: MainEntity) -> Option<NonMaxU32> {
-        None
-    }
-}
 
 /// The player's view (the one graded: not the reflections' captures, which the original draws
 /// without bloom parts).
@@ -469,16 +360,7 @@ fn queue_bloom_parts(
                 }
             };
             let center = bevy::pbr::get_mesh_instance_world_from_local(*main_entity, mi.current_uniform_index, &render_mesh_instances, batched.as_deref()).transform_point3(mesh.aabb_center);
-            phase.add_transient(BloomPart3d {
-                sorting_info: TransparentSortingInfo3d::Sorted { mesh_center: center, depth_bias: 0.0 },
-                distance: FloatOrd(0.0),
-                entity: (render_entity, *main_entity),
-                pipeline: id,
-                draw_function: draw,
-                batch_range: 0..1,
-                extra_index: PhaseItemExtraIndex::None,
-                indexed: mesh.indexed(),
-            });
+            phase.add_transient(Part3d::new((render_entity, *main_entity), center, id, draw, mesh.indexed()));
         }
     }
     if log && rand::random::<f32>() < 0.02 {

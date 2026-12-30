@@ -112,7 +112,7 @@ fn build_program(map_id: u32, policy: Policy, with_light: bool, shaders: &mut As
     // particle's alpha folded to 1, `SubUV_HeightMap_PMAT` and `Blood_PMAT`'s splashes: drawn with its
     // particle vertex factory's pixel shader, which reads it; before, they never showed)
     let reads = |code: &[u8], usage: u32, index: u32| dhcook::sm3::parse(code).ok().is_some_and(|sh| sh.decls.iter().any(|d| d.ty == 1 && d.usage == usage && d.index == index));
-    let particle_ps = (policy == Policy::NoLightMap && !with_light && !reads(ps, 10, 0) && !reads(ps, 10, 1))
+    let particle_ps = (matches!(policy, Policy::NoLightMap | Policy::Distort) && !with_light && !reads(ps, 10, 0) && !reads(ps, 10, 1))
         .then(|| ["FParticleSubUVVertexFactory", "FParticleVertexFactory"].iter().find_map(|vf| lib.code.get(&map.shader(vf, pst)?)))
         .flatten()
         .filter(|p| reads(p, 5, 1));
@@ -288,6 +288,10 @@ impl From<&Ue3Material> for Ue3Key {
 }
 
 impl Ue3Material {
+    pub fn textures(&self) -> [&Handle<Image>; 12] {
+        [&self.t0, &self.t1, &self.t2, &self.t3, &self.t4, &self.t5, &self.t6, &self.t7, &self.t8, &self.t9, &self.t10, &self.t11]
+    }
+
     pub fn set_texture(&mut self, i: usize, h: Handle<Image>) {
         let slot = match i {
             0 => &mut self.t0,
