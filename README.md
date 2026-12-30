@@ -609,6 +609,12 @@ are in the settings file, `pad_binding_set` 0-3):
   - With it, what had been left out of the cook for want of it is drawn: the water running down the
     lighthouse's 55 windows, its walls and roof in the storm, the champagne and wine fountains at the
     Boyles', and the flocks of birds over nine maps.
+- **Light on the backs of two-sided surfaces**: leaves, webs, cloth and papers are single sheets seen
+  from either side, and the passes of the sun and the lamps turn the light over on the back
+  (`TwoSidedSign`, which they multiply by; that it is -1 there is our reading, of its name and its
+  use). Before, it was always 1, and a leaf with the sun behind it was as bright on the near side as
+  on the far one: the trees outside Brigmore glowed against the sky. The light maps' passes don't
+  read it.
 - **Sunlight on what is translucent**: 958 water surfaces, decals, puddles and panes of glass have a
   shadow map of their own for the level's sun, as the walls have, and the original lights them
   through it. Ours left the sun off everything translucent. The Flooded District's water is brown

@@ -273,6 +273,8 @@ fn constant_value(name: &str, i: u32, stage: Stage, map: &CookedMap, ctx: &mut C
         ("ScreenPositionScaleBias", _) => "vec4<f32>(0.5, -0.5, 0.5, 0.5)".into(),
         // (post-process materials: the target's size and its inverse)
         ("GScreenResolution", _) | ("GResolution", _) => "ue_post_res()".into(),
+        // (the light passes turn the light over on a two-sided surface's back)
+        ("TwoSidedSign", _) if ctx.light || ctx.dyn_light => "vec4<f32>(select(-1.0, 1.0, face))".into(),
         ("TwoSidedSign", _) => "vec4<f32>(1.0)".into(),
         ("ObjectWorldPositionAndRadius", _) => "vec4<f32>(ue_l2w[3].xyz, 100.0)".into(),
         ("UpperSkyColor", _) | ("LowerSkyColor", _) | ("WorldIncidentLighting", _) | ("LightColorAndFalloffExponent", _) => {
