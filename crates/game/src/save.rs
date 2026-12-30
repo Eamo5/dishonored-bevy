@@ -218,6 +218,14 @@ pub struct NpcSave {
     /// its patrol (older saves: none, so the scripts or its spawner set it again)
     #[serde(default)]
     patrol: Option<crate::patrol::Patrol>,
+    /// whom the scripts have it follow, and the op that says so (`Npc::follow`)
+    #[serde(default)]
+    follow: Option<(u32, u32)>,
+    /// the scripts let it always know where Corvo is, and where these are (`Npc::psychic`)
+    #[serde(default)]
+    psychic: bool,
+    #[serde(default)]
+    psychic_foes: Vec<u32>,
     /// the bones lost to a beheading (`gore::Severed`)
     #[serde(default)]
     severed: Vec<usize>,
@@ -763,6 +771,9 @@ pub(crate) fn save_game(
                 down_t: n.down_t,
                 route_idx: n.patrol.idx,
                 patrol: Some(n.patrol.clone()),
+                follow: n.follow,
+                psychic: n.psychic,
+                psychic_foes: n.psychic_foes.clone(),
                 severed: sev.map(|s| s.0.clone()).unwrap_or_default(),
                 falling: falling.cloned(),
                 consumed,
@@ -1217,6 +1228,11 @@ pub(crate) fn restore_npcs(mut commands: Commands, mut q: Query<(Entity, &Restor
         n.awareness = s.awareness;
         if let Some(p) = s.patrol.clone() {
             n.patrol = p;
+        }
+        n.follow = s.follow;
+        n.psychic |= s.psychic;
+        if !s.psychic_foes.is_empty() {
+            n.psychic_foes = s.psychic_foes.clone();
         }
         n.down_t = s.down_t;
         if matches!(s.mode, Mode::Dead | Mode::Unconscious) {

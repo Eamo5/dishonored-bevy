@@ -1965,7 +1965,8 @@ fn follow_and_sense(vm: Option<ResMut<Vm>>, mut npcs: Query<(&mut Npc, &Transfor
         }
     }
     if let Some(mut vm) = vm.filter(|_| !failed.is_empty()) {
-        for op in failed {
+        // (a save's, from maps cooked otherwise since)
+        for op in failed.into_iter().filter(|op| (*op as usize) < vm.g.ops.len()).collect::<Vec<_>>() {
             vm.signal(op, 2);
         }
     }

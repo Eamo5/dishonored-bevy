@@ -489,7 +489,9 @@ are in the settings file, `pad_binding_set` 0-3):
   it): told to stop, one who was following tells its op "Aborted"; one whose leader is killed or
   knocked out follows no more and tells it "Failed" (our reading, from what the maps wire there).
   Before, only "Out" ever came: with the general killed in Timsh's estate, the soldier following him
-  never went back to his patrol, as he now does.
+  never went back to his patrol, as he now does. Saves keep whom each follows, and who always knows
+  where Corvo is (`DisSeqAct_AIPsychicAttention`); before, both were lost on loading. Saved while the
+  soldier followed him and loaded, the general's death still sends the soldier back.
 - **The bone a scripted look follows** (`DisSeqAct_PlayerTrackTarget`'s `m_TrackedBone`: 4 of its 29
   uses, `head_jnt`): the view turns to that bone of a character, wherever his pose has it. Before, it
   turned to a set height above his middle: as Coldridge's other assassin arrives by the sewer, that
