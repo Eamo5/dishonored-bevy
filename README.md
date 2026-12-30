@@ -485,6 +485,10 @@ are in the settings file, `pad_binding_set` 0-3):
   (`Gadgets_Grenade_Cooking_In`, `_Idle`), is thrown (`Gadgets_Grenade_Deploy`, out of the hand
   half way through), and the next is taken from the belt (`_Reload`), or with none left the hand
   comes back empty (`_OutOfAmmo`).
+- **Speakers who must see each other** (`DisConv_Speaker`'s `m_bMustHaveLOS`, 0x00CB67D0: eight
+  conversations at the Boyles' party): one doesn't start while a wall stands between its own speaker
+  and that one. Before, it wasn't read, and guests on different floors could begin one. Seen in the
+  party's log: guests side by side are in sight, those a floor apart or across the house are not.
 - **How a scripted follow ends** (`DisSeqAct_AIDoFollow`: six of the maps' 46 have something wired to
   it): told to stop, one who was following tells its op "Aborted"; one whose leader is killed or
   knocked out follows no more and tells it "Failed" (our reading, from what the maps wire there).

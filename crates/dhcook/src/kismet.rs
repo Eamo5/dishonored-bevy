@@ -1956,7 +1956,7 @@ fn barred_speakers(pkg: &Package, cp: &Props) -> Vec<(i32, u8)> {
             let n = s.object("m_pLinkedNode").filter(|o| *o > 0)?;
             let p = read_props(pkg, n)?;
             let flag = |k: &str| p.bool(k).unwrap_or(false);
-            let when = flag("m_bNotWhileInCombat") as u8 | (flag("m_bNotWhileSuspicious") as u8) << 1 | (flag("m_bNotWhileFearful") as u8) << 2;
+            let when = flag("m_bNotWhileInCombat") as u8 | (flag("m_bNotWhileSuspicious") as u8) << 1 | (flag("m_bNotWhileFearful") as u8) << 2 | (flag("m_bMustHaveLOS") as u8) << 3;
             let slot = match pkg.class_name(n).as_str() {
                 "DisConv_MeSpeaker" => 0,
                 "DisConv_InitiatorSpeaker" => 1,

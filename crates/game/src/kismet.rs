@@ -1365,6 +1365,18 @@ mod conversation_tests {
         }
     }
 
+    /// One that must have its speakers in sight of each other doesn't start with a wall between.
+    #[test]
+    fn a_conversation_waits_for_its_speakers_to_see_each_other() {
+        let mut vm = speaker(None);
+        Arc::get_mut(&mut vm.g).unwrap().dialog_trees[0].conversations[0].barred = vec![(1, 8)];
+        vm.conv_partner.insert(0, 9);
+        vm.walk_speaker = Some(0);
+        assert!(vm.walk_tree(0, 0, 0).is_some());
+        vm.speakers_apart.insert((0, 9));
+        assert!(vm.walk_tree(0, 0, 0).is_none());
+    }
+
     /// A conversation holds the player's view on its speaker until it lets go or ends.
     #[test]
     fn a_conversation_holds_the_view_on_its_speaker() {
@@ -2003,6 +2015,10 @@ pub struct Vm {
     /// the speakers whose brains suspect (the conversations' suspicion checks read it,
     /// `DisConv_CheckSpeakerSuspicionLevel`, 0x00CAB4B0)
     pub speaker_suspecting: HashSet<u32>,
+    /// the speakers with a wall between them (`m_bMustHaveLOS`), and the slots of the trees that
+    /// mind it (tree, slot)
+    pub speakers_apart: HashSet<(u32, u32)>,
+    sight_slots: Option<Vec<(usize, i32)>>,
     /// those whose conversation quiets all other talk (`m_bMakeOtherDialogQuiet`)
     pub quieting: HashSet<Entity>,
     pub player_group: Option<String>,
@@ -2472,6 +2488,8 @@ impl Vm {
             speaker_group: HashMap::new(),
             speaker_possessed: HashSet::new(),
             speaker_suspecting: HashSet::new(),
+            speakers_apart: HashSet::new(),
+            sight_slots: None,
             quieting: HashSet::new(),
             player_group: None,
             conv_busy: HashMap::new(),
@@ -7197,8 +7215,25 @@ impl Vm {
                 Some(2) => 4,
                 _ => 0,
             } | if suspects { 2 } else { 0 };
-            when & now != 0
+            // (0x00CB67D0: the tree's own speaker and this one, no wall between them)
+            let apart = when & 8 != 0 && self.slot_speaker(owner, 0).is_some_and(|me| self.speakers_apart.contains(&(me, who)));
+            apart || when & now != 0
         })
+    }
+
+    /// The pairs of speakers whose conversations need them in sight of each other.
+    fn sight_pairs(&self) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        for (tree, slot) in self.sight_slots.iter().flatten() {
+            for owner in self.speaker_tree.iter().chain(&self.level_tree).filter(|(_, t)| *t == tree).map(|(a, _)| *a) {
+                if let (Some(me), Some(who)) = (self.slot_speaker(owner, 0), self.slot_speaker(owner, *slot)) {
+                    if me != who && !out.contains(&(me, who)) {
+                        out.push((me, who));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// What a speaker (or one answering for a one-shot dialogue actor) is doing that its
@@ -9360,6 +9395,32 @@ fn world_events(
             } else {
                 vm.speaker_busy.remove(&a);
             }
+        }
+    }
+    if vm.sight_slots.is_none() {
+        let g = vm.g.clone();
+        let slots = g.dialog_trees.iter().enumerate().flat_map(|(t, tree)| tree.conversations.iter().flat_map(move |c| c.barred.iter().filter(|b| b.1 & 8 != 0).map(move |b| (t, b.0))));
+        let mut slots: Vec<(usize, i32)> = slots.collect();
+        slots.sort_unstable();
+        slots.dedup();
+        vm.sight_slots = Some(slots);
+    }
+    let pairs = vm.sight_pairs();
+    if !pairs.is_empty() {
+        let ctx = rapier.single().ok();
+        let walls = bevy_rapier3d::prelude::QueryFilter::default().groups(bevy_rapier3d::prelude::CollisionGroups::new(bevy_rapier3d::prelude::Group::ALL, crate::level::GROUP_SIGHT));
+        let apart = pairs.into_iter().filter(|(me, who)| {
+            let (Some(a), Some(b), Some(ctx)) = (vm.speaker_pos.get(me), vm.speaker_pos.get(who), &ctx) else { return false };
+            let (a, to) = (*a + Vec3::Y * 0.7, *b - *a);
+            let d = to.length();
+            d > 0.5 && ctx.cast_ray(a, to / d, d - 0.3, true, walls).is_some()
+        });
+        let apart: HashSet<(u32, u32)> = apart.collect();
+        if apart != vm.speakers_apart {
+            if vm.trace {
+                info!("kismet: speakers out of each other's sight: {apart:?}");
+            }
+            vm.speakers_apart = apart;
         }
     }
     let quiets = |c: &&(u32, usize, usize, usize, f32)| vm.g.dialog_trees.get(c.1).and_then(|t| t.conversations.get(c.2)).is_some_and(|cv| cv.quiets);

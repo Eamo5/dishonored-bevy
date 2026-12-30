@@ -944,7 +944,8 @@ pub struct KConversation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partner: Option<String>,
     /// the speakers it can't start with as they are: their slots, and when (1 fighting, 2 noticing
-    /// or suspecting something, 4 in fear: `m_bNotWhileInCombat`, `..Suspicious`, `..Fearful`)
+    /// or suspecting something, 4 in fear: `m_bNotWhileInCombat`, `..Suspicious`, `..Fearful`; 8 out
+    /// of the tree's own speaker's sight, `m_bMustHaveLOS`)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub barred: Vec<(i32, u8)>,
     /// how it ranks (`m_Priority`: 1 low, 2 medium, 3 high, the class's, 4 not to be broken into):
