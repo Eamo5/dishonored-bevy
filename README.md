@@ -498,7 +498,9 @@ are in the settings file, `pad_binding_set` 0-3):
   soldier followed him and loaded, the general's death still sends the soldier back. They keep too the
   post a character was given (`DisSeqAct_AIGuard`), the arms it was given or lost, its brain's flags
   and whether it turns to ash; before, each was as its spawner made it once more. Seen with the
-  general's post in Timsh's estate and a disarmed worker in the slaughterhouse.
+  general's post in Timsh's estate and a disarmed worker in the slaughterhouse. Triggers attached to a
+  character (18 ops, most of them on being looked at) or to what a scene moves stay attached; before,
+  they were left where the level put them.
 - **Characters the scripts take everything from** (`DisSeqAct_RemoveInventoryItem` of
   `DishonoredInventoryItem`, the base of all items: two workers in the slaughterhouse) lose their
   sword and gun. Before, only a weapon named by its own class was taken, and they stayed armed.

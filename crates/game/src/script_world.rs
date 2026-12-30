@@ -1430,20 +1430,17 @@ fn scripted_heads(
 
 /// Triggers attached to something a scene moves (`SeqAct_AttachToActor`: a trap in Draper's
 /// sewers) go with it, from where it was as they were attached.
-fn ride_triggers(vm: Option<ResMut<Vm>>, insts: Query<(&crate::level::LevelInstance, &GlobalTransform)>, mut from: Local<std::collections::HashMap<u32, Vec3>>) {
+fn ride_triggers(vm: Option<ResMut<Vm>>, insts: Query<(&crate::level::LevelInstance, &GlobalTransform)>) {
     let Some(mut vm) = vm else { return };
     if vm.touch_ride.is_empty() {
-        if !from.is_empty() {
-            from.clear();
-        }
         return;
     }
     let g = vm.g.clone();
-    let rides: Vec<(u32, u32)> = vm.touch_ride.iter().map(|(t, c)| (*t, *c)).collect();
+    let rides: Vec<(u32, u32)> = vm.touch_ride.iter().map(|(t, c)| (*t, c.0)).collect();
     for (trigger, carrier) in rides {
         let (Some(t), Some(c)) = (g.actors.get(trigger as usize), g.actors.get(carrier as usize)) else { continue };
         let Some(at) = insts.iter().find(|(i, _)| c.instances.contains(&i.index)).map(|(_, x)| x.translation()) else { continue };
-        let start = *from.entry(trigger).or_insert(at);
+        let Some(start) = vm.touch_ride.get_mut(&trigger).map(|r| *r.1.get_or_insert(at)) else { continue };
         let to = Vec3::from(t.position) + at - start;
         if vm.moved.get(&trigger).is_none_or(|was| was.distance(to) > 1e-3) {
             vm.moved.insert(trigger, to);

@@ -1724,6 +1724,25 @@ mod tower_save_tests {
 
     /// A volume's collision as the scripts set it: kept in saves; touching collides but
     /// blocks nothing; the actor's own default set again forgets the change.
+    /// Triggers attached to a character or to what a scene moves stay so over a save.
+    #[test]
+    fn attached_triggers_survive_saves() {
+        let mut vm = Vm::new(Arc::new(Graph::default()), &[]);
+        vm.touch_follow.insert(3, (7, Some(Vec3::X)));
+        vm.touch_ride.insert(4, (9, Some(Vec3::Y)));
+        let saved = serde_json::to_value(vm.save_state()).unwrap();
+        vm.touch_follow.clear();
+        vm.touch_ride.clear();
+        assert!(vm.restore_state(serde_json::from_value(saved.clone()).unwrap()));
+        assert_eq!(vm.touch_follow.get(&3), Some(&(7, Some(Vec3::X))));
+        assert_eq!(vm.touch_ride.get(&4), Some(&(9, Some(Vec3::Y))));
+        // (older saves: none)
+        let mut older = saved;
+        older.as_object_mut().unwrap().retain(|k, _| !k.starts_with("touch_"));
+        assert!(vm.restore_state(serde_json::from_value(older).unwrap()));
+        assert!(vm.touch_follow.is_empty() && vm.touch_ride.is_empty());
+    }
+
     #[test]
     fn script_collision_survives_saves_and_reads_by_kind() {
         let mut vm = Vm::new(Arc::new(Graph::default()), &[]);
@@ -1830,6 +1849,11 @@ pub struct VmSave {
     /// who is on their way where the scripts sent them
     #[serde(default)]
     go_tos: Vec<(u32, Vec<u32>)>,
+    /// the triggers attached to characters and to what scenes move
+    #[serde(default)]
+    touch_follow: HashMap<u32, (u32, Option<Vec3>)>,
+    #[serde(default)]
+    touch_ride: HashMap<u32, (u32, Option<Vec3>)>,
 }
 
 /// Whether a collision the scripts set (`ECollisionType`, Dishonored's) stops the player and the
@@ -1984,8 +2008,9 @@ pub struct Vm {
     /// triggers the scripts attached to a character (`SeqAct_AttachToActor`): actor ->
     /// (its spawner, where the character was when it was attached, once known)
     pub touch_follow: HashMap<u32, (u32, Option<Vec3>)>,
-    /// triggers attached to something a scene moves (trigger, what carries it): they go with it
-    pub touch_ride: HashMap<u32, u32>,
+    /// triggers attached to something a scene moves (trigger, what carries it and where that was
+    /// then): they go with it
+    pub touch_ride: HashMap<u32, (u32, Option<Vec3>)>,
     /// actors that are no characters the scripts moved (`SeqAct_Teleport`): where they are now
     pub moved: HashMap<u32, Vec3>,
     /// actors that are no characters the scripts destroyed (`SeqAct_Destroy`), gone for good
@@ -4274,7 +4299,7 @@ impl Vm {
                                 _ => {
                                     self.touch_follow.remove(b);
                                     match targets.iter().find_map(|v| if let Val::Actor(a) = v { Some(*a) } else { None }).filter(|_| !detach) {
-                                        Some(a) => self.touch_ride.insert(*b, a),
+                                        Some(a) => self.touch_ride.insert(*b, (a, None)),
                                         None => self.touch_ride.remove(b),
                                     };
                                 }
@@ -7591,6 +7616,8 @@ impl Vm {
             timers: self.timers.clone(),
             latent: self.latent.clone(),
             go_tos: self.go_tos.iter().map(|(op, who)| (*op, who.clone())).collect(),
+            touch_follow: self.touch_follow.clone(),
+            touch_ride: self.touch_ride.clone(),
             flags: self.flags.clone(),
             objectives: self.objectives.clone(),
             tasks: self.tasks.clone(),
@@ -7696,6 +7723,8 @@ impl Vm {
         for (a, ct) in &self.collision {
             self.ai_fx.push(crate::script_world::AiFx::Collision { targets: vec![Val::Actor(*a)], kind: ct.clone() });
         }
+        self.touch_follow = s.touch_follow;
+        self.touch_ride = s.touch_ride;
         // (those on their way sent again)
         let ops = self.g.ops.len() as u32;
         for (op, who) in s.go_tos.into_iter().filter(|(op, _)| *op < ops) {
