@@ -111,6 +111,13 @@ pub struct HelpButton {
     words_w: f32,
 }
 
+impl HelpButton {
+    /// The clip its entry is drawn by.
+    pub fn bar(&self) -> Entity {
+        self.bar
+    }
+}
+
 /// A bar as it was spawned (to draw it again with the other icons when the pad or the keyboard
 /// takes over: `bUsingGamepad`'s `UpdateIcons`), and the icons it shows (the pad's or not).
 #[derive(Component)]
@@ -147,13 +154,11 @@ pub fn clicked(q: &Query<(&Interaction, &HelpButton), Changed<Interaction>>) -> 
 /// The line under the words (`line_mc`: its shape 25.4 wide).
 const LINE_W: f32 = 25.4;
 
-/// The bar under `parent`, its end at `at` (the screen's pixels: the stage's [`END`]), drawn
-/// `s` pixels a stage unit; its entries' hit areas with it. It comes in as it opens
-/// (`OpenHelp`), unless `still` (a screen fading in with it, or redrawn with the same help).
-#[allow(clippy::too_many_arguments)]
-pub fn spawn(commands: &mut Commands, parent: Entity, tl: Arc<Timelines>, s: f32, at: Vec2, entries: &[Entry], ui: &mut UiImages, images: &mut Assets<Image>, still: bool) -> Option<Entity> {
+/// A bar's clip with its entries' keys and words, not yet laid out: each one's path, its icon's
+/// width and its words'.
+fn contents(tl: &Arc<Timelines>, s: f32, entries: &[Entry]) -> Option<(FlashClip, Vec<(String, f32, f32)>)> {
     const I: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-    let c = Clip::export(&tl, "lib_dynamicHelpBar")?;
+    let c = Clip::export(tl, "lib_dynamicHelpBar")?;
     let mut fc = FlashClip::new("lib", tl.clone(), c).real().with_texts();
     fc.scale = s;
     fc.create_empty("", "_helpContent_mc", I);
@@ -180,6 +185,36 @@ pub fn spawn(commands: &mut Commands, parent: Entity, tl: Arc<Timelines>, s: f32
         let words_w = fc.text_width(&field).unwrap_or(0.0);
         laid.push((path, icon_w, words_w));
     }
+    Some((fc, laid))
+}
+
+/// An entry by itself, without the band, starting at `at` (`ClickableButton`: the main menu's
+/// downloadable content): its clip, and its width in stage units.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_alone(commands: &mut Commands, parent: Entity, tl: Arc<Timelines>, s: f32, at: Vec2, entry: &Entry, still: bool) -> Option<(Entity, f32)> {
+    let (mut fc, laid) = contents(&tl, s, std::slice::from_ref(entry))?;
+    let (_, icon_w, words_w) = laid.into_iter().next()?;
+    let w = icon_w + words_w;
+    if !still {
+        fc.set("", PropsTo::default().scale(1.5).alpha(0.0));
+        fc.tween("", PropsTo::default().scale(1.0).alpha(1.0), 0.25, Ease::StrongOut);
+    }
+    let bar = commands.spawn((fc, Node { position_type: PositionType::Absolute, left: Val::Px(at.x), top: Val::Px(at.y), ..default() }, Pickable::IGNORE, ChildOf(parent))).id();
+    commands.spawn((
+        HelpButton { btn: entry.btn, bar, x: 0.0, icon_w, words_w },
+        Button,
+        Node { position_type: PositionType::Absolute, left: Val::Px(at.x - 30.0 * s), top: Val::Px(at.y - 25.0 * s), width: Val::Px((w + 60.0) * s), height: Val::Px(50.0 * s), ..default() },
+        ChildOf(parent),
+    ));
+    Some((bar, w))
+}
+
+/// The bar under `parent`, its end at `at` (the screen's pixels: the stage's [`END`]), drawn
+/// `s` pixels a stage unit; its entries' hit areas with it. It comes in as it opens
+/// (`OpenHelp`), unless `still` (a screen fading in with it, or redrawn with the same help).
+#[allow(clippy::too_many_arguments)]
+pub fn spawn(commands: &mut Commands, parent: Entity, tl: Arc<Timelines>, s: f32, at: Vec2, entries: &[Entry], ui: &mut UiImages, images: &mut Assets<Image>, still: bool) -> Option<Entity> {
+    let (mut fc, laid) = contents(&tl, s, entries)?;
     // from the right: the last 10 in from the end, the others 20 apart
     let mut xs = vec![0.0; laid.len()];
     for i in (0..laid.len()).rev() {

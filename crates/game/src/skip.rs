@@ -216,7 +216,14 @@ fn skip_hold(
     st: Res<crate::matinee::MatineeState>,
     vm: Option<ResMut<crate::kismet::Vm>>,
     mut hold: ResMut<SkipHold>,
+    menu: Res<crate::menu::Menu>,
 ) {
+    // (the main menu's flying camera is no scene to skip: its keys are the menu's)
+    if menu.in_main() {
+        hold.t = 0.0;
+        hold.spent = true;
+        return;
+    }
     let held = bind.held_anyway(crate::bindings::Act::Use) || keys.pressed(KeyCode::Enter);
     if !held {
         hold.t = 0.0;

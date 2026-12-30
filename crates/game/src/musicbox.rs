@@ -39,6 +39,8 @@ pub struct Tune {
     /// how much the world sways (0..1)
     pub disorient: f32,
     in_disorient: bool,
+    /// ... by a tune (heard so), not by the place he is in
+    by_tune: bool,
     t: f32,
 }
 
@@ -154,6 +156,7 @@ fn hear_tunes(
     vm: Option<Res<crate::kismet::Vm>>,
     stats: Res<crate::gameplay::PlayerStats>,
     (mut sfx, mut stop): (MessageWriter<PostEvent>, MessageWriter<StopEvent>),
+    ai: Res<crate::aiworld::AiWorld>,
 ) {
     let Ok(pt) = player.single() else { return };
     let dt = time.delta_secs();
@@ -196,14 +199,15 @@ fn hear_tunes(
         stop.write(StopEvent(event_id(&snd[0])));
         sfx.write(PostEvent::named(&snd[1], Some(pos)));
     }
-    if inhibit && !tune.inhibited {
+    if inhibit && !tune.by_tune {
         sfx.write(PostEvent::named(&snd[2], Some(pos)));
-    } else if !inhibit && tune.inhibited {
+    } else if !inhibit && tune.by_tune {
         stop.write(StopEvent(event_id(&snd[2])));
         sfx.write(PostEvent::named(&snd[3], Some(pos)));
     }
     tune.in_disorient = disorient > 0.0;
-    tune.inhibited = inhibit;
+    tune.by_tune = inhibit;
+    tune.inhibited = inhibit || ai.no_magic(at);
     tune.disorient += (disorient - tune.disorient) * (dt * 3.0).min(1.0);
 }
 

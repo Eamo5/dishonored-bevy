@@ -581,7 +581,7 @@ fn spawn_screen(
     if let Some(clip) = Clip::export(tl, "m_Vignette") {
         let mut fc = FlashClip::new(MOVIE, tl.clone(), clip).real();
         place(&mut fc, 0.0, 0.0);
-        commands.spawn((fc, node(640.0, 360.0), Pickable::IGNORE, ChildOf(root)));
+        commands.spawn((crate::vignette::Vignette(MOVIE), fc, node(640.0, 360.0), Pickable::IGNORE, ChildOf(root)));
     }
     rows.len()
 }

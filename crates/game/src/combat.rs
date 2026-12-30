@@ -27,7 +27,7 @@ impl Plugin for CombatPlugin {
                 Update,
                 (sword_input, assassinating, drop_hold, chokehold, receive_hits, vulnerable_post, versus, animate_view_model, special_moves).chain().after(crate::gadgets::grenade_focus).run_if(in_state(GameState::InGame)),
             )
-            .add_systems(Update, slide_into.run_if(in_state(GameState::InGame)))
+            .add_systems(Update, (slide_into, crush.after(crate::player::PlayerMoveSet)).run_if(in_state(GameState::InGame)))
             .add_systems(Update, dramatic_deaths.after(crate::npc::npc_hits).run_if(in_state(GameState::InGame)));
     }
 }
@@ -103,6 +103,59 @@ fn slide_into(
         struck.push(e);
         hits.write(NpcHit { npc: e, damage: 0.0, kind: HitKind::Slide, from: pt.translation });
         info!("slide: into {}", npc.name);
+    }
+}
+
+/// How fast Corvo falls on someone to knock them down (m/s, `m_fMinCrushKnockdownSpeed`), and the
+/// least time between two of it (s, `m_fCrushDamageRefireDelay`).
+const CRUSH_KNOCKDOWN: f32 = 13.0;
+const CRUSH_AGAIN: f32 = 0.25;
+
+/// Whether feet at `feet`, falling, come down on a character's head whose middle is at `middle`.
+fn lands_on(feet: Vec3, middle: Vec3) -> bool {
+    let over = feet.y - (middle.y + 0.9);
+    (feet - middle).with_y(0.0).length() < 0.6 && (-0.45..0.2).contains(&over)
+}
+
+/// Corvo coming down on someone (the pawn's `CrushedBy`, 0x00B57AF0, decoded for this rewrite):
+/// unharmed, it staggers under him (`DisDamageType_CrushPush`, its strong reaction), or, at 13 m/s
+/// or more, is knocked down the way he fell (`DisDamageType_CrushKnockdown`). Either sets it on him
+/// as a blow would, and he is thrown off it (the engine's `JumpOffPawn`: up at 200 uu/s and his
+/// half height more, across at 100 and his radius more, at random; ours off the side he is on).
+fn crush(
+    time: Res<Time>,
+    mut player: Query<(&Transform, &mut Player)>,
+    mut npcs: Query<(Entity, &mut crate::npc::Npc, &Transform), Without<Player>>,
+    possession: Res<crate::possession::Possession>,
+    mut hits: MessageWriter<NpcHit>,
+    (mut last, mut falling): (Local<f32>, Local<f32>),
+) {
+    let Ok((pt, mut p)) = player.single_mut() else { return };
+    *last += time.delta_secs();
+    let speed = std::mem::replace(&mut *falling, if p.grounded { 0.0 } else { (-p.velocity.y).max(0.0) }).max(*falling);
+    if speed < 1.0 || *last < CRUSH_AGAIN || possession.host.is_some() {
+        return;
+    }
+    let feet = pt.translation - Vec3::Y * p.body().depth();
+    for (e, mut npc, nt) in &mut npcs {
+        if npc.is_down() || npc.floored || !lands_on(feet, nt.translation) {
+            continue;
+        }
+        *last = 0.0;
+        hits.write(NpcHit { npc: e, damage: 0.0, kind: HitKind::Slide, from: pt.translation });
+        if speed > CRUSH_KNOCKDOWN {
+            let on = p.velocity.with_y(0.0);
+            let on = if on.length() > 1.0 { on } else { (nt.translation - pt.translation).with_y(0.0).normalize_or(-npc.forward()) * 2.0 };
+            npc.knock = Some((on, crate::npc::Throw::Knock));
+        }
+        let a = rand::random::<f32>() * std::f32::consts::TAU;
+        let off = (pt.translation - nt.translation).with_y(0.0);
+        let off = if off.length() > 0.08 { off.normalize() } else { Vec3::new(a.cos(), 0.0, a.sin()) };
+        p.velocity += off * 1.35;
+        p.velocity.y = 2.9;
+        p.grounded = false;
+        info!("crush: Corvo lands on {} at {speed:.1} m/s", npc.name);
+        return;
     }
 }
 
@@ -1821,4 +1874,18 @@ pub fn animate_view_model(
     }
     t.translation = t.translation.lerp(pos, 0.5);
     t.rotation = t.rotation.slerp(rot, 0.45);
+}
+
+#[cfg(test)]
+mod crush_tests {
+    use super::*;
+
+    #[test]
+    fn he_lands_on_a_head_and_not_beside_it() {
+        let middle = Vec3::new(2.0, 1.0, 3.0);
+        assert!(lands_on(middle + Vec3::Y * 0.9, middle));
+        assert!(!lands_on(middle + Vec3::new(0.8, 0.9, 0.0), middle));
+        assert!(!lands_on(middle + Vec3::Y * 2.0, middle), "still above it");
+        assert!(!lands_on(middle - Vec3::Y * 0.9, middle), "on its floor");
+    }
 }

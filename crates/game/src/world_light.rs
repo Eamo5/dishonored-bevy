@@ -134,6 +134,10 @@ pub struct WorldLighting {
     /// The original shaders' instance buffer (`ue3prog::INSTANCE_STRIDE` vec4 per tag).
     pub ue_buffer: Option<Handle<ShaderBuffer>>,
     pub ue_entries: Vec<[f32; 4]>,
+    pub ue_dirty: bool,
+    /// the mesh particles' slots (the original shaders' buffer alone has them), after the others
+    pub pfx_base: u32,
+    pub pfx_cap: u32,
     pub volume: LightVolume,
 }
 
@@ -159,6 +163,21 @@ impl WorldLighting {
         let s = self.dyn_base + self.dyn_next;
         self.dyn_next += 1;
         s
+    }
+
+    /// The slot of this frame's `k`th mesh particle, holding its colour and alpha (what its
+    /// material reads as `MeshEmitterVertexColor`), lit as the sprites are (0: none left).
+    pub fn particle_slot(&mut self, k: u32, color: [f32; 4]) -> u32 {
+        if k >= self.pfx_cap {
+            return 0;
+        }
+        let slot = self.pfx_base + k;
+        let u = slot as usize * dhcook::ue3prog::INSTANCE_STRIDE as usize;
+        if self.ue_entries.get(u + 4).is_some_and(|c| *c != color) {
+            self.ue_entries[u + 4] = color;
+            self.ue_dirty = true;
+        }
+        slot
     }
 
     pub fn set_slot(&mut self, slot: u32, color: Vec3, sun: bool) {
@@ -345,12 +364,14 @@ fn update_actor_lighting(
 
 fn upload_world_lighting(wl: Option<ResMut<WorldLighting>>, mut buffers: ResMut<Assets<ShaderBuffer>>) {
     let Some(mut wl) = wl else { return };
-    if !wl.dirty || std::env::var("DH_SKIP").map(|s| s.contains("upload")).unwrap_or(false) {
+    if !(wl.dirty || wl.ue_dirty) || std::env::var("DH_SKIP").map(|s| s.contains("upload")).unwrap_or(false) {
         return;
     }
-    wl.dirty = false;
-    if let Some(mut buf) = buffers.get_mut(&wl.buffer) {
-        *buf = ShaderBuffer::from(wl.entries.clone());
+    wl.ue_dirty = false;
+    if std::mem::take(&mut wl.dirty) {
+        if let Some(mut buf) = buffers.get_mut(&wl.buffer) {
+            *buf = ShaderBuffer::from(wl.entries.clone());
+        }
     }
     if let Some(h) = wl.ue_buffer.clone() {
         if let Some(mut buf) = buffers.get_mut(&h) {

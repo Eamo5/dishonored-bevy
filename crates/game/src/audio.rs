@@ -1131,7 +1131,7 @@ fn attenuate(
     voices: Query<(Entity, &Transform, &Emitter, &Voice, Has<OneShot>, Has<Hushed>)>,
     (time, mut log_t, mut ducks): (Res<Time>, Local<f32>, Local<HashMap<Entity, f32>>),
     (rooms, movies, mut dominant_speaker): (Res<crate::audiorooms::AudioRooms>, Res<crate::movie::Movies>, ResMut<DominantSpeaker>),
-    (mut commands, virt, mix): (Commands, Res<Time<Virtual>>, Res<ObjectMix>),
+    (mut commands, virt, mix, vm): (Commands, Res<Time<Virtual>>, Res<ObjectMix>, Option<Res<crate::kismet::Vm>>),
 ) {
     let Ok(l) = listener.single() else { return };
     // (a movie's own soundtrack over the music: the trials' credits over their menu's)
@@ -1157,8 +1157,10 @@ fn attenuate(
     // dialogue: the dominant line (the nearest within 40 % of its reach; one heard everywhere
     // above all) keeps its volume, the others' fall to 30 %, blended at 5 a second
     // (`DisConvGlobalMan`'s `m_fDominantMaxDistance_Percent`, `m_fNonDominantVolumeScale`,
-    // `m_fAudioDuckBlendSpeed`, as roshan's r614/blink research decoded them)
-    let dominance = |t: &Transform, em: &Emitter| if em.positional { 1.0 - t.translation.distance(ear) / (DOMINANT_REACH * em.reach).max(0.1) } else { 1.0 };
+    // `m_fAudioDuckBlendSpeed`, as roshan's r614/blink research decoded them); one of a conversation
+    // that quiets all other talk (`m_bMakeOtherDialogQuiet`) keeps it from anywhere it is heard
+    let quiets = |em: &Emitter| em.speaker.is_some_and(|s| vm.as_ref().is_some_and(|vm| vm.quieting.contains(&s)));
+    let dominance = |t: &Transform, em: &Emitter| if em.positional && !quiets(em) { 1.0 - t.translation.distance(ear) / (DOMINANT_REACH * em.reach).max(0.1) } else { 1.0 };
     let dominant = voices.iter().filter(|(_, _, em, ..)| em.voice).map(|(e, t, em, ..)| (e, dominance(t, em))).filter(|(_, d)| *d > 1e-8).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(e, _)| e);
     let speaker = dominant.and_then(|d| voices.get(d).ok()).and_then(|(_, _, em, ..)| em.speaker);
     if dominant_speaker.0 != speaker {

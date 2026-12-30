@@ -973,6 +973,20 @@ fn main() -> Result<()> {
                 }
             }
         }
+        Some("global") => {
+            // dhtool global <name part>: the original's global shaders of that name, translated to
+            // WGSL
+            let d = std::fs::read(COOKED.join("GlobalShaderCache-PC-D3D-SM3.bin"))?;
+            for s in dhcook::shadercache::global_shaders(&d)?.iter().filter(|s| s.name.contains(args[2].as_str())) {
+                let sh = dhcook::sm3::parse(&s.code)?;
+                println!("// {}", s.name);
+                for c in &sh.ctab {
+                    println!("// ctab {} set {} reg {} count {}", c.name, c.set, c.reg, c.count);
+                }
+                let (body, _) = dhcook::sm3::translate(&sh, "sm3_")?;
+                println!("{body}");
+            }
+        }
         Some("enum") => {
             // dhtool enum <pkg> <enum name...>: an enum's values, in order
             let pkg = upk::Package::open(&pkg_path(&args[2]))?;

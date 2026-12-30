@@ -872,6 +872,7 @@ fn fly_grenades(
     cam: Query<&GlobalTransform, With<crate::player::PlayerCamera>>,
     (mut clouds, mut hits, mut zones): (MessageWriter<ChokeDust>, MessageWriter<NpcHit>, ResMut<crate::danger::DangerZones>),
     (mut fx, mut rats, mut noise, data): (MessageWriter<SpawnEffect>, MessageWriter<crate::swarm::KillRats>, MessageWriter<Noise>, Res<crate::gamedata::Data>),
+    waters: Option<Res<crate::swim::Waters>>,
 ) {
     let dt = time.delta_secs() * tc.projectile_scale();
     let Ok(ctx) = rapier.single() else { return };
@@ -917,10 +918,13 @@ fn fly_grenades(
                     rats.write(crate::swarm::KillRats { at, radius: look.rat_kill, by_player: !matches!(g.kind, HitKind::EnemyExplosion | HitKind::ByOthers), source: at, miss: 0.0 });
                 }
                 let loud = data.0.noise_loudness.get(&look.loudness).copied().unwrap_or(15.0);
-                noise.write(Noise { corvo: !matches!(g.kind, HitKind::EnemyExplosion | HitKind::ByOthers), pos: at, radius: loud, kind: NoiseKind::Threatening });
+                noise.write(Noise { corvo: !matches!(g.kind, HitKind::EnemyExplosion | HitKind::ByOthers), pos: at, radius: loud, kind: NoiseKind::Danger });
                 zones.sphere(e, look.linger + look.extra_danger, at, g.danger);
             } else {
-                blasts.write(Explosion { at, radius: b[0], full: b[1], damage: b[4], effect: "grenade", player: Some([b[2], b[3]]), kind: g.kind, silent: false });
+                // (in the water, its other blast: wider, weaker, all bubbles)
+                let sunk = waters.as_ref().and_then(|w| w.at(at)).is_some_and(|(_, surface)| surface > at.y);
+                let (b, effect) = if sunk { (UNDERWATER_GRENADE, "grenade_underwater") } else { (b, "grenade") };
+                blasts.write(Explosion { at, radius: b[0], full: b[1], damage: b[4], effect, player: Some([b[2], b[3]]), kind: g.kind, silent: false });
                 // (stuck to someone: `m_fAttachedDamage` 75 more to them)
                 if let Some((who, _)) = g.stuck.filter(|(w, _)| npcs.get(*w).is_ok()) {
                     hits.write(NpcHit { npc: who, damage: 75.0, kind: g.kind, from: t.translation });
@@ -1128,11 +1132,17 @@ fn explode(
                 fx.write(SpawnEffect::at(b.effect, b.at));
             }
             (Some(_), Some(s)) => {
+                if b.effect == "grenade_underwater" {
+                    fx.write(SpawnEffect::at(b.effect, b.at));
+                }
                 fx.write(SpawnEffect::at("grenade_water", b.at.with_y(s)));
             }
             _ => {}
         }
-        noise.write(Noise { corvo: !matches!(b.kind, HitKind::EnemyExplosion | HitKind::ByOthers), pos: b.at, radius: 25.0, kind: NoiseKind::Threatening });
+        // (a danger to all who hear it, 60 m off, a whiskey bottle's or one under water 30 m:
+        // `m_AINoiseLoudness`, 0x00A0A4A8)
+        let radius = if b.effect == "whiskey_burst" || b.effect == "grenade_underwater" { 30.0 } else { 60.0 };
+        noise.write(Noise { corvo: !matches!(b.kind, HitKind::EnemyExplosion | HitKind::ByOthers), pos: b.at, radius, kind: NoiseKind::Danger });
         let scale = |d: f32| if d <= b.full { 1.0 } else { (1.0 - (d - b.full) / (b.radius - b.full).max(0.1)).max(0.0) };
         // a blast sets off the Spring Razors it reaches (`m_fDamageReactionTime` 0.75 s)
         for (mut r, rt) in &mut razors {
@@ -1179,6 +1189,10 @@ fn explode(
         }
     }
 }
+
+/// A grenade's blast under water (`m_pUnderwaterExplosionTweaks`, the same for Corvo's, the sticky
+/// ones and the Overseers'): its reach and where it hurts in full, to all and to Corvo (m), damage.
+const UNDERWATER_GRENADE: [f32; 5] = [5.0, 1.5, 5.0, 1.5, 25.0];
 
 #[derive(Component)]
 struct ExplosionFlash(f32);

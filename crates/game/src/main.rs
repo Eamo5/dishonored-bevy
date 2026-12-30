@@ -37,6 +37,7 @@ mod audiograph;
 mod animbg;
 mod globalui;
 mod missionscreen;
+mod dlcscreen;
 mod helpbar;
 mod pad;
 mod rumble;
@@ -70,6 +71,8 @@ mod notescreen;
 mod optscreen;
 mod savescreen;
 mod frontend;
+mod menuopen;
+mod vignette;
 mod gadgets;
 mod whiskey;
 mod thrown;
@@ -274,8 +277,8 @@ fn main() -> AppExit {
         ))
         .add_plugins((audio::GameAudioPlugin, footsteps::FootstepsPlugin, music::MusicPlugin, barks::BarksPlugin, matinee::MatineePlugin, ui_fonts::UiFontsPlugin, ui_images::UiImagesPlugin))
         .add_plugins(((assassin::AssassinPlugin, teleport::TeleportPlugin, hands::HandsPlugin), musicbox::MusicBoxPlugin, traps::TrapsPlugin, script_world::ScriptWorldPlugin, navmesh::NavMeshPlugin, usables::UsablesPlugin, audiograph::AudiographPlugin, (distraction::DistractionPlugin, plot::PlotPlugin), matparams::MatParamsPlugin, rain::RainPlugin, propanim::PropAnimPlugin, movie::MoviePlugin, facefx::FaceFxPlugin, darkvision::DarkVisionPlugin, dof::DofPlugin))
-        .add_plugins((missionscreen::MissionScreenPlugin, helpbar::HelpBarPlugin, gammaout::GammaOutPlugin, pad::PadPlugin, rumble::RumblePlugin, keytext::KeyTextPlugin))
-        .add_plugins((frontend::FrontendPlugin, animbg::AnimBgPlugin, savescreen::SaveScreenPlugin, optscreen::OptScreenPlugin, notescreen::NoteScreenPlugin, globalui::GlobalUiPlugin, msgbox::MsgBoxPlugin, killcam::KillCamPlugin,
+        .add_plugins(((missionscreen::MissionScreenPlugin, dlcscreen::DlcScreenPlugin), helpbar::HelpBarPlugin, gammaout::GammaOutPlugin, pad::PadPlugin, rumble::RumblePlugin, keytext::KeyTextPlugin))
+        .add_plugins((frontend::FrontendPlugin, (animbg::AnimBgPlugin, vignette::VignettePlugin), savescreen::SaveScreenPlugin, optscreen::OptScreenPlugin, notescreen::NoteScreenPlugin, globalui::GlobalUiPlugin, msgbox::MsgBoxPlugin, killcam::KillCamPlugin,
             aim::AimPlugin,
             gore::GorePlugin,
             lightshafts::LightShaftsPlugin,

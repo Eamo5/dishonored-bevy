@@ -3,7 +3,7 @@
 //   downsample: half-size; rgb the bloom (the bright parts near the light, beyond half the
 //     occlusion range), a the occlusion (near things dark), both faded at the screen's edges;
 //   blur: 64 taps along the way to the light (two interleaved chains, weights falling towards
-//     it), out x 1/64; run twice;
+//     it), out x 1/64;
 //   apply: the scene darkened where the shafts are occluded (to `OcclusionMaskDarkness`, less
 //     so away from the light), the tinted bloom added where the scene is dark.
 #import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput

@@ -565,11 +565,20 @@ are in the settings file, `pad_binding_set` 0-3):
   (`FKuwaPixelShader3`, strength 2), as disassembled.
 - **Light shafts** (`lightshafts.rs`): the maps' shaft-casting light (`bRenderLightShafts`: the
   sun of 26 maps, a point light on Kingsparrow) draws UE3's light shafts — the original's
-  downsample, radial blur and apply shaders ported as disassembled: the occlusion (near things
+  downsample, radial blur and apply shaders ported as disassembled (`dhtool global LightShaft`
+  prints them): the occlusion (near things
   against the far within `OcclusionDepthRange`) darkens towards `OcclusionMaskDarkness`, the
-  bloom near the light (over `BloomThreshold`, `BloomScale`) is drawn out towards it twice and
+  bloom near the light (over `BloomThreshold`, `BloomScale`) is drawn out towards it once and
   added tinted (`BloomTint`) where the scene is dark (`BloomScreenBlendThreshold`); fading as the
-  light comes round behind. `Light Shafts` turns them off.
+  light comes round behind. `Light Shafts` turns them off. Before, they were drawn out twice, and
+  whatever stood dark against the sun was lost in haze; measured on the original's title screen,
+  the far water's share of it is 0.045 of white, 0.052 of it by one blur and 0.135 by two.
+- **The colours the original's**: the level's colour LUT is baked with its own shader
+  (`FArkPpDofLutBlenderPS`), but where D3D9 has its pixels, their middles on the whole numbers. Before,
+  each was taken half a pixel on: red and green came out a half step brighter than they should, blue
+  (told by the table's slice) not, and the whole game was a little green and yellow, its shadows most
+  (a dark blue-grey of 35, 45, 47 shown as 45, 54, 46). Every map looks bluer and a little darker for
+  it. The title screen's sky, city and water now measure within a few levels in 255 of the original's.
 - **Painted vertex colours** (`OverrideVertexColors`): the colours a level paints on a mesh where
   it places it (its component's LOD data, after the light map: none, a vertex light map's samples
   or a texture light map's) are cooked with the instance and drawn on its own copy of the mesh, as
@@ -1308,6 +1317,30 @@ fields no longer show their stand-in "WW" behind the title.
   solid and gradient fills, strokes) and the symbols they import from the shared library and
   the options and load screens are copied in (`ImportAssets`); the menu clips play in real
   time over the paused game. Script `flash MOVIE SYMBOL [X Y]` shows any symbol.
+- **The main menu's flight and its movie's choreography** (`menuopen.rs`, `vignette.rs`,
+  `dlcscreen.rs`), from the movie's own code (`UI_MainMenu`):
+  - Its screens tell the menu map where they are as its `TransitionHandler` does (the map's
+    `GFxEvent_FSCommand`s: `OpenStartScreen`, `ToMainMenuScreen`, `ToNewGameScreen`,
+    `FromLoadScreen`...). The title is seen from its own camera over the drowned boat, and a key flies
+    it over the river to the street; New Game, Missions, Load and Options each fly to a view of
+    their own and back. Before, the title was seen from where the player stands, behind the reeds (its
+    camera's order was given before the scripts were there to take it), and the menu cut
+    straight to its street.
+  - The torn dark edges over the main menu, the pause menu, the mission's statistics and the store
+    (`_common.Vignette`): open from 110%, flickering between 95% and whole every tenth of a second, a
+    white flash as the main menu changes screens. Before, only the journal and the story packs' menus
+    had them, and still.
+  - The title fades in, its logo behind it. The main menu's logo swings in from four times its size, its
+    lines, brush and letters landing one after another; the compass's wheels close in, the splatters and
+    blades fly in from outside, Corvo's portrait slides in, each button lands in turn; then all of it
+    sways slowly, seen in perspective, the blades drifting. It leaves sinking, the portrait and
+    splatters to the right. Before, everything faded in at once and was gone at once.
+  - The button bar stops a tenth of the screen short of its right edge (`_offsetOriginX`) and goes round
+    at its ends (`_bSelectionLoop`); Escape goes back to the title (`BackToStartScreen`).
+  - Downloadable content has its button at the left, by the X key (`DLC_Button`), and its screen
+    (`m_DLC_screen`). Before, it stood in the bar, and its page was a plain list.
+  - A new game's difficulty chosen, the brightness is set first (`NewGameMenu.DisplayGammaSetting`), then
+    the question asked, no going back to the brightness.
 - **The Quick-access Wheel as `UI_PowerWheel` draws it** (`wheel.rs`): everything Corvo
   carries round the wheel as `WheelHandler` places it — the weapons in `weaponsOrder`
   centred at the top, the powers in `powersOrder` on from them, `360 / count` degrees each,
@@ -1665,7 +1698,11 @@ fields no longer show their stand-in "WW" behind the title.
   far planes, sparing the sky beyond its no-fog plane; sun layers glow towards the sun. Up to
   four layers at once, as in the original (interior layers join when there's a roof
   overhead); level scripts switch layers and streamed-out levels take theirs. Under water,
-  the water's own fog hangs from its surface. `DH_NO_FOG=1` turns it off.
+  the water's own fog hangs from its surface. A layer with a transition (`bCustomTransition`: 23, the
+  Hound Pits at dusk among them) thins as the eye rises over the last `fCustomTransitionHeight`
+  (2.5-50 m) below its top, and is gone above it (the fog pass's own rule, 0x00836D10 and
+  0x0081C940, decoded for this rewrite); before, it hung whole at any height. `DH_NO_FOG=1` turns it
+  off.
 - **Swimming**: the levels' water volumes (`DishonoredWaterVolume`): Corvo swims at the
   surface and dives along his view (jump rises, crouch sinks, sprint strokes faster;
   `StatePlayerMasterSwim`, `WaterSpeed`), the arms play the original swim strokes, currents
@@ -2239,7 +2276,12 @@ fields no longer show their stand-in "WW" behind the title.
   column of spray and foam) over it while it's within `m_fMaxDistanceBelowWaterSurface` (15 m)
   of the surface (our reading of the depth's use), and sounds muffled
   (`m_pBelowWaterSurfaceSound`, `Snd_Grenade_Expl_Underwater`). Before, it burst in a fireball
-  under the water with the open-air blast.
+  under the water with the open-air blast. A grenade there has a blast of its own
+  (`m_pUnderwaterExplosionTweaks`): 5 m wide, in full to 1.5 m, 25 damage, with
+  `Ps_Grenade_UndWater_Expl` where it goes off.
+- **A blast is heard as one** (`m_AINoiseLoudness`, 0x00A0A4A8, decoded for this rewrite): a danger to
+  all within 60 m (`EAINoiseLoudness4`), 30 m for a whiskey bottle's or one under water. Before, every
+  blast was a passing threat to those within 25 m.
 - **Characters warn Corvo before turning on him for a blow** (the brain's `m_pReactionTweaks`,
   `DisTweaks_AIBrain_Reaction`: `m_Response_HurtByPlayerAlly` for one of his side,
   `m_Response_HurtByPlayerNeutral` for the others; each `TweakAIResponse`'s fields over the class
@@ -2300,7 +2342,9 @@ fields no longer show their stand-in "WW" behind the title.
   (`DisSeqAct_RiverKrustSpitAtTarget`) play too.
 - **Hagfish**: the fish (`DisFish`) roam the water around their place; a swimmer near them is
   set upon and bitten (`m_DamagePerHit` by difficulty, at most every `m_fMinTimeBetweenBites`),
-  bodies in the water are eaten, and a blade, bolt, bullet or blast kills one, with the blade's
+  bodies in the water are eaten, in clouds of blood (their eating clip's
+  `DisNotify_PlayRatBiteEffect`, `Underwater_Blood_01` from the mouth; before, none showed), and a
+  blade, bolt, bullet or blast kills one, with the blade's
   flesh sound (`Snd_Imp_Sword_on_Body_cue_ak`; before, a name no bank holds, so it died
   silently). (A thrown grenade's whoosh is its throw clip's own, `Gadgets_Grenade_Deploy`'s
   `Snd_P_Bash_Light_cue_ak`; the `Snd_Grenade_Throw` the throws also posted is no event of the
@@ -2694,7 +2738,9 @@ fields no longer show their stand-in "WW" behind the title.
   Corvo they bark at him (their `DisTweaks_Item_WolfhoundBark`'s `DisTweaks_WHBark`, a taunt of
   theirs: one of `Attack_IdleBark01`-`04`, each with its `Snd_Wolfhound_Bark`), standing for it;
   with him out of their reach, above them or below, they keep where they can bark at him, just
-  past its least reach (our reading of `DisNavMeshGoal_WolfhoundBarkPosition`).
+  past its least reach (our reading of `DisNavMeshGoal_WolfhoundBarkPosition`). Each of those barks
+  is a cry for help heard 30 m off (their clips' `DisNotify_MakeAINoise`), so a hound barking up at
+  him on a ledge brings the guards; before, only its bared teeth told them.
 - **Rats underfoot** (`DisBehaviorRatStomp`, `DisTweaks_NPCStomp` 2.5 m): people stamp on the rats that come near (their `..StompRat` clips and "rat" attack bark), killing those still under the heel. A rat killed (stamped on, cut down, blown up) dies with its clip (`Death1`, `Death2`) where it fell and lies there 20 s (our reading) before it is gone. A guard set upon by a swarm calls for help (a rat-swarm noise, `m_SwarmCallForHelpLoudness` 20 m, at most once a second, as roshan's r614/blink research decoded it): others of its side within earshot that fight rats (`DisBehaviorCombatRatSwarm`: guards, thugs, Overseers, whose brains commit at once) come to the rat on it and stamp, until the swarm leaves it be; a fight with Corvo outranks it.
 - **Rats come for the bodies left lying** (`DisRatSwarmGlobalManager`, `Twk_RatSwarmGlobalManager`;
   its tick and what it calls decoded for this rewrite, after roshan's r614/blink notes of it): while
@@ -2721,7 +2767,9 @@ fields no longer show their stand-in "WW" behind the title.
   A musical Overseer fighting Corvo plays the protective tune, and so do the
   levels' tune sources (`DisProtectionTuneSource`): within 6 m the world sways, within 4 m
   Corvo's powers fail (`DisTweaks_Tune_Protection` radii and sounds, cooked from the music
-  box's `DisTweaks_NPCTune_Protection`). Within the disorient radius the world takes on the
+  box's `DisTweaks_NPCTune_Protection`). They fail as well, without a sound, in a
+  `DisDLC07MagicSuppressionVolume`, asked with the tunes (0x00BD7390, decoded for this rewrite): one
+  in The Brigmore Witches' Coldridge (the Draper ship's has no shape). Within the disorient radius the world takes on the
   tune's grade (the `MusicalOverseer` screen effect: Corvo's `m_MusicalEffectUberParameters`, which
   his `Twk_Pawn_Corvo_Release` leaves to its fallback `Twk_Pawn_Corvo` (`m_FallbackChainCooked`):
   a blue cast at half opacity, half greyed, exposure 1.25, gamma 1.5, film grain 10), in at
@@ -2885,6 +2933,19 @@ fields no longer show their stand-in "WW" behind the title.
   distribution object being stripped), or while it is near when it has none, as long as the spot
   lies within 90 degrees of its way; the scripts hear `Distracted Looked At start`. Before, none
   looked. `DH_DISTRACT_LOOK` makes every passer-by look (tests).
+  A distractor draws only the kinds of characters it names (`m_DistractablePawnTweaks`, 293), never
+  those it leaves out (`m_NonDistractablePawnTweaks`, 364), by their pawn tweak or one it falls back
+  on; one that asks for it (`m_bRequireLOS`, 724 of 1,745) only someone who can see it; and no one
+  while another is at it or on the way. Those still about it are tried again every
+  `m_fDistractionPulseTime` (5 s for most; 1,054 have one), not only as they come within its range.
+  Its wait runs from the scene's end as from its start, and whoever has stopped or looked is let be
+  for `m_fDistractionCooldownTime` (5 s), as roshan's r614/blink research decoded the component's
+  tick (0x00B842F0) and roll (0x00B83BB0). Before, a hound's or an Overseer's spot drew the maids,
+  guards were drawn through walls, and one who had walked up while it waited never got his turn. Who
+  stops goes right to the spot (the go-to's exact placement): walking there he stopped short with
+  his stop's clip, up to a metre off, and was never taken to have come; in Tower Return's halls 13
+  of 23 stood about for 10 s and went on without their scene (now 22 of 25 play it, the rest having
+  a long way round to walk).
 - **Keyholes**: a shut door whose mesh has a keyhole (`KeyHole` socket) shows "Hold [Use]
   Keyhole": a tap opens the door, a hold puts Corvo's eye to the keyhole (the view from the
   far side through the HUD movie's keyhole shape, at `m_fKeyHoleFOV`, the look free (the keyhole
@@ -2998,6 +3059,18 @@ fields no longer show their stand-in "WW" behind the title.
     wakes and spray, the trains' sparks, the drawbridge's dust, the gulls about the menu's whaler), as
     do those the scenes move themselves. Before, they stayed where the level put them; and one carried
     (a cigarette's smoke) was drawn from there too, its particles as far off as it had been carried.
+  - An effect's meshes take each particle's colour and alpha (`MeshEmitterVertexColor`, which UE3 gives
+    a mesh particle's material: 217 of them read it, on every map): the lamps' halos and the cones of
+    light under them, the watch towers' beams, Windblast's rings, Blink's swirls, Possession's tentacles,
+    Dark Vision's sounds, the leaves. Before, all were drawn white and whole: a halo of a fifth was drawn
+    five times as bright, and none faded.
+  - One mesh is drawn with each of the materials its effects have for it. Before, by the last of them
+    alone: 81 lamps' halos share one plane (`light_plane`), and on each map all of them shone with the
+    colour of one.
+  - An effect whose material another mesh has too draws its own mesh. Before, only the first mesh
+    of each material was drawn: 183 of the effects' parts were never seen, among them the spring razor's
+    blades, the guts, bones, skull and jaw left of a body the rats or a razor tore, what an arc pylon
+    burns off, a broken bolt's halves, the bottles' shards and Windblast's wave over the ground.
   - Spray thrown from a half sphere or a cylinder (`Positive_Z`, `Negative_Z`..., `HeightAxis`,
     `SurfaceOnly`, `RadialVelocity`) keeps to its side; what may strike something does only after its
     time (`DelayAmount`), slows its spin (`DampingFactorRotation`) and may count the floors alone
@@ -3461,6 +3534,14 @@ fields no longer show their stand-in "WW" behind the title.
   ("ThugsSecondPush"). A time limit is 30 s where unset and shared by all who speak the tree
   (`m_bApplyGlobally`, but for 19), and counts only once something is said; before, it was none and
   each speaker's own.
+- **A conversation asks whether its speakers are free**: it starts with none of them as it can't
+  have them (`DisConv_MeSpeaker`, `DisConv_OneShotSpeaker`: `m_bNotWhileInCombat` 164,
+  `m_bNotWhileFearful` 129, `m_bNotWhileSuspicious` 11), and takes one from another conversation only
+  if it ranks higher (`m_Priority`: low, medium, high, not to be interrupted), which then ends, as
+  roshan's r614/blink research decoded the speakers' availability (0x00C9D1F0). One that asks for it
+  (`m_bMakeOtherDialogQuiet`, 290) quiets all other talk from wherever it is heard, not only close
+  by. Before, a script's next line cut off whatever its speaker was in the middle of saying, a
+  character spoke in two conversations at once, and a man fighting for his life chatted.
 - **Each line from who says it**: a conversation's lines are said by the speaker its slot names
   (`DisConversation.m_Speakers`: the tree's own, the one who set it off, the player, or a one-shot's
   `m_OtherSpeakers` by `m_iOneShotSpeaker`), from where that one stands, its mouth moving, in its
@@ -3478,6 +3559,11 @@ fields no longer show their stand-in "WW" behind the title.
 - **The scripts can't hurt the dead**: `SeqAct_ModifyHealth` tells a character's damage events only
   while it has health left (as UE3's `Pawn.TakeDamage`). Billie Lurk's end in high chaos is dealt by
   her own damage event, which before set itself off some ten thousand times in a frame.
+- **What the scripts keep alive, their own blows do too**: a minimum the scripts set
+  (`DisSeqAct_LimitPawnMinHealth`) holds from the moment they set it. The Overseers' back yard, their
+  kennel and Dunwall Tower on his return each have a hound asleep that is kept from dying and then
+  hurt for more than it has. Before, the limit was a frame behind the blow, and all three lay dead
+  from the start.
 - **Spawns are told after the start-up**: the scripts' queued work is done before
   `DisSeqEvent_Spawned` is raised. Before, the prisoner's `SeqAct_Teleport` ran before her cell was
   picked, and she stayed at her spawner whichever cell it was.
@@ -3706,8 +3792,9 @@ fields no longer show their stand-in "WW" behind the title.
   water mirrored from the wrong height. `DH_REFLECT_LOG`.
 - **Physics bursts** (`RB_RadialImpulseActor`, set off by the scripts' `SeqAct_Toggle`) throw
   the loose props in reach outward (`ImpulseRadius`, `ImpulseStrength`, falloff); thrown props
-  hurt whom they strike (their tweak's `m_Damage`, `DisDamageType_Impact`) unless the scripts
-  spare them (`DisSeqAct_NPCIgnoreRBDamages`); spring razors' shrapnel counts as their own
+  hurt whom they strike (their tweak's `m_Damage`, `DisDamageType_Impact`), going faster than
+  their tweak has them hurt (`m_fMinSpeedToCauseDamage`: 2.5 m/s by the class, 50 for 38 that never
+  do), unless the scripts spare them (`DisSeqAct_NPCIgnoreRBDamages`); spring razors' shrapnel counts as their own
   damage type. Pushes along a line (`RB_LineImpulseActor`, now cooked: `ImpulseStrength`,
   `ImpulseRange`, `bStopAtFirstHit`, along the actor's facing) throw what lies on it within its
   reach, the nearest alone where it stops at the first. The Oil Drop trial's 34 of them throw
@@ -4158,10 +4245,14 @@ against the install's own data where it carries them, then implemented independe
   `PossesTarget_Human_01` at the chest, a rat's `PossesTarget_Rats_01`). Let go on a host he goes
   in (`_OutUU`); on none the aim ends. `[F] Cancel Possess` (`m_InteractionTexts[24]`) gives it
   up with `m_pCancelSoundEvent` and `_Cancel`, and the power waits `m_fCancelCooldown` (1 s).
-  Inside someone, Corvo may use only doors and the like, as the host's possessable tweak allows
-  (`m_bCanUseUsablesWhilePossessed`: a person's `Twk_Possessable_BaseNPC`, no animal's): nothing is
-  picked up or planted, no body lifted, and a rat or hound uses nothing at all. Before, a possessed
-  rat could open doors and take what it looked at.
+  Inside someone, Corvo uses what the host's possessable tweak allows
+  (`m_bCanUseUsablesWhilePossessed`: a person's `Twk_Possessable_BaseNPC`, no animal's): doors,
+  levers, lockers and panels, but for the 98 that say otherwise (`m_bUsableWhilePossessing` off: the
+  ways out to other maps, Tower Return's audiograph panel), and he takes what lies about, for Corvo
+  (a pickup's user is a possessed pawn's own player, 0x00A2AFE0), but a rune: "(cannot pick up Runes
+  during Possession)" (`m_bNotUsableWhilePossessing`, 0x00C27850, both decoded for this rewrite). No
+  pocket is picked, nothing planted, no body lifted, and a rat or hound uses nothing at all. Before,
+  a possessed person opened doors and could do nothing else.
   The aim settled on someone he may not take (the scripts forbid it: Slackjaw, the bridge's
   guards; or a story character they don't allow), the possessable's
   `m_DisallowPossessionMessage` stays up while the aim does ("This target cannot be possessed right
@@ -4170,6 +4261,17 @@ against the install's own data where it carries them, then implemented independe
   `Possession_HandCast_01`, at `m_HandCastParticleAttachSocket`, `LeftHand_PowerCastA`), put out
   as the aim ends, and not shown while he swims or hangs on a chain (the component's tick,
   0x00BF37E0, keeps it on in the aim's state unless the pawn's physics is swimming or ladder).
+- **A shot's blast.** Everyone close before Corvo's pistol as it goes off is hurt, not only the one
+  his ball strikes (`DishonoredDamageType_BulletBlast`): 15 (`m_fSpreadDamage`) to each within 9 m
+  (`m_fCloseRange`) of a point 2 m behind the muzzle (`m_fSpreadDistanceFromBullet`) and 22.5 degrees
+  of his aim (`m_fSpreadAngle`), in plain sight, knocked down as by a ball; an explosive bullet's, 5
+  within 3 m (found by roshan's r614/blink research, 0x00C36E50, decoded for this rewrite). Before, a
+  shot into three guards at arm's length hurt one.
+- **Coming down on someone.** Corvo landing on a character without striking staggers it, or knocks
+  it down where he falls at 13 m/s or more (`m_fMinCrushKnockdownSpeed`), unharmed, and it turns on
+  him (`DisDamageType_CrushPush`, `_CrushKnockdown`, 0x00B57AF0, decoded for this rewrite); he is
+  thrown off it, up and aside, as the engine's `JumpOffPawn` has it. Before, he stood on its head and
+  it never noticed.
 - **Melee timing.** A blow lands where the original's zone handler opens the damage: in the last
   `m_fDamageZoneMaxTime` of its clip's `DishonoredNotify_AttackZone`. That is 0.29 s into Corvo's
   swing (blink measured 0.30–0.35 s).

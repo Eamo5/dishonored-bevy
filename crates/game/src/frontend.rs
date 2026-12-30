@@ -6,7 +6,9 @@
 //! (`$TitleFont` 25, #e3f2d6) with its lines 10 out (`_offsetLineX`/`Y`) and the band as wide as
 //! the buttons less 10; the one under the pointer (or chosen with the keys) plays `over`
 //! grown to 110% and 5 lower (`_btnOverProps`, Back.easeOut 0.25 s; out Strong.easeOut
-//! 0.15 s). The menu's logic stays `menu.rs`'s; its buttons' hit areas are `MenuItem`s.
+//! 0.15 s). The downloadable content has a button of its own at the left (`DLC_Button`: X). How
+//! they come and go is `menuopen`'s. The menu's logic stays `menu.rs`'s; its buttons' hit areas
+//! are `MenuItem`s.
 
 use crate::flash::{concat, Clip, FlashClip, Mat, MovieTimelines};
 use crate::menu::{Menu, MenuItem};
@@ -19,7 +21,7 @@ pub struct FrontendPlugin;
 
 impl Plugin for FrontendPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Frontend>().add_systems(Update, (build, layout, new_game_help).chain().after(crate::menu::MenuSet).run_if(in_state(GameState::InGame)));
+        app.init_resource::<Frontend>().add_systems(Update, (build, layout, new_game_help, dlc_button, crate::menuopen::leave).chain().after(crate::menu::MenuSet).run_if(in_state(GameState::InGame)));
     }
 }
 
@@ -41,6 +43,9 @@ const TEXT_HEIGHT: f32 = 30.0;
 const SIDE_LINE_H: f32 = 32.5;
 const UP_LINE_W: f32 = 194.5;
 const DOWN_LINE_W: f32 = 244.75;
+/// how far in from the band's right end the buttons stop (`_offsetOriginX`: 10 and a tenth of
+/// the stage's width)
+const ORIGIN_X: f32 = 10.0 + 0.1 * 1280.0;
 /// the band's backing width (`_bkgd_mc`, anchored at its right)
 const BAND_W: f32 = 444.8;
 /// the over backing's mask width (`_maskBkgdOver_mc`)
@@ -118,6 +123,9 @@ pub struct Frontend {
     /// the pause screen of a story pack's movie (`p_pauseMenu_DLC06`, `_DLC07`): drawn the other
     /// way about, Daud on the right, the list right-aligned at `_menu_mc`
     mirrored: bool,
+    /// the main menu's opening yet to play, and whether it was closed before (`menuopen`)
+    steps: Vec<crate::menuopen::Step>,
+    again: bool,
 }
 
 /// A story pack's pause list items (`p_pauseMenu_DLC06_item`: their brushes mirrored, their
@@ -193,19 +201,51 @@ fn build(
     mut timelines: ResMut<MovieTimelines>,
     fonts: Res<UiFonts>,
     data: Res<crate::gamedata::Data>,
-    roots: Query<Entity, With<FrontRoot>>,
+    roots: Query<(Entity, Option<&Children>), With<FrontRoot>>,
     stats: Res<crate::gameplay::PlayerStats>,
+    mut parts: Query<(Option<&mut FlashClip>, Option<&TextColor>, Has<MenuItem>)>,
 ) {
     let want = wanted(&menu);
     if want == fe.shown {
         return;
     }
-    for e in &roots {
-        commands.entity(e).try_despawn();
+    let of = |w: &Option<(Screen, Vec<String>)>| w.as_ref().map(|w| w.0);
+    let (was, now) = (of(&fe.shown), of(&want));
+    for (e, children) in &roots {
+        // (one of the main menu's screens gives way to another: it goes as its `Close` has it)
+        let secs = match was {
+            Some(Screen::Start | Screen::NewGame) => 0.25,
+            Some(Screen::Main) if now != was => 0.35,
+            _ => 0.0,
+        };
+        if secs == 0.0 || !menu.in_main() {
+            commands.entity(e).try_despawn();
+            continue;
+        }
+        let sink = if was == Some(Screen::Main) { 50.0 } else { 0.0 };
+        commands.entity(e).remove::<FrontRoot>().insert(crate::menuopen::Leaving { t: 0.0, secs, sink });
+        for c in children.into_iter().flat_map(|c| c.iter()) {
+            let Ok((fc, col, hit)) = parts.get_mut(c) else { continue };
+            if hit {
+                commands.entity(c).try_despawn();
+                continue;
+            }
+            let alpha = fc.as_ref().map(|f| f.alpha).or(col.map(|c| c.0.alpha())).unwrap_or(1.0);
+            if let Some(mut fc) = fc {
+                if was == Some(Screen::Main) {
+                    crate::menuopen::close(&mut fc);
+                }
+            }
+            commands.entity(c).remove::<(MainClip, BtnClip, BtnText, PressText, DescText, TitleText)>().insert(crate::menuopen::LeavingPart(alpha));
+        }
     }
     fe.root = None;
     fe.shown = want.clone();
-    fe.t = 0.0;
+    // (the main menu drawn anew with other buttons: open already)
+    if now != Some(Screen::Main) || was != now {
+        fe.t = 0.0;
+    }
+    fe.steps.clear();
     let Some((screen, items)) = want else { return };
     let Some(tl) = timelines.get(MOVIE) else { return };
     let title: bevy::text::FontSource = fonts.title.clone().into();
@@ -216,8 +256,11 @@ fn build(
     let node = || Node { position_type: PositionType::Absolute, ..default() };
     match screen {
         Screen::Start => {
+            fe.again = false;
             if let Some(c) = Clip::export(&tl, "m_StartScreen") {
-                commands.spawn((MainClip, FlashClip::new(MOVIE, tl.clone(), c).real(), node(), Pickable::IGNORE, ChildOf(root)));
+                let mut fc = FlashClip::new(MOVIE, tl.clone(), c).real();
+                fe.steps = crate::menuopen::start(&mut fc);
+                commands.spawn((MainClip, fc, node(), Pickable::IGNORE, ChildOf(root)));
             }
             let press = data.text("DisGFxMoviePlayerMainMenu_Texts", "t_PressAnyKey");
             let press = if press.is_empty() { "PRESS ANY KEY".to_string() } else { press };
@@ -226,9 +269,16 @@ fn build(
         Screen::Main => {
             if let Some(c) = Clip::export(&tl, "m_MainMenu") {
                 let mut fc = FlashClip::new(MOVIE, tl.clone(), c).real();
-                // (no DLC on this platform)
+                // (drawn by `dlc_button`)
                 fc.set_visible("_DLCButton_mc", false);
-                commands.spawn((MainClip, fc, node(), Pickable::IGNORE, ChildOf(root)));
+                if fe.t == 0.0 {
+                    fe.steps = crate::menuopen::main_menu(&mut fc);
+                }
+                let blades = crate::animbg::AnimatedBlades::new(&fc, "_blades_mc._blades_mc");
+                let mut e = commands.spawn((MainClip, fc, node(), Pickable::IGNORE, ChildOf(root)));
+                if let Some(b) = blades {
+                    e.insert(b);
+                }
             }
             for (i, label) in items.iter().enumerate() {
                 if let Some(c) = Clip::export(&tl, "m_MainMenu_btn_") {
@@ -580,6 +630,68 @@ fn new_game_help(
     crate::helpbar::spawn(&mut commands, root, lib, s, off + crate::helpbar::END * s, &entries, &mut ui, &mut images, !opening);
 }
 
+/// The downloadable content's button at the left of the main menu (`DLC_Button`: `_bkgd_mc` 60
+/// wider than its key and words), shown once the bar is open (`SetDLCButton`): its root, its
+/// brush, its words' clip.
+#[derive(Component)]
+struct DlcButton;
+#[derive(Component)]
+struct DlcBrush(Entity);
+
+/// its brush's left end and its middle, from the main menu's
+const DLC_AT: Vec2 = Vec2::new(-433.0, 291.8);
+
+#[allow(clippy::too_many_arguments)]
+fn dlc_button(
+    mut commands: Commands,
+    menu: Res<Menu>,
+    fe: Res<Frontend>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    mut timelines: ResMut<MovieTimelines>,
+    data: Res<crate::gamedata::Data>,
+    up: Query<Entity, With<DlcButton>>,
+    mut brushes: Query<(&DlcBrush, &mut FlashClip)>,
+    over: Query<(&Interaction, &crate::helpbar::HelpButton), Changed<Interaction>>,
+    mut shown: Local<Option<(UVec2, bool)>>,
+) {
+    for (i, h) in &over {
+        for (b, mut fc) in &mut brushes {
+            if h.bar() == b.0 {
+                fc.goto("", if *i == Interaction::None { "out" } else { "over" }, true);
+            }
+        }
+    }
+    let Ok(w) = window.single() else { return };
+    let there = menu.has_dlc() && matches!(fe.shown, Some((Screen::Main, _))) && fe.t >= crate::menuopen::BAR_OPEN;
+    let key = there.then(|| (UVec2::new(w.width() as u32, w.height() as u32), crate::pad::using()));
+    if key == *shown {
+        return;
+    }
+    let opening = shown.is_none();
+    *shown = key;
+    for e in &up {
+        commands.entity(e).try_despawn();
+    }
+    let (Some(_), Some(tl), Some(lib)) = (key, timelines.get(MOVIE), timelines.get("lib")) else { return };
+    let Some(brush) = Clip::export(&tl, "m_DLC_button") else { return };
+    let (s, off) = stage(w);
+    let root = commands.spawn((DlcButton, Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), ..default() }, GlobalZIndex(51), Pickable::IGNORE, DespawnOnExit(GameState::InGame))).id();
+    let entry = crate::helpbar::Entry::new(crate::helpbar::Btn::X, data.text("DisGFxMoviePlayerMainMenu_Texts", "t_DownloadableContent_Caps"));
+    let left = off + (MAIN_AT + DLC_AT) * s;
+    let Some((words, wide)) = crate::helpbar::spawn_alone(&mut commands, root, lib, s, left + Vec2::new(30.0 * s, 0.0), &entry, !opening) else { return };
+    let mut fc = FlashClip::new(MOVIE, tl, brush).real();
+    fc.scale = s;
+    if let (Some(size), Some(p)) = (fc.size("_bkgd_mc.mc"), fc.props("_bkgd_mc.mc")) {
+        fc.set("_bkgd_mc.mc", crate::flash::PropsTo::default().xscale(p.xscale * (wide + 60.0) / size.x.max(1.0)));
+    }
+    if opening {
+        fc.set("", crate::flash::PropsTo::default().scale(1.5).alpha(0.0));
+        fc.tween("", crate::flash::PropsTo::default().scale(1.0).alpha(1.0), 0.25, crate::flash::Ease::StrongOut);
+    }
+    let mid = left + Vec2::new((wide + 60.0) * 0.5 * s, 0.0);
+    commands.spawn((DlcBrush(words), fc, Node { position_type: PositionType::Absolute, left: Val::Px(mid.x), top: Val::Px(mid.y), ..default() }, ZIndex(-1), Pickable::IGNORE, ChildOf(root)));
+}
+
 /// Back.easeOut and Strong.easeOut (as Flash's tweens).
 fn back_out(k: f32) -> f32 {
     let s = 1.70158;
@@ -601,7 +713,7 @@ fn layout(
     mut btns: BtnQuery,
     mut texts: TextQuery,
     mut hits: HitQuery,
-    mut press: Query<(&mut TextFont, &mut Node, &ComputedNode), (With<PressText>, Without<MainClip>, Without<BtnClip>, Without<BtnText>, Without<MenuItem>, Without<DescText>)>,
+    mut press: Query<(&mut TextFont, &mut Node, &ComputedNode, &mut TextColor), (With<PressText>, Without<MainClip>, Without<BtnClip>, Without<BtnText>, Without<MenuItem>, Without<DescText>, Without<TitleText>)>,
     (mut desc, data): (DescQuery, Res<crate::gamedata::Data>),
     mut title: TitleQuery,
     mut boxes: Query<&mut Node, (With<ClipBox>, Without<MainClip>, Without<BtnClip>, Without<BtnText>, Without<MenuItem>, Without<PressText>, Without<DescText>, Without<TitleText>)>,
@@ -612,14 +724,35 @@ fn layout(
     let dt = time.delta_secs();
     fe.t += dt;
     // the open: everything fades in (and the bar slides in from the right) over 0.35 s
-    let open = strong_out((fe.t / 0.35).min(1.0));
-    let at = if screen == Screen::Main { MAIN_AT } else { START_AT };
+    // (the title screen's over 0.45 s; the main menu's parts each their own way: `menuopen`)
+    let mut open = strong_out((fe.t / 0.35).min(1.0));
+    let mut at = START_AT;
+    let mut tilt = Vec2::ZERO;
+    if screen == Screen::Start {
+        open = strong_out((fe.t / 0.45).min(1.0));
+    }
+    if screen == Screen::Main {
+        let (turn, low) = crate::menuopen::sway(fe.t, fe.again);
+        tilt = turn;
+        at = MAIN_AT + Vec2::new(0.0, low);
+        open = strong_out(((fe.t - crate::menuopen::BAR_AT) / 0.35).clamp(0.0, 1.0));
+    }
     for (mut fc, mut n) in &mut main {
         let p = off + at * s;
         n.left = Val::Px(p.x);
         n.top = Val::Px(p.y);
         fc.scale = s;
-        fc.alpha = open;
+        fc.tilt = tilt;
+        fc.alpha = if screen == Screen::Main { 1.0 } else { open };
+        let t = fe.t;
+        crate::menuopen::run(&mut fe.steps, t, &mut fc);
+        // (the bar open: the compass turns on)
+        if screen == Screen::Main && t >= crate::menuopen::BAR_OPEN {
+            fe.again = true;
+            if fc.label("_compass_mc") == Some("default") {
+                fc.goto("_compass_mc", "loop", true);
+            }
+        }
     }
     if screen == Screen::Pause || screen == Screen::GameOver {
         // (a story pack's, mirrored: the mask's span across the list's middle, from its own
@@ -665,7 +798,9 @@ fn layout(
         return;
     }
     if screen == Screen::Start {
-        for (mut f, mut n, cn) in &mut press {
+        let words = strong_out((fe.t / 0.25).min(1.0)) * open;
+        for (mut f, mut n, cn, mut col) in &mut press {
+            col.0 = TEXT_COLOR.with_alpha(words);
             let fs = bevy::text::FontSize::Px(TEXT_SIZE * s);
             if f.font_size != fs {
                 f.font_size = fs;
@@ -679,7 +814,13 @@ fn layout(
     }
     // the band: the main clip's `_menu_mc` placement, on the stage
     let band_local = main.iter().next().and_then(|(fc, _)| fc.clip.placed("_menu_mc")).map(|(m, _)| m).unwrap_or([0.9494171, 0.03314209, -0.03314209, 0.9494171, 640.35, 237.2]);
-    let band = concat(&translate(MAIN_AT.x, MAIN_AT.y), &band_local);
+    let band = concat(&translate(at.x, at.y), &band_local);
+    // (its things turned with the whole menu: where a point of the stage is seen, and how much
+    // nearer)
+    let seen = |p: Vec2| -> (Vec2, f32) {
+        let (q, change) = crate::flash::tilt_point(p - at, tilt, 1.0);
+        (at + q, change.determinant().abs().sqrt())
+    };
     let band_scale = (band[0] * band[0] + band[1] * band[1]).sqrt();
     let angle = band[1].atan2(band[0]);
     // the labels' widths (stage units), once laid out
@@ -698,17 +839,30 @@ fn layout(
     let bw: Vec<f32> = widths.iter().map(|w| w + LINE_EXTRA).collect();
     let total: f32 = bw.iter().sum();
     let mut centers = Vec::with_capacity(bw.len());
-    let mut x = -total;
+    let mut x = -total - ORIGIN_X;
     for b in &bw {
         centers.push(x + b * 0.5);
         x += b;
     }
     // the slide in from the right
     let slide = (1.0 - open) * (total + 150.0);
-    // the backing as wide as the buttons, less 10
+    // the backing as wide as the buttons and that, less 10
     for (mut fc, _) in &mut main {
-        if let Some((m, _)) = fc.clip.child_mut("_menu_mc").and_then(|c| c.placed_mut("_bkgd_mc")) {
-            m[0] = ((total - 10.0) / BAND_W).max(0.05);
+        // (in from 250 to the right, its lines from 250%, over 0.25 s)
+        let k = strong_out(((fe.t - crate::menuopen::BAR_AT) / 0.25).clamp(0.0, 1.0));
+        if let Some(menu) = fc.clip.child_mut("_menu_mc") {
+            if let Some((m, cx)) = menu.placed_mut("_bkgd_mc") {
+                m[0] = ((total + ORIGIN_X - 10.0) / BAND_W).max(0.05);
+                m[4] = 250.0 * (1.0 - k);
+                cx[3] = k;
+            }
+            for line in ["_lineUp_mc", "_lineDown_mc"] {
+                if let Some((m, cx)) = menu.placed_mut(line) {
+                    let size = 2.5 - 1.5 * k;
+                    (m[0], m[3]) = (size, size);
+                    cx[3] = if k > 0.0 { 1.0 } else { 0.0 };
+                }
+            }
         }
     }
     // over: the pointer's, else the keys' choice
@@ -727,16 +881,19 @@ fn layout(
         let Some(&c) = centers.get(b.0) else { continue };
         let (k, on) = over.get(b.0).copied().unwrap_or((0.0, false));
         let e = if on { back_out(k) } else { strong_out(k) };
-        let grow = 1.0 + 0.1 * e;
+        // (landing as the bar opens; nearer over: `_z` -650)
+        let (land, shown) = crate::menuopen::button(fe.t, b.0);
+        let grow = (1.0 + 0.1 * e) * (1.0 + (crate::flash::depth_scale(-650.0) - 1.0) * e) * land;
         let local = [grow, 0.0, 0.0, grow, c + slide, 5.0 * e];
         let m = concat(&band, &local);
+        let (at, near) = seen(Vec2::new(m[4], m[5]));
         // the clip's own matrix carries the band's turn and the button's growth
-        fc.m = [m[0], m[1], m[2], m[3], 0.0, 0.0];
-        let p = off + Vec2::new(m[4], m[5]) * s;
+        fc.m = [m[0] * near, m[1] * near, m[2] * near, m[3] * near, 0.0, 0.0];
+        let p = off + at * s;
         n.left = Val::Px(p.x);
         n.top = Val::Px(p.y);
         fc.scale = s;
-        fc.alpha = if ready { open } else { 0.0 };
+        fc.alpha = if ready { open * shown } else { 0.0 };
         // its lines about its label
         let wd = widths.get(b.0).copied().unwrap_or(0.0);
         if let Some((m, _)) = fc.clip.placed_mut("_leftLine_mc") {
@@ -777,7 +934,8 @@ fn layout(
         let Some(&c) = centers.get(t.0) else { continue };
         let (k, on) = over.get(t.0).copied().unwrap_or((0.0, false));
         let e = if on { back_out(k) } else { strong_out(k) };
-        let grow = 1.0 + 0.1 * e;
+        let (land, shown) = crate::menuopen::button(fe.t, t.0);
+        let grow = (1.0 + 0.1 * e) * (1.0 + (crate::flash::depth_scale(-650.0) - 1.0) * e) * land;
         let fs = bevy::text::FontSize::Px(TEXT_SIZE * s * band_scale);
         if f.font_size != fs {
             f.font_size = fs;
@@ -785,18 +943,19 @@ fn layout(
         let size = cn.size() * cn.inverse_scale_factor();
         // (over: dark and a little higher, as the light backing comes up behind it)
         let ok = k.min(1.0);
-        let p = off + apply(&band, Vec2::new(c + slide, 5.0 * e - OVER_RISE * ok)) * s;
+        let (at, near) = seen(apply(&band, Vec2::new(c + slide, 5.0 * e - OVER_RISE * ok)));
+        let p = off + at * s;
         n.left = Val::Px(p.x - size.x * 0.5);
         n.top = Val::Px(p.y - size.y * 0.5);
         ut.rotation = Rot2::radians(angle);
-        ut.scale = Vec2::splat(grow);
+        ut.scale = Vec2::splat(grow * near);
         let mixed = TEXT_COLOR.mix(&OVER_COLOR, ok);
-        col.0 = mixed.with_alpha(if ready { open } else { 0.0 });
+        col.0 = mixed.with_alpha(if ready { open * shown } else { 0.0 });
     }
     for (h, _, mut n) in &mut hits {
         let Some(&c) = centers.get(h.0) else { continue };
         let bwid = bw.get(h.0).copied().unwrap_or(0.0) * s * band_scale;
-        let p = off + apply(&band, Vec2::new(c + slide, 0.0)) * s;
+        let p = off + seen(apply(&band, Vec2::new(c + slide, 0.0))).0 * s;
         let hgt = (TEXT_HEIGHT + 2.0 * LINE_OFFSET) * s * band_scale;
         n.left = Val::Px(p.x - bwid * 0.5);
         n.top = Val::Px(p.y - hgt * 0.5);

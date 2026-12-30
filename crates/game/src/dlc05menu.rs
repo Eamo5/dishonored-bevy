@@ -162,7 +162,7 @@ fn draw(
         if let Some(c) = Clip::export(&tl, "m_Vignette") {
             let mut fc = FlashClip::new(MOVIE, tl.clone(), c).real();
             fc.scale = s;
-            commands.spawn((fc, at(Vec2::new(640.0, 360.0)), ZIndex(3), Pickable::IGNORE, ChildOf(root)));
+            commands.spawn((crate::vignette::Vignette(MOVIE), fc, at(Vec2::new(640.0, 360.0)), ZIndex(3), Pickable::IGNORE, ChildOf(root)));
         }
         if code == 8 {
             // the home screen

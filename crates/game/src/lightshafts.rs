@@ -1,6 +1,6 @@
 //! UE3's light shafts (`LightComponent.bRenderLightShafts`: a few maps' sun, otherwise unlit,
 //! sends them): a half-size pass picks out the occlusion (near things against the far) and the
-//! bloom (the bright and far near the light's place on the screen), two radial blurs draw both
+//! bloom (the bright and far near the light's place on the screen), a radial blur draws both
 //! out towards the light, and the scene is darkened where the shafts are occluded and lit with
 //! the tinted bloom (`lightshafts.wgsl`, the original's shaders as disassembled). It runs on the
 //! scene colour before the depth of field and the colour grading, as the original renders its
@@ -74,7 +74,8 @@ fn update_shafts(
         shafts().find(|l| l.kind == dhcook::format::LightKind::Directional).or_else(|| shafts().next())
     });
     for (e, g, proj, cur) in &cams {
-        let (Some(light), Some(sh), true, Ok(w), Projection::Perspective(pp)) = (light, light.and_then(|l| l.shafts.as_ref()), settings.light_shafts, window.single(), proj) else {
+        let on = settings.light_shafts && std::env::var_os("DH_NO_SHAFTS").is_none();
+        let (Some(light), Some(sh), true, Ok(w), Projection::Perspective(pp)) = (light, light.and_then(|l| l.shafts.as_ref()), on, window.single(), proj) else {
             if cur.is_some() {
                 commands.entity(e).remove::<ArkShafts>();
             }
@@ -182,7 +183,7 @@ fn prepare_pipelines(mut pipelines: ResMut<ShaftPipelines>, pipeline_cache: Res<
     }
 }
 
-/// A view's two half-size buffers (the blur goes back and forth between them).
+/// A view's two half-size buffers (the blur goes from the one to the other).
 #[derive(Component)]
 pub(crate) struct ShaftTextures {
     a: CachedTexture,
@@ -246,11 +247,11 @@ pub(crate) fn draw_shafts(
         p.set_bind_group(0, &bg, &[]);
         p.draw(0..3, 0..1);
     };
-    // the occlusion and bloom, half-size; drawn out twice towards the light
+    // the occlusion and bloom, half-size; drawn out once towards the light (measured on the
+    // original's title screen: a second time and its boat and reeds are lost in the haze)
     pass("shafts downsample", down, target.main_texture_view(), b, a);
-    pass("shafts blur 1", blur, a, a, b);
-    pass("shafts blur 2", blur, b, b, a);
+    pass("shafts blur", blur, a, a, b);
     // onto the scene
     let post = target.post_process_write();
-    pass("shafts apply", apply, post.source, a, post.destination);
+    pass("shafts apply", apply, post.source, b, post.destination);
 }

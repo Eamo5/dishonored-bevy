@@ -62,7 +62,9 @@ impl FullscreenMaterial for ArkGrade {
 }
 
 /// The 256x16 colour LUT (RGBA8, blue slices side by side) for the level's settings, baked
-/// by evaluating the original LUT blender pixel shader at every texel.
+/// by evaluating the original LUT blender pixel shader at every texel: where D3D9 has it, its
+/// pixels' middles on the whole numbers (texel 0 black, texel 15 white: the shader takes 16/15
+/// of each).
 pub fn bake_lut(p: &PostProcess) -> Option<[UVec4; LUT_ENTRIES]> {
     let lib = crate::ue3mat::library()?;
     let code = lib.globals.get("FArkPpDofLutBlenderPS")?;
@@ -95,7 +97,7 @@ pub fn bake_lut(p: &PostProcess) -> Option<[UVec4; LUT_ENTRIES]> {
     let mut lut = [UVec4::ZERO; LUT_ENTRIES];
     for y in 0..16u32 {
         for x in 0..256u32 {
-            let uv = [(x as f32 + 0.5) / 256.0, (y as f32 + 0.5) / 16.0, 0.0, 0.0];
+            let uv = [x as f32 / 256.0, y as f32 / 16.0, 0.0, 0.0];
             let c = match dhcook::sm3::eval(&sh, &[uv], &consts) {
                 Ok(c) => c,
                 Err(e) => {
@@ -429,5 +431,23 @@ fn attach_grade(
 fn animate_grade(time: Res<Time>, mut grades: Query<&mut ArkGrade>) {
     for mut g in &mut grades {
         g.misc.x = time.elapsed_secs() % 1000.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With neutral settings the LUT gives a colour back as it is shown: greys grey, black
+    /// black, white white. (Needs the cooked shaders.)
+    #[test]
+    fn a_neutral_lut_keeps_greys_grey() {
+        let Some(lut) = bake_lut(&PostProcess::default()) else { return };
+        for i in 0..16u32 {
+            let k = (i * 256 + i * 16 + i) as usize;
+            let c = lut[k / 4][k % 4].to_le_bytes();
+            let want = (i as f32 / 15.0).powf(2.0 / 2.2) * 255.0;
+            assert!(c[..3].iter().all(|v| (*v as f32 - want).abs() < 2.5), "{i}: {c:?}, not {want}");
+        }
     }
 }

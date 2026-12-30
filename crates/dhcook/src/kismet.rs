@@ -850,12 +850,16 @@ fn dialog_tree(pkg: &Package, t: i32, voices: &HashMap<[u32; 4], Vec<String>>) -
             queue.push(h);
         }
     }
+    // (how each node ranks: the highest of the hooks that lead to it, which a line said outside a
+    // conversation goes by)
+    let mut ranks: Vec<u8> = Vec::new();
     let mut k = 0;
     while k < queue.len() && k < 4000 {
         let n = queue[k];
         k += 1;
         let cls = pkg.class_name(n);
         let p = read_props(pkg, n).unwrap_or_default();
+        ranks.push(if cls.starts_with("DisConv_Hook") || cls == "DisConv_DialogHook" { rank_of(&p, 1) } else { 0 });
         let links: Vec<i32> = struct_array(pkg, &p, "m_OutputLinks").iter().map(|l| l.object("m_pLink").unwrap_or(0)).collect();
         // conversations reached through links (characters' trees don't list theirs)
         for &l in &links {
@@ -978,6 +982,26 @@ fn dialog_tree(pkg: &Package, t: i32, voices: &HashMap<[u32; 4], Vec<String>>) -
                 .collect()
         };
         tree.nodes.push(KDialogNode { kind, outs });
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in 0..tree.nodes.len() {
+            for &o in &tree.nodes[i].outs {
+                if let Some(to) = usize::try_from(o).ok().filter(|o| *o < ranks.len() && ranks[*o] < ranks[i]) {
+                    ranks[to] = ranks[i];
+                    changed = true;
+                }
+            }
+        }
+    }
+    let lines: Vec<i32> = queue.iter().copied().take(tree.nodes.len()).collect();
+    for (i, n) in lines.into_iter().enumerate() {
+        if let KDialogNodeKind::Conversation(c) = tree.nodes[i].kind {
+            if matches!(pkg.class_name(n).as_str(), "DisConv_Blurb" | "DisConv_NonWord") {
+                tree.conversations[c as usize].rank = ranks[i].max(1);
+            }
+        }
     }
     // (and the conversations others go on as that the tree doesn't list)
     let mut k = 0;
@@ -1891,7 +1915,50 @@ fn conversation(pkg: &Package, conv: i32, cp: &Props, voices: &HashMap<[u32; 4],
         stop_for_notice: flag("m_bStopBlockingForAINotice", false),
         not_in_combat: flag("m_bNotWhenPlayerIsInCombat", false),
         partner: partner_tree(pkg, cp),
+        barred: barred_speakers(pkg, cp),
+        rank: rank_of(cp, 3),
+        slots: struct_array(pkg, cp, "m_Speakers")
+            .iter()
+            .filter_map(|s| s.object("m_pLinkedNode").filter(|o| *o > 0 && pkg.class_name(*o) == "DisConv_OneShotSpeaker"))
+            .filter_map(|n| read_props(pkg, n))
+            .filter(|p| !p.bool("m_bOptional").unwrap_or(false))
+            .filter_map(|p| p.int("m_iOneShotSpeaker").filter(|k| *k >= 0).map(|k| 3 + k))
+            .collect(),
+        quiets: flag("m_bMakeOtherDialogQuiet", false),
     }
+}
+
+/// How a conversation or a hook ranks (`m_Priority`; unset, its class's: high, low).
+fn rank_of(p: &Props, unset: u8) -> u8 {
+    match p.name("m_Priority") {
+        Some("NOT_IN_A_CONV") => 0,
+        Some("LOW_PRIORITY_CONV") => 1,
+        Some("MEDIUM_PRIORITY_CONV") => 2,
+        Some("HIGH_PRIORITY_CONV") => 3,
+        Some("NOT_INTERRUPTABLE_CONV") => 4,
+        _ => unset,
+    }
+}
+
+/// The speakers a conversation can't start with as they are (their nodes' `m_bNotWhileInCombat`,
+/// `m_bNotWhileSuspicious`, `m_bNotWhileFearful`), but for those it can do without (`m_bOptional`).
+fn barred_speakers(pkg: &Package, cp: &Props) -> Vec<(i32, u8)> {
+    struct_array(pkg, cp, "m_Speakers")
+        .iter()
+        .filter_map(|s| {
+            let n = s.object("m_pLinkedNode").filter(|o| *o > 0)?;
+            let p = read_props(pkg, n)?;
+            let flag = |k: &str| p.bool(k).unwrap_or(false);
+            let when = flag("m_bNotWhileInCombat") as u8 | (flag("m_bNotWhileSuspicious") as u8) << 1 | (flag("m_bNotWhileFearful") as u8) << 2;
+            let slot = match pkg.class_name(n).as_str() {
+                "DisConv_MeSpeaker" => 0,
+                "DisConv_InitiatorSpeaker" => 1,
+                "DisConv_OneShotSpeaker" => 3 + p.int("m_iOneShotSpeaker").filter(|k| *k >= 0)?,
+                _ => return None,
+            };
+            (when != 0 && !flag("m_bOptional")).then_some((slot, when))
+        })
+        .collect()
 }
 
 /// How long a time limit is where the data leaves it (s: `Default__DisConv_TimeLimit`).

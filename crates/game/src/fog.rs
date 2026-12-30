@@ -132,6 +132,18 @@ fn spawn_fog(mut commands: Commands, cams: Query<Entity, With<PlayerCamera>>, mu
     commands.entity(cam).add_child(pass);
 }
 
+/// How much of its opacity a layer keeps with the eye at that height: one with a transition
+/// (`bCustomTransition`) thins over its last stretch below its top, and is gone above it (decoded
+/// from the original's fog pass, 0x00836D10 and 0x0081C940, for this rewrite).
+fn thinned(l: &FogLayer, eye: f32) -> f32 {
+    let top = l.max_height.max(l.min_height) - eye;
+    match l.fade {
+        Some(_) if top <= 0.0 => 0.0,
+        Some(over) if over > top => top / over,
+        _ => 1.0,
+    }
+}
+
 fn gpu_layer(l: &FogLayer) -> GpuLayer {
     GpuLayer {
         color: Vec3::from(l.color).extend(l.opacity),
@@ -209,6 +221,7 @@ fn update_fog(
                 chosen.extend(tuned.iter().enumerate().filter(|(i, l)| l.interior && live(*i, l)).map(|(_, l)| l));
             }
             chosen.extend(tuned.iter().enumerate().filter(|(i, l)| !l.interior && live(*i, l)).map(|(_, l)| l));
+            chosen.retain(|l| thinned(l, eye.y) > 0.0);
             chosen.truncate(MAX_LAYERS);
         }
     }
@@ -216,6 +229,7 @@ fn update_fog(
     let mut p = FogParams { sun: sun.extend(chosen.len() as f32), ..default() };
     for (i, l) in chosen.iter().enumerate() {
         p.layers[i] = gpu_layer(l);
+        p.layers[i].color.w *= thinned(l, eye.y);
         if !l.lut.is_empty() {
             for j in 0..LUT_SIZE {
                 // resampled to the shader's 128 entries
@@ -232,5 +246,21 @@ fn update_fog(
         if let Some(mut m) = mats.get_mut(&pass.0) {
             m.params = p;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_layer_with_a_transition_thins_towards_its_top() {
+        let plain = FogLayer { min_height: 0.0, max_height: 20.0, ..default() };
+        assert_eq!(thinned(&plain, 30.0), 1.0);
+        let l = FogLayer { fade: Some(10.0), ..plain };
+        assert_eq!(thinned(&l, 5.0), 1.0);
+        assert!((thinned(&l, 15.0) - 0.5).abs() < 1e-5);
+        assert_eq!(thinned(&l, 20.0), 0.0);
+        assert_eq!(thinned(&l, 25.0), 0.0);
     }
 }

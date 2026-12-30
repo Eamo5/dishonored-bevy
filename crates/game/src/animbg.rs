@@ -14,7 +14,7 @@ pub struct AnimBgPlugin;
 
 impl Plugin for AnimBgPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, animate.before(crate::flash::PlayClips));
+        app.add_systems(PostUpdate, (animate, animate_blades).before(crate::flash::PlayClips));
     }
 }
 
@@ -95,8 +95,7 @@ impl AnimatedBackground {
     pub fn new(fc: &FlashClip, path: &str) -> Option<Self> {
         let bg = if path.is_empty() { Some(&fc.clip) } else { fc.clip.child(path) }?;
         let (white_m0, white_cx0) = bg.placed("_white_mc")?;
-        let seed = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(1) | 1).wrapping_mul(2654435761);
-        let mut a = AnimatedBackground { path: path.to_string(), t: 0.0, opened_at: 0.0, elems: Vec::new(), layers: Vec::new(), white: Tw::default(), white_m0, white_cx0, seed };
+        let mut a = AnimatedBackground { path: path.to_string(), t: 0.0, opened_at: 0.0, elems: Vec::new(), layers: Vec::new(), white: Tw::default(), white_m0, white_cx0, seed: seed() };
         for (li, name) in ["_particles_mc", "_blades_mc"].into_iter().enumerate() {
             let Some((m0, cx0)) = bg.placed(name) else { continue };
             a.layers.push(Layer { name, m0, cx0, tw: Tw { from: [0.0, 0.0, 100.0, 100.0], to: [0.0, 0.0, 100.0, 100.0], t0: 0.0, dur: 0.0 }, next: 0.0, back: false });
@@ -120,13 +119,8 @@ impl AnimatedBackground {
         Some(a)
     }
 
-    /// `randRange(min, max)`: `floor(random * (max - min + 1)) + min`
     fn rand(&mut self, min: f32, max: f32) -> f32 {
-        self.seed ^= self.seed << 13;
-        self.seed ^= self.seed >> 17;
-        self.seed ^= self.seed << 5;
-        let r = (self.seed >> 8) as f32 / (1u32 << 24) as f32;
-        (r * (max - min + 1.0)).floor() + min
+        rand_range(&mut self.seed, min, max)
     }
 
     /// A layer's next swing (`AnimateParticlesMc`/`_loop`, `AnimateBladesMc`/`_loop`).
@@ -169,6 +163,101 @@ impl AnimatedBackground {
     }
 }
 
+/// The main menu's blades (`_common.AnimatedBlades`): they fly in from 850-1050 x 20-40 out,
+/// turned 30-80 degrees and half seen, over 0.55-1.05 s; then every 2.7 s each drifts up to 5
+/// aside and turns up to 7.5 degrees, over 3.5 s, from its place and from where it is by turns.
+#[derive(Component)]
+pub struct AnimatedBlades {
+    path: String,
+    t: f32,
+    next: f32,
+    home: bool,
+    elems: Vec<Elem>,
+    seed: u32,
+}
+
+const BLADE_ROT: (f32, f32) = (-5.5, 7.5);
+const BLADE_X_OPEN: (f32, f32) = (850.0, 1050.0);
+const BLADE_Y_OPEN: (f32, f32) = (20.0, 40.0);
+const BLADE_EVERY: f32 = 2.7;
+const BLADE_SECS: f32 = 3.5;
+
+impl AnimatedBlades {
+    /// The blades of a clip's layer, opening (`Open`).
+    pub fn new(fc: &FlashClip, path: &str) -> Option<Self> {
+        let layer = fc.clip.child(path)?;
+        let mut a = AnimatedBlades { path: path.to_string(), t: 0.0, next: BLADE_EVERY, home: true, elems: Vec::new(), seed: seed() };
+        let d = 0.01 * rand_range(&mut a.seed, 55.0, 105.0);
+        for (depth, m0, cx0) in layer.placements() {
+            let start = [m0[4], m0[5], m0[1].atan2(m0[0]).to_degrees(), cx0[3] * 100.0];
+            let mut far = |v: f32, (lo, hi): (f32, f32)| {
+                let by = rand_range(&mut a.seed, lo, hi);
+                if v < 0.0 {
+                    v - by
+                } else {
+                    v + by
+                }
+            };
+            let (x, y) = (far(start[0], BLADE_X_OPEN), far(start[1], BLADE_Y_OPEN));
+            let from = [x, y, rand_range(&mut a.seed, 30.0, 80.0), 50.0];
+            a.elems.push(Elem { layer: 0, depth, m0, cx0, start, tw: Tw { from, to: start, t0: 0.0, dur: d } });
+        }
+        Some(a)
+    }
+}
+
+fn animate_blades(time: Res<Time<bevy::time::Real>>, mut q: Query<(&mut FlashClip, &mut AnimatedBlades)>) {
+    let dt = time.delta_secs().min(0.1);
+    for (mut fc, mut a) in &mut q {
+        let a = &mut *a;
+        a.t += dt;
+        let t = a.t;
+        if t >= a.next {
+            a.next = t + BLADE_EVERY;
+            for e in &mut a.elems {
+                let cur = e.tw.at(t);
+                let of = if a.home { e.start } else { cur };
+                let mut by = |(lo, hi): (f32, f32)| rand_range(&mut a.seed, lo, hi);
+                let to = [of[0] + by(XY), of[1] + by(XY), (of[2] + by(BLADE_ROT)).clamp(-170.0, 170.0), e.start[3]];
+                e.tw = Tw { from: cur, to, t0: t, dur: BLADE_SECS };
+            }
+            a.home = !a.home;
+        }
+        let Some(layer) = fc.clip.child_mut(&a.path) else { continue };
+        for e in &a.elems {
+            put(layer, e, t);
+        }
+    }
+}
+
+/// A shard put where it is by now.
+fn put(layer: &mut crate::flash::Clip, e: &Elem, t: f32) {
+    let [x, y, r, alpha] = e.tw.at(t);
+    if let Some((m, cx)) = layer.placed_at_mut(e.depth) {
+        let mut lin = e.m0;
+        lin[4] = 0.0;
+        lin[5] = 0.0;
+        *m = concat(&rot(r - e.start[2]), &lin);
+        m[4] = x;
+        m[5] = y;
+        *cx = e.cx0;
+        cx[3] = e.cx0[3] * alpha / e.start[3].max(1e-3);
+    }
+}
+
+fn seed() -> u32 {
+    (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(1) | 1).wrapping_mul(2654435761)
+}
+
+/// `randRange(min, max)`: `floor(random * (max - min + 1)) + min`
+fn rand_range(seed: &mut u32, min: f32, max: f32) -> f32 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 17;
+    *seed ^= *seed << 5;
+    let r = (*seed >> 8) as f32 / (1u32 << 24) as f32;
+    (r * (max - min + 1.0)).floor() + min
+}
+
 /// A rotation (degrees, Flash's: clockwise on screen).
 fn rot(deg: f32) -> Mat {
     let (s, c) = deg.to_radians().sin_cos();
@@ -207,17 +296,7 @@ fn animate(time: Res<Time<bevy::time::Real>>, mut q: Query<(&mut FlashClip, &mut
         }
         for e in &a.elems {
             let Some(layer) = bg.child_mut(a.layers[e.layer].name) else { continue };
-            let [x, y, r, alpha] = e.tw.at(t);
-            if let Some((m, cx)) = layer.placed_at_mut(e.depth) {
-                let mut lin = e.m0;
-                lin[4] = 0.0;
-                lin[5] = 0.0;
-                *m = concat(&rot(r - e.start[2]), &lin);
-                m[4] = x;
-                m[5] = y;
-                *cx = e.cx0;
-                cx[3] = e.cx0[3] * alpha / e.start[3].max(1e-3);
-            }
+            put(layer, e, t);
         }
     }
 }

@@ -1349,7 +1349,10 @@ fn simulate(
     rain: Res<crate::rain::Rain>,
     lens_fov: Res<LensFov>,
     (mut events, rapier): (MessageWriter<ParticleEventFired>, bevy_rapier3d::prelude::ReadRapierContext),
+    (mut lighting, mut tags): (Option<ResMut<crate::world_light::WorldLighting>>, Query<&mut bevy::mesh::MeshTag>),
 ) {
+    // the mesh particles drawn so far this frame (each its own slot, for its colour)
+    let mut meshed = 0u32;
     // the world particles strike (its geometry), within a budget of rays a frame
     let rctx = rapier.single().ok();
     let rays_left = std::cell::Cell::new(4000u32);
@@ -1705,9 +1708,9 @@ fn simulate(
         for (def, st) in sys.emitters.iter().zip(em.emitters.iter_mut()) {
             // mesh particles: pooled instances (`DH_NO_MESH_PFX`: none, for profiling)
             if let Some(mesh_id) = def.mesh.filter(|_| std::env::var("DH_NO_MESH_PFX").is_err()) {
-                let Some((mesh, mat)) = assets.particle_meshes.get(&mesh_id) else { continue };
+                let Some((mesh, mat)) = assets.particle_meshes.get(&(mesh_id, def.material)) else { continue };
                 while st.pool.len() < st.particles.len().min(48) {
-                    let mut ec = commands.spawn((Mesh3d(mesh.clone()), Transform::IDENTITY, Visibility::Hidden, bevy::light::NotShadowCaster, DespawnOnExit(GameState::InGame)));
+                    let mut ec = commands.spawn((Mesh3d(mesh.clone()), bevy::mesh::MeshTag(0), Transform::IDENTITY, Visibility::Hidden, bevy::light::NotShadowCaster, DespawnOnExit(GameState::InGame)));
                     mat.apply(&mut ec);
                     if em.view {
                         ec.insert(bevy::camera::visibility::RenderLayers::layer(crate::combat::VIEW_LAYER));
@@ -1720,7 +1723,14 @@ fn simulate(
                 for (k, &e) in st.pool.iter().enumerate() {
                     let shown = match st.particles.get(k) {
                         Some(p) => {
-                            let (_, _, size) = over_life(def, p);
+                            let (color, alpha, size) = over_life(def, p);
+                            if let (Some(wl), Ok(mut tag)) = (lighting.as_mut().filter(|_| mat.original()), tags.get_mut(e)) {
+                                let slot = wl.particle_slot(meshed, color.extend(alpha).to_array());
+                                meshed += 1;
+                                if tag.0 != slot {
+                                    tag.0 = slot;
+                                }
+                            }
                             if let Ok(mut t) = transforms.get_mut(e) {
                                 t.translation = p.pos;
                                 // (its own turn about UE's X, Y, Z: Bevy's X, Z, Y)

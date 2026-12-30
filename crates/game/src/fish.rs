@@ -154,6 +154,8 @@ struct FishClips {
     bites: Vec<ClipId>,
     eat: Option<ClipId>,
     death: Option<ClipId>,
+    /// the joint its meal's blood comes from (`eat_fx`'s socket), and where on it
+    mouth: Option<(Entity, Transform)>,
 }
 
 fn spawn_fish(mut commands: Commands, assets: Option<Res<GameAssets>>, level: Option<Res<LevelInfo>>, mut wl: Option<ResMut<WorldLighting>>, mut meals: ResMut<FishMeals>) {
@@ -205,6 +207,10 @@ fn spawn_fish(mut commands: Commands, assets: Option<Res<GameAssets>>, level: Op
                 bites: def.bites.iter().filter_map(|b| lib.find(b)).collect(),
                 eat: lib.find(&def.eat),
                 death: lib.find(&def.death),
+                mouth: def.eat_fx.as_ref().and_then(|(_, _, socket)| vis.skeleton.sockets.iter().find(|s| s.name.eq_ignore_ascii_case(socket))).and_then(|s| {
+                    let j = bones.iter().position(|b| b.name.eq_ignore_ascii_case(&s.bone))?;
+                    Some((joints[j], Transform::from_translation(Vec3::from(s.translation)).with_rotation(Quat::from_array(s.rotation).normalize())))
+                }),
             };
             let mut a = Animator::new(lib, &vis.skeleton, joints);
             if let Some(s) = clips.swim {
@@ -356,7 +362,7 @@ mod cover_tests {
         let mut app = App::new();
         app.init_resource::<Time>().init_resource::<TimeControl>().init_resource::<crate::settings::Settings>()
             .init_resource::<Swim>().init_resource::<PlayerStats>().init_resource::<crate::gameplay::HudMessages>().init_resource::<FishMeals>()
-            .init_resource::<crate::possession::Possession>().add_message::<PostEvent>()
+            .init_resource::<crate::possession::Possession>().add_message::<PostEvent>().add_message::<crate::particles::SpawnEffect>()
             .add_systems(Update, fish_brain);
         let skeleton = dhcook::format::SkeletonDef::default();
         let lib = std::sync::Arc::new(crate::anim::CharAnims::new(&skeleton, vec![]));
@@ -426,8 +432,8 @@ fn fish_brain(
     cam: Query<&GlobalTransform, With<PlayerCamera>>,
     bodies: Query<(Entity, &Npc, &Transform, Option<&Visibility>), Without<Fish>>,
     mut fish: Query<(Entity, &mut Fish, &mut Animator, &mut Transform, Has<crate::possession::Possessed>), Without<Npc>>,
-    mut sfx: MessageWriter<PostEvent>,
-    mut meals: ResMut<FishMeals>,
+    (mut sfx, mut fx): (MessageWriter<PostEvent>, MessageWriter<crate::particles::SpawnEffect>),
+    (mut meals, globals, mut chewed): (ResMut<FishMeals>, Query<&GlobalTransform>, Local<HashMap<Entity, f32>>),
 ) {
     // Update animation clocks even when the brain cannot advance. Possessed
     // creatures follow Corvo's clock, including when entered during Bend Time.
@@ -571,6 +577,14 @@ fn fish_brain(
             Doing::Eat(b) if d <= 0.8 => {
                 if let Some(e) = f.clips.eat {
                     a.play(e, true, 1.0, 0.2);
+                }
+                // (the blood of it, each time round its clip)
+                if let (Some((at, system, _)), Some(now)) = (def.eat_fx.as_ref(), a.current().filter(|c| Some(c.clip) == f.clips.eat).map(|c| c.t)) {
+                    let last = chewed.insert(fe, now).unwrap_or(0.0);
+                    if last < *at && now >= *at || now < last && (now >= *at || last < *at) {
+                        let place = f.clips.mouth.and_then(|(j, l)| globals.get(j).ok().map(|g| g.mul_transform(l).translation())).unwrap_or(me + t.forward() * 0.2);
+                        fx.write(crate::particles::SpawnEffect { system: Some(*system), secs: 3.0, ..crate::particles::SpawnEffect::at("", place) });
+                    }
                 }
                 let te = eaten.entry(b).or_insert(0.0);
                 *te += dt;

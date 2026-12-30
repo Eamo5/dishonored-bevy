@@ -328,7 +328,8 @@ fn usable_focus(
         focus.0 = true;
         return;
     }
-    if focus.0 || carry.carrying() || possession.host.is_some() || player.single().is_ok_and(|p| p.locked) {
+    // (possessing someone, as they may: `m_bCanUseUsablesWhilePossessed`)
+    if focus.0 || carry.carrying() || possession.host.is_some() && !possession.body.is_some_and(|b| b.usables) || player.single().is_ok_and(|p| p.locked) {
         return;
     }
     let Ok(c) = cam.single() else { return };
@@ -336,6 +337,9 @@ fn usable_focus(
     let seen = |r: &UsableRig, v: Option<&InheritedVisibility>| {
         // (a thing in hand: those that may be used so)
         if held.0.is_some() && level.scene.usables.get(r.index as usize).is_none_or(|u| u.hands_free) {
+            return false;
+        }
+        if possession.host.is_some() && level.scene.usables.get(r.index as usize).is_none_or(|u| u.no_host) {
             return false;
         }
         let to = r.center - eye;
@@ -528,7 +532,7 @@ fn hold_usables(
     let Some(level) = level else { return };
     let dt = time.delta_secs();
     let view = cam.single().ok().map(|c| (c.translation(), c.forward().as_vec3()));
-    let free = !carry.carrying() && possession.host.is_none() && !player.single().is_ok_and(|p| p.locked);
+    let free = !carry.carrying() && (possession.host.is_none() || possession.body.is_some_and(|b| b.usables)) && !player.single().is_ok_and(|p| p.locked);
     // (+1 over its time a second; at once where it has none)
     let rate = |t: f32| if t > 0.0 { 1.0 / t } else { 1.0 };
     for (mut r, a) in &mut rigs {

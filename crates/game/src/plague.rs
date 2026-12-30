@@ -75,6 +75,7 @@ fn clip_notifies(
     mut fx: MessageWriter<SpawnEffect>,
     (player, mut shake): (Query<&Transform, With<crate::player::Player>>, MessageWriter<crate::player::ShakeCamera>),
     level: Option<Res<crate::level::LevelInfo>>,
+    (mut noise, data): (MessageWriter<crate::gameplay::Noise>, Res<crate::gamedata::Data>),
 ) {
     let Some(assets) = assets else { return };
     for (e, npc, anim, clips, rig, seen, cloud) in &mut npcs {
@@ -111,6 +112,14 @@ fn clip_notifies(
             if d < *reach {
                 // (held to the scripts' own greatest jolt, `DisSeqAct_CameraShake`'s)
                 shake.write(crate::player::ShakeCamera((mag * (1.0 - d / reach.max(0.01))).min(1500.0)));
+            }
+        }
+        // what others hear in it (`DisNotify_MakeAINoise`: a wolfhound's barks at Corvo, cries for
+        // help heard 30 m off)
+        for (_, context, loudness) in clips.clip_noises(p.clip).iter().filter(|n| passed(n.0)) {
+            if let (Some(kind), false) = (crate::gameplay::NoiseKind::of_context(context), npc.is_down()) {
+                let pos = globals.get(e).map(|g| g.translation()).unwrap_or_default();
+                noise.write(crate::gameplay::Noise { pos, radius: data.0.noise_loudness.get(loudness).copied().unwrap_or(30.0), kind, corvo: false });
             }
         }
         let Some(pl) = npc.arms.plague.as_ref() else { continue };

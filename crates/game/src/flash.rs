@@ -186,6 +186,26 @@ pub type Cx = [f32; 8];
 pub const IDENTITY: Mat = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 pub const NO_CX: Cx = [1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0];
 
+/// The movies' view of a turned clip: 55 degrees across the stage's 1280 units.
+const VIEW: f32 = 1229.45;
+
+/// A thing's scale at a depth (`_z`, which counts in twentieths of a unit: `z` further off).
+pub fn depth_scale(z: f32) -> f32 {
+    VIEW / (VIEW + z / 20.0)
+}
+
+/// A point of a clip turned about its axes across and down (`_xrotation`, `_yrotation`, in
+/// degrees) as the movies' view shows it (from the clip's origin, `s` pixels a unit), and how
+/// it changes there across and down.
+pub fn tilt_point(p: Vec2, turn: Vec2, s: f32) -> (Vec2, Mat2) {
+    let f = VIEW * s;
+    let ((sx, cx), (sy, cy)) = (turn.x.to_radians().sin_cos(), turn.y.to_radians().sin_cos());
+    let k = f / (f + p.y * sx - p.x * sy);
+    let q = Vec2::new(p.x * cy, p.y * cx);
+    let g = q * (-k * k / f);
+    (q * k, Mat2::from_cols(Vec2::new(cy * k, 0.0) - g * sy, Vec2::new(0.0, cx * k) + g * sx))
+}
+
 /// `outer` after `inner`.
 pub fn concat(o: &Mat, i: &Mat) -> Mat {
     [
@@ -961,6 +981,9 @@ pub struct FlashClip {
     pub alpha: f32,
     /// its own transform on the stage (turned, scaled; before `scale`)
     pub m: Mat,
+    /// turned about its axes across and down (`_xrotation`, `_yrotation`, degrees), seen in
+    /// perspective (each bitmap by itself, about its middle)
+    pub tilt: Vec2,
     /// paused (Flash keeps time; a paused game's menus may not)
     pub frozen: bool,
     /// played in real time (a menu over the paused game), not the game's
@@ -1022,7 +1045,7 @@ fn field_box(def: &dhcook::format::EditTextDef, content: &str, align: u8, wrap: 
 
 impl FlashClip {
     pub fn new(movie: &str, tl: Arc<Timelines>, clip: Clip) -> FlashClip {
-        FlashClip { show_texts: false, images: HashMap::new(), texts: HashMap::new(), autosize: HashMap::new(), wrap: HashMap::new(), tweens: Vec::new(), spins: Vec::new(), movie: movie_variant(movie), tl, clip, scale: 1.0, alpha: 1.0, m: IDENTITY, frozen: false, real_time: false, masks: Vec::new(), acc: 0.0, turned: HashMap::new() }
+        FlashClip { show_texts: false, images: HashMap::new(), texts: HashMap::new(), autosize: HashMap::new(), wrap: HashMap::new(), tweens: Vec::new(), spins: Vec::new(), movie: movie_variant(movie), tl, clip, scale: 1.0, alpha: 1.0, m: IDENTITY, tilt: Vec2::ZERO, frozen: false, real_time: false, masks: Vec::new(), acc: 0.0, turned: HashMap::new() }
     }
 
     /// `clip.setMask(mask)`: a clip drawn only within its mask's rectangle (bitmaps and text
@@ -1567,6 +1590,16 @@ fn play_clips(
                     i += 1;
                     !drawn.contains(&(i - 1))
                 });
+            }
+        }
+        if fc.tilt != Vec2::ZERO {
+            for l in &mut out {
+                let half = l.size * 0.5;
+                let lin = Mat2::from_cols(Vec2::new(l.m[0], l.m[1]), Vec2::new(l.m[2], l.m[3]));
+                let (mid, change) = tilt_point(lin * half + Vec2::new(l.m[4], l.m[5]), fc.tilt, fc.scale);
+                let lin = change * lin;
+                let at = mid - lin * half;
+                l.m = [lin.x_axis.x, lin.x_axis.y, lin.y_axis.x, lin.y_axis.y, at.x, at.y];
             }
         }
         let kids: Vec<Entity> = children.map(|c| c.iter().filter(|k| leaves.contains(*k)).collect()).unwrap_or_default();

@@ -670,8 +670,9 @@ pub struct GameAssets {
     pub particle_mats: HashMap<u32, ParticleMat>,
     /// ... of those drawn elsewhere in the order than over the water (by the rank too)
     pub particle_ranks: HashMap<(u32, i8), ParticleMat>,
-    /// meshes of mesh-particle emitters, by scene mesh id
-    pub particle_meshes: HashMap<u32, (Handle<Mesh>, ParticleMat)>,
+    /// meshes of mesh-particle emitters, by scene mesh id and material id (one mesh serves
+    /// many materials: the lamps' halos are all `light_plane`)
+    pub particle_meshes: HashMap<(u32, u32), (Handle<Mesh>, ParticleMat)>,
     /// each river krust's stalk and pearl
     pub krust_parts: Vec<(Option<VisualParts>, Option<VisualParts>)>,
     /// the pieces broken props fall into, by mesh
@@ -1128,6 +1129,8 @@ fn spawn_level(
     };
     // dynamic actor slots (characters, held items) live at the end of the buffer
     const DYN_SLOTS: u32 = 128;
+    // ... and the mesh particles', in the original shaders' buffer alone, after them
+    const PFX_SLOTS: u32 = 1024;
     let dyn_base = (entries.len() / 3) as u32;
     for _ in 0..DYN_SLOTS {
         entries.extend_from_slice(&entry([0.0; 4], [0.0; 4], 0, 0, false, 0));
@@ -1135,9 +1138,9 @@ fn spawn_level(
     let entries_handle = buffers.add(ShaderBuffer::from(entries.clone()));
     // the original shaders' per-instance data, at the same tags
     let ue_ambient: f32 = std::env::var("DH_UE3_AMBIENT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.05);
+    let pfx_base = (entries.len() / 3) as u32;
     let ue_entries = {
-        let n = entries.len() / 3;
-        let mut v = vec![[0.0f32; 4]; n * INSTANCE_STRIDE as usize];
+        let mut v = vec![[0.0f32; 4]; (pfx_base + PFX_SLOTS) as usize * INSTANCE_STRIDE as usize];
         for (i, inst) in scene.instances.iter().enumerate() {
             let tag = tags[i] as usize;
             if tag == 0 {
@@ -1160,6 +1163,12 @@ fn spawn_level(
         // entry 0 as an instance (particles): a soft ambient for lit sprites
         let pa: f32 = std::env::var("DH_UE3_PARTICLE_AMBIENT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3);
         v[5] = [pa, pa, pa, 1.0];
+        for k in pfx_base..pfx_base + PFX_SLOTS {
+            let o = k as usize * INSTANCE_STRIDE as usize;
+            v[o + 3] = [0.0, 0.0, f32::from_bits(dhcook::ue3prog::INSTANCE_PARTICLE), 0.0];
+            v[o + 4] = [1.0; 4];
+            v[o + 5] = v[5];
+        }
         // entry 0: the dominant directional light (UE space, towards the light)
         if let Some(l) = scene.lights.iter().find(|l| l.kind == LightKind::Directional && l.enabled && l.dynamic) {
             let d = Vec3::from(l.direction).normalize_or(Vec3::NEG_Y);
@@ -1202,6 +1211,9 @@ fn spawn_level(
         ambient: tuning.actor_ambient,
         ue_buffer: Some(ue_entries_handle.clone()),
         ue_entries,
+        ue_dirty: false,
+        pfx_base,
+        pfx_cap: PFX_SLOTS,
         volume: crate::world_light::LightVolume::new(level.light_volume.clone()),
     });
     lap("world lighting");
@@ -2070,19 +2082,36 @@ fn spawn_level(
     }
     // particle materials: unlit, texture x tint x particle colour
     for e in scene.particle_systems.iter().flat_map(|s| s.emitters.iter()) {
-        if game_assets.particle_mats.contains_key(&e.material) {
-            continue;
-        }
         let Some(def) = scene.materials.get(e.material as usize) else { continue };
         if def.invisible {
             continue;
         }
-        if let Some(h) = mb.ue3_material(e.material, Policy::NoLightMap, &mut image_assets, &mut ue_assets, &mut ue_programs, &mut shader_assets) {
+        let ue = mb.ue3_material(e.material, Policy::NoLightMap, &mut image_assets, &mut ue_assets, &mut ue_programs, &mut shader_assets);
+        // a mesh emitter's mesh, once for each material it is drawn with (its sides as the
+        // material has them)
+        if let Some(mesh_id) = e.mesh.filter(|m| !game_assets.particle_meshes.contains_key(&(*m, e.material))) {
+            if let (Some(h), Some(Some(prepared))) = (&ue, level.meshes.get(mesh_id as usize)) {
+                if let Some(Some(sec)) = prepared.sections.first() {
+                    let h = match ue_assets.get(h).cloned() {
+                        Some(mut m) => {
+                            m.rank = dhcook::format::RANK_ABOVE_WATER;
+                            ue_assets.add(m)
+                        }
+                        None => h.clone(),
+                    };
+                    game_assets.particle_meshes.insert((mesh_id, e.material), (mesh_assets.add(make_mesh_full(sec, false)), ParticleMat::Ue3(h)));
+                }
+            }
+        }
+        if game_assets.particle_mats.contains_key(&e.material) {
+            continue;
+        }
+        if let Some(h) = ue {
             // sprites face the camera whichever way they are wound: never culled (a copy, the
             // material may also dress level geometry)
             let h = match ue_assets.get(&h).cloned() {
                 Some(mut m) => {
-                    m.key.two_sided |= e.mesh.is_none();
+                    m.key.two_sided = true;
                     for &r in ranks.get(&e.material).into_iter().flatten() {
                         m.rank = r;
                         let own = ue_assets.add(m.clone());
@@ -2094,15 +2123,7 @@ fn spawn_level(
                 }
                 None => h,
             };
-            let pm = ParticleMat::Ue3(h);
-            game_assets.particle_mats.insert(e.material, pm.clone());
-            if let Some(mesh_id) = e.mesh {
-                if let Some(Some(prepared)) = level.meshes.get(mesh_id as usize) {
-                    if let Some(Some(sec)) = prepared.sections.first() {
-                        game_assets.particle_meshes.insert(mesh_id, (mesh_assets.add(make_mesh_full(sec, false)), pm));
-                    }
-                }
-            }
+            game_assets.particle_mats.insert(e.material, ParticleMat::Ue3(h));
             continue;
         }
         let tex = mb.image(def.diffuse.or(def.emissive), true, &mut image_assets);
@@ -2127,7 +2148,7 @@ fn spawn_level(
             if let Some(Some(prepared)) = level.meshes.get(mesh_id as usize) {
                 if let Some(Some(sec)) = prepared.sections.first() {
                     let h = mesh_assets.add(make_mesh(sec, false));
-                    game_assets.particle_meshes.insert(mesh_id, (h, ParticleMat::Std(mat)));
+                    game_assets.particle_meshes.insert((mesh_id, e.material), (h, ParticleMat::Std(mat)));
                 }
             }
         }

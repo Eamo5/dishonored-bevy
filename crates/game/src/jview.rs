@@ -416,7 +416,9 @@ pub fn build(cx: &mut Ctx, js: &JState, data: &Data, stats: &PlayerStats, vm: Op
     main_tabs(cx, js.page, js.flashing, data, stats);
     page_help(cx, js, data, stats, vm);
     // the vignette over all (`vignette_mc`)
-    cx.sym(root, Vec2::ZERO, false, "m_Vignette", Vec2::new(640.0, 360.0), |_| {});
+    if let Some(v) = cx.sym(root, Vec2::ZERO, false, "m_Vignette", Vec2::new(640.0, 360.0), |_| {}) {
+        cx.c.entity(v).insert(crate::vignette::Vignette("Journal"));
+    }
 }
 
 /// The main tabs (`TabsHandler`: `lib_mTabs_tab_s` 256 wide, 60 overlapping, centred on the

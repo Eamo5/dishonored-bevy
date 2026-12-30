@@ -898,6 +898,10 @@ pub enum KHookPoll {
     Witness(Vec<String>),
 }
 
+fn high_rank() -> u8 {
+    3
+}
+
 /// A conversation flattened along its first links.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct KConversation {
@@ -933,6 +937,21 @@ pub struct KConversation {
     /// tree (object path, `m_pInitiatorDialogTree`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partner: Option<String>,
+    /// the speakers it can't start with as they are: their slots, and when (1 fighting, 2 noticing
+    /// or suspecting something, 4 in fear: `m_bNotWhileInCombat`, `..Suspicious`, `..Fearful`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub barred: Vec<(i32, u8)>,
+    /// how it ranks (`m_Priority`: 1 low, 2 medium, 3 high, the class's, 4 not to be broken into):
+    /// it takes a speaker only from one that ranks lower
+    #[serde(default = "high_rank")]
+    pub rank: u8,
+    /// a one-shot's further speakers it can't be had without (their slots; `m_bOptional` ones aside)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<i32>,
+    /// its lines quiet all others while it is had, however far they are said
+    /// (`m_bMakeOtherDialogQuiet`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiets: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -1225,6 +1244,9 @@ pub struct KActor {
     /// off: the ways out to other maps)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hands_free: bool,
+    /// nor while possessing someone (`m_bUsableWhilePossessing` off: the ways out to other maps)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_host: bool,
     /// its `DrawScale3D`, where it has one: what a scene's own for it (`KTrack::Color`, a lift's
     /// ropes paid out) is measured against
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1411,6 +1433,10 @@ pub struct ClipMarks {
     /// comes from, how far it is felt (m) and its greatest jolt (uu/s)
     #[serde(default)]
     pub shakes: Vec<(f32, String, f32, f32)>,
+    /// the noises it makes for the AI (`DisNotify_MakeAINoise`: a wolfhound's barks at Corvo):
+    /// seconds in, its context (`EAINoiseContext`) and its loudness (`EAINoiseLoudness`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub noises: Vec<(f32, String, String)>,
     /// while a block parries (`DisNotify_BlockParryZone`: Corvo's `Sword_Ready_ParryIdle_In`, 0.001 to
     /// 0.431 s): from, to
     #[serde(default)]
@@ -3290,6 +3316,10 @@ pub struct Pickup {
     /// up", food's "`GBA_Use` Eat")
     #[serde(default)]
     pub verb: String,
+    /// not to be taken while possessing someone, and its words for it (`m_bNotUsableWhilePossessing`,
+    /// `m_NotUsableWhilePossessingInteractText`: the runes' alone)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_host: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -3569,6 +3599,17 @@ pub struct Distractor {
     pub chance_wary: f32,
     /// the patrol routes it draws from (route actor names; none: any)
     pub routes: Vec<String>,
+    /// the kinds of characters it draws, and those it doesn't (pawn tweaks' names, the
+    /// characters' own or those they fall back on: `m_DistractablePawnTweaks`, none: any;
+    /// `m_NonDistractablePawnTweaks`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not: Vec<String>,
+    /// how often it tries again those still about it (s, `m_fDistractionPulseTime`; none: once as
+    /// each comes within its range)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pulse: Option<f32>,
     /// its scene (`kismet.matinees`), the places its groups stand for, and how many times
     /// each section repeats (pin, min, max)
     pub matinee: Option<u32>,
@@ -3652,9 +3693,12 @@ pub struct UsableObj {
     /// `kismet.actors` (animated: its `device`)
     #[serde(default)]
     pub remote: Option<u32>,
-    /// not to be used with a thing in hand (`m_bUsableWhileCarryingSomething` off)
+    /// not to be used with a thing in hand (`m_bUsableWhileCarryingSomething` off), nor while
+    /// possessing someone (`m_bUsableWhilePossessing` off: Tower Return's audiograph panel)
     #[serde(default)]
     pub hands_free: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_host: bool,
     /// used as it is unlocked (`m_bUseUponUnlocking`)
     #[serde(default)]
     pub use_unlocked: bool,
@@ -3757,6 +3801,9 @@ pub struct Movable {
     pub threshold: f32,
     pub break_speed: f32,
     pub break_speed_drop: f32,
+    /// ... and it hurts someone it is thrown at (m/s, `m_fMinSpeedToCauseDamage`)
+    #[serde(default)]
+    pub hurt_speed: f32,
     pub grab_sound: String,
     /// the surface it's made of (`m_pContactTypeOverride`: Glass, Wood, Metal...)
     pub surface: String,
@@ -3882,6 +3929,10 @@ pub struct Fish {
     pub bites: Vec<String>,
     pub eat: String,
     pub death: String,
+    /// the blood of its meal (its eating clip's `DisNotify_PlayRatBiteEffect`): seconds in, the
+    /// system, the socket it comes from
+    #[serde(default)]
+    pub eat_fx: Option<(f32, u32, String)>,
 }
 
 /// A river krust animation state's sequence (`RiverKrustAnimSequenceSpec`).
@@ -3918,6 +3969,10 @@ pub struct FogLayer {
     pub sun: Option<f32>,
     /// the fog curve over [near, far] (`m_RawLut` / `FogLUT`), empty: linear
     pub lut: Vec<f32>,
+    /// it thins as the eye comes up to its top, over this much below it (m, `bCustomTransition`'s
+    /// `fCustomTransitionHeight`), and is gone above
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade: Option<f32>,
     pub interior: bool,
     pub enabled: bool,
     /// the level package it's in (`scene.levels`)

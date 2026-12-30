@@ -80,8 +80,8 @@ pub struct MenuPlugin;
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Menu>().init_resource::<HudHidden>()
-            .add_systems(OnEnter(GameState::InGame), enter_level.after(LevelSpawnSet))
-            .add_systems(Update, (open_pause, menu_input, menu_build, menu_world, open_sounds, dlc_scene).chain().in_set(MenuSet).run_if(in_state(GameState::InGame)));
+            .add_systems(OnEnter(GameState::InGame), enter_level.after(LevelSpawnSet).after(crate::kismet::setup))
+            .add_systems(Update, (open_pause, menu_input, menu_build, menu_world, open_sounds, dlc_scene, front_scene).chain().in_set(MenuSet).run_if(in_state(GameState::InGame)));
     }
 }
 
@@ -255,6 +255,9 @@ pub struct Menu {
     dirty: bool,
     /// the options' brightness screen open (`GammaSetting`): the brightness it opened with
     pub gamma: Option<f32>,
+    /// ... the new game's difficulty chosen under it (shown before a new game:
+    /// `NewGameMenu.DisplayGammaSetting`), and what is asked before it starts
+    gamma_then: Option<(Action, Option<String>)>,
     /// the options' controls scheme screen open (`GamepadMapping`): the scheme it opened with
     pub pad_map: Option<u8>,
     /// the options' video settings open (`VideoSettings`), and a part of it clicked
@@ -287,6 +290,8 @@ pub struct Menu {
     campaign_map: Option<&'static str>,
     /// the story pack whose front end or game this is (`DLC_PACKS`; none: the game's own)
     dlc: Option<usize>,
+    /// whether there is downloadable content to show (the main menu's button for it)
+    has_dlc: bool,
 }
 
 /// How an option row shows its value (`OptionsStepperB_widget`, `OptionsStepper_widget`,
@@ -396,7 +401,7 @@ pub const OPT_CATEGORIES: [(&str, &[&str]); 4] = [
 
 impl Default for Menu {
     fn default() -> Self {
-        Menu { open: None, page: Page::Main, stack: Vec::new(), sel: 0, dirty: true, gamma: None, pad_map: None, video: None, video_click: None, items: Vec::new(), started: false, capture: None, opt_cat: 0, opt_sub: 0, confirm: None, confirm_click: None, pending_challenge: None, gallery_view: None, board_row: None, board_over_results: false, tutorials: Vec::new(), campaign_map: None, dlc: None }
+        Menu { has_dlc: false, gamma_then: None, open: None, page: Page::Main, stack: Vec::new(), sel: 0, dirty: true, gamma: None, pad_map: None, video: None, video_click: None, items: Vec::new(), started: false, capture: None, opt_cat: 0, opt_sub: 0, confirm: None, confirm_click: None, pending_challenge: None, gallery_view: None, board_row: None, board_over_results: false, tutorials: Vec::new(), campaign_map: None, dlc: None }
     }
 }
 
@@ -410,6 +415,8 @@ impl Menu {
             // (a story pack's own home: `dlcmenu`)
             (Some(MenuKind::Main), Page::Main) if self.dlc_home() => Some((crate::dlcmenu::CODE, labels())),
             (Some(MenuKind::Main), Page::Main) => Some((1, labels())),
+            // (its brightness screen, `optscreen`'s)
+            (Some(MenuKind::Main), Page::Difficulty) if self.gamma.is_some() => Some((7, labels())),
             (Some(MenuKind::Main), Page::Difficulty) if self.dlc_home() => Some((crate::dlcmenu::NEW_GAME, labels())),
             (Some(MenuKind::Main), Page::Difficulty) => Some((2, labels())),
             (Some(MenuKind::Pause), Page::Main) => Some((3, labels())),
@@ -430,6 +437,7 @@ impl Menu {
             // (the help: `helpscreen`)
             (Some(_), Page::Help) => Some((crate::helpscreen::CODE, labels())),
             (Some(MenuKind::Main), Page::Missions) => Some((crate::missionscreen::CODE, labels())),
+            (Some(MenuKind::Main), Page::Dlc) => Some((crate::dlcscreen::CODE, labels())),
             _ => None,
         }
     }
@@ -559,6 +567,20 @@ impl Menu {
     /// In a story pack's own front end.
     pub fn dlc_home(&self) -> bool {
         self.dlc.is_some() && self.open == Some(MenuKind::Main)
+    }
+    /// Whether the main menu shows the downloadable content's button (`SetDLCButton`).
+    pub fn has_dlc(&self) -> bool {
+        self.has_dlc && self.dlc.is_none()
+    }
+    /// The movie whose vignette lies over the menu shown (none: the trials' screens, which have
+    /// their own).
+    pub fn vignette(&self) -> Option<&'static str> {
+        match (self.open?, self.page) {
+            _ if self.board_over_results => None,
+            (_, Page::Trials | Page::Challenges | Page::ExpertChallenges | Page::Gallery | Page::Welcome | Page::Leaderboards | Page::ExpertLeaderboards) => None,
+            (MenuKind::Main, _) => Some(self.dlc.map_or("MainMenu", |p| DLC_PACKS[p].movie)),
+            _ => Some("PauseMenu"),
+        }
     }
 
     pub fn selected(&self) -> usize {
@@ -792,6 +814,43 @@ fn dlc_scene(menu: Res<Menu>, vm: Option<ResMut<Vm>>, mut was: Local<Option<(Pag
     }
 }
 
+/// The main menu's screens as its movie's `TransitionHandler` tells the map of them (the map's
+/// `GFxEvent_FSCommand`s, which fly the camera from the river to the street and about it): the
+/// title's opening (`OpenStartScreen`), the menu's (`OpenMainMenuScreen`), on to a screen
+/// (`To<Screen>`, with a flash of the vignette) and back from it (`From<Screen>`).
+fn front_scene(menu: Res<Menu>, level: Option<Res<LevelInfo>>, vm: Option<ResMut<Vm>>, mut flash: ResMut<crate::vignette::VignetteFlash>, mut was: Local<Option<Page>>) {
+    if level.is_some_and(|l| l.is_added()) {
+        *was = None;
+    }
+    let now = (menu.open == Some(MenuKind::Main) && menu.dlc.is_none()).then_some(menu.page);
+    let Some(mut vm) = vm.filter(|_| now != *was) else { return };
+    let before = std::mem::replace(&mut *was, now);
+    for c in front_commands(before, now) {
+        flash.0 |= c.starts_with("To");
+        vm.fs_command(&c);
+    }
+}
+
+/// What going from one of the main menu's screens to another tells its map.
+fn front_commands(before: Option<Page>, now: Option<Page>) -> Vec<String> {
+    let id = |p: Page| match p {
+        Page::Difficulty => "NewGameScreen",
+        Page::Missions => "MissionsScreen",
+        Page::Load => "LoadScreen",
+        Page::Options | Page::Controls => "OptionsScreen",
+        _ => "",
+    };
+    let one = |s: &str| vec![s.to_string()];
+    match (before, now) {
+        (None, Some(Page::Title)) => one("OpenStartScreen"),
+        (Some(Page::Title), Some(Page::Main)) => vec!["ToMainMenuScreen".into(), "OpenMainMenuScreen".into()],
+        (Some(Page::Main), Some(Page::Title)) => vec!["FromMainMenuScreen".into(), "OpenStartScreen".into()],
+        (Some(Page::Main), Some(p)) if !id(p).is_empty() => vec![format!("To{}", id(p))],
+        (Some(p), Some(Page::Main)) if !id(p).is_empty() => vec![format!("From{}", id(p))],
+        _ => Vec::new(),
+    }
+}
+
 #[derive(Component)]
 struct MenuRoot;
 
@@ -833,9 +892,6 @@ fn enter_level(level: Option<Res<LevelInfo>>, mut menu: ResMut<Menu>, vm: Option
     if main {
         menu.open = Some(MenuKind::Main);
         menu.page = Page::Title;
-        if let Some(mut vm) = vm {
-            vm.remote_event("StartCam_Play");
-        }
     }
 }
 
@@ -1038,6 +1094,11 @@ mod modal_tests {
     #[test]
     fn story_packs_are_known_by_their_maps() {
         assert_eq!(dlc_of("DLC06_Slaughter_Int_P"), Some(0));
+        assert_eq!(front_commands(None, Some(Page::Title)), ["OpenStartScreen"]);
+        assert_eq!(front_commands(Some(Page::Title), Some(Page::Main)), ["ToMainMenuScreen", "OpenMainMenuScreen"]);
+        assert_eq!(front_commands(Some(Page::Main), Some(Page::Load)), ["ToLoadScreen"]);
+        assert_eq!(front_commands(Some(Page::Options), Some(Page::Main)), ["FromOptionsScreen"]);
+        assert!(front_commands(Some(Page::Main), Some(Page::Dlc)).is_empty() && front_commands(Some(Page::Main), None).is_empty());
         assert_eq!(dlc_of("DLC06_Dishonored_MainMenu"), Some(0));
         assert_eq!(dlc_of("L_DLC07_Coldridge_P"), Some(1));
         assert_eq!(dlc_of("L_DLC05_Arena_P"), None);
@@ -1130,10 +1191,7 @@ fn items(menu: &Menu, settings: &Settings, slots: &SaveSlots, data: &crate::game
             if has_saves {
                 v.push(("Load".into(), Action::Page(Page::Load)));
             }
-            // (`t_DownloadableContent_Caps`: the installed DLC)
-            if !data.0.challenges.is_empty() || DLC_PACKS.iter().any(|p| map_cooked(p.first)) {
-                v.push(("Downloadable Content".into(), Action::Page(Page::Dlc)));
-            }
+            // (the installed DLC has a button of its own: `frontend::dlc_button`)
             v.push(("Options".into(), Action::Page(Page::Options)));
             v.push(("Quit Game".into(), Action::QuitGame));
             v
@@ -1151,7 +1209,6 @@ fn items(menu: &Menu, settings: &Settings, slots: &SaveSlots, data: &crate::game
                     v.push((data.text("DisGFxMoviePlayerBase_Texts", p.name), to));
                 }
             }
-            v.push(("Back".into(), Action::Back));
             v
         }
         // (`CM_Home_Screen.SetHomeMenu`: the challenges, the way out; leaderboards, gallery and
@@ -1562,7 +1619,7 @@ fn menu_input(
     mut exit: MessageWriter<AppExit>,
     (mut save, mut load, slots): (MessageWriter<SaveRequest>, MessageWriter<LoadRequest>, Res<SaveSlots>),
     hovered: Query<(&Interaction, &MenuItem), Changed<Interaction>>,
-    (vm, mut campaign, scripted, mut intro): (Option<ResMut<Vm>>, ResMut<crate::gameplay::Campaign>, Option<Res<crate::script::Scripted>>, ResMut<crate::movie::IntroPending>),
+    (mut campaign, scripted, mut intro): (ResMut<crate::gameplay::Campaign>, Option<Res<crate::script::Scripted>>, ResMut<crate::movie::IntroPending>),
     (data, mut launch, real): (Res<crate::gamedata::Data>, ResMut<crate::challenge::ChallengeLaunch>, Res<Time<Real>>),
     (mut profile, movies, mut play): (ResMut<crate::challenge::ChallengeProfile>, Res<crate::movie::Movies>, MessageWriter<crate::movie::PlayMovie>),
     (note, mut read, mut sfx): (Res<crate::notescreen::NoteScreen>, MessageWriter<crate::journal::ReadNote>, MessageWriter<crate::audio::PostEvent>),
@@ -1607,7 +1664,9 @@ fn menu_input(
     }
     // the brightness screen (`GammaSetting`): Left / Right change it as it shows, Enter keeps it
     // (`A`), Escape puts it back as it was (`B`: `OnWidgetChange` to the start value)
-    if let Some(start) = menu.gamma {
+    // (before a new game: the question then, over it; no to it, back to the brightness)
+    let mut answered = None;
+    if let Some(start) = menu.gamma.filter(|_| menu.confirm.is_none()) {
         let lr = if keys.just_pressed(KeyCode::ArrowRight) || keys.just_pressed(KeyCode::KeyD) {
             1.0
         } else if keys.just_pressed(KeyCode::ArrowLeft) || keys.just_pressed(KeyCode::KeyA) {
@@ -1622,16 +1681,25 @@ fn menu_input(
         }
         if keys.just_pressed(KeyCode::Enter) || help == Some(crate::helpbar::Btn::A) {
             settings.save();
-            menu.gamma = None;
             menu.dirty = true;
             ui(&mut sfx, "UI_Validation");
+            match menu.gamma_then.clone() {
+                Some((action, Some(q))) => menu.confirm = Some((q, action, 0)),
+                then => {
+                    menu.gamma = None;
+                    answered = then.map(|t| t.0);
+                }
+            }
         } else if keys.just_pressed(KeyCode::Escape) || help == Some(crate::helpbar::Btn::B) {
             settings.brightness = start;
             menu.gamma = None;
+            menu.gamma_then = None;
             menu.dirty = true;
             ui(&mut sfx, "UI_Back");
         }
-        return;
+        if answered.is_none() {
+            return;
+        }
     }
     // the controls scheme's screen (`GamepadMapping`): Left / Right step the schemes as it shows
     // them (`OnWidgetChange`: `req_GamepadMappingScreen`), Enter keeps the one shown (`A`),
@@ -1669,7 +1737,6 @@ fn menu_input(
         return;
     }
     // a question asked: Left / Right choose, Enter answers, Escape says no
-    let mut answered = None;
     if let Some((_, action, choice)) = menu.confirm.clone() {
         let mut choice = choice;
         if keys.just_pressed(KeyCode::ArrowLeft) || keys.just_pressed(KeyCode::ArrowRight) || keys.just_pressed(KeyCode::KeyA) || keys.just_pressed(KeyCode::KeyD) {
@@ -1706,10 +1773,6 @@ fn menu_input(
     }
     if menu.page == Page::Title {
         if keys.get_just_pressed().next().is_some() || mouse.get_just_pressed().next().is_some() {
-            if let Some(mut vm) = vm {
-                vm.remote_event("StartCam_Stop");
-                vm.remote_event("MainMenu_Play");
-            }
             menu.page = Page::Main;
             menu.sel = 0;
             menu.dirty = true;
@@ -1864,6 +1927,13 @@ fn menu_input(
         }
         return;
     }
+    // the main menu's X (`XPressed`: `OnDLCClicked`): the downloadable content
+    let front = menu.front_page().is_some_and(|f| f.0 == 1);
+    if front && menu.has_dlc() && answered.is_none() && help == Some(crate::helpbar::Btn::X) {
+        ui(&mut sfx, "UI_validation");
+        menu.go(Page::Dlc);
+        return;
+    }
     let mut activate = None;
     let mut dir = 0.0;
     // (a scripted run ignores the real pointer)
@@ -1914,7 +1984,13 @@ fn menu_input(
     // the front page's bar runs across the screen: left and right move along it
     // (and the missions' slide: `SlideMenu`'s left and right)
     if left_right != 0.0 && menu.front_page().is_some_and(|f| f.0 == 1 || f.0 == crate::missionscreen::CODE || f.0 == crate::dlcmenu::NEW_GAME) {
-        let to = if left_right > 0.0 { (menu.sel + 1).min(n - 1) } else { menu.sel.saturating_sub(1) };
+        // (the main menu's bar goes round: `MainMenuButtonBar._bSelectionLoop`)
+        let to = match (left_right > 0.0, front) {
+            (true, true) => (menu.sel + 1) % n,
+            (false, true) => (menu.sel + n - 1) % n,
+            (true, false) => (menu.sel + 1).min(n - 1),
+            (false, false) => menu.sel.saturating_sub(1),
+        };
         ui(&mut sfx, if to != menu.sel { "UI_Move" } else { "UI_Stop" });
         if to != menu.sel {
             menu.sel = to;
@@ -1932,6 +2008,13 @@ fn menu_input(
     }
     if (keys.just_pressed(KeyCode::Escape) || help == Some(crate::helpbar::Btn::B)) && activate.is_none() {
         ui(&mut sfx, "UI_Back");
+        // (from the main menu, back to the title: `BackToStartScreen`)
+        if front && menu.stack.is_empty() {
+            menu.page = Page::Title;
+            menu.sel = 0;
+            menu.dirty = true;
+            return;
+        }
         if !menu.back() && (kind == MenuKind::Pause || menu.board_over_results) {
             menu.open = None;
             menu.board_over_results = false;
@@ -1984,7 +2067,15 @@ fn menu_input(
                 Action::Back => ui(&mut sfx, "UI_Back"),
                 _ => ui(&mut sfx, "UI_Validation"),
             }
-            if let Some(q) = question.filter(|q| !q.is_empty()) {
+            let question = question.filter(|q| !q.is_empty());
+            // (a new game: the brightness first, then the question)
+            if matches!(action, Action::Difficulty(_)) && kind == MenuKind::Main && menu.dlc.is_none() {
+                menu.gamma = Some(settings.brightness);
+                menu.gamma_then = Some((action, question));
+                menu.dirty = true;
+                return;
+            }
+            if let Some(q) = question {
                 menu.confirm = Some((q, action, 0));
                 menu.dirty = true;
                 return;
@@ -2058,6 +2149,8 @@ fn menu_input(
             menu.go(Page::Transition);
         }
         Action::Difficulty(_) | Action::UseTransition(_) => {
+            menu.gamma = None;
+            menu.gamma_then = None;
             *crate::save::TRANSITION_CHOICE.lock().unwrap() = match action {
                 Action::UseTransition(Some(high)) => crate::save::TransitionChoice::Chaos(high),
                 Action::UseTransition(None) => crate::save::TransitionChoice::Nothing,
@@ -2209,6 +2302,7 @@ fn menu_build(
         commands.entity(e).despawn();
     }
     let Some(kind) = menu.open else { return };
+    menu.has_dlc = !data.0.challenges.is_empty() || DLC_PACKS.iter().any(|p| map_cooked(p.first));
     let trial = challenge.def.as_ref().map(|d| TrialRun { can_end_early: d.can_end_early });
     menu.items = items(&menu, &settings, &slots, &data, &profile, trial);
     if let Some(c) = menu.pending_challenge.take() {

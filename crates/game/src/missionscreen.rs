@@ -31,7 +31,7 @@ struct MissionRoot;
 
 const MOVIE: &str = "MainMenu";
 const PALE: Color = Color::srgb(227.0 / 255.0, 242.0 / 255.0, 214.0 / 255.0);
-const DARK: Color = Color::srgb(23.0 / 255.0, 25.0 / 255.0, 28.0 / 255.0);
+pub(crate) const DARK: Color = Color::srgb(23.0 / 255.0, 25.0 / 255.0, 28.0 / 255.0);
 /// The missions' code among the menu's screens (`Menu::front_page`).
 pub const CODE: u8 = 16;
 /// The slide in `m_missions` (`_slide_mc`: at (-566.1,-69.65), turned).
@@ -99,7 +99,7 @@ fn slide_pt(p: Vec2) -> Vec2 {
 
 /// A text box on the stage centred at `c`, turned, its words middled up and down.
 #[allow(clippy::too_many_arguments)]
-fn text_box(commands: &mut Commands, root: Entity, s: f32, off: Vec2, c: Vec2, size: Vec2, turn: f32, words: String, font: TextFont, color: Color, tall: bool) {
+pub(crate) fn text_box(commands: &mut Commands, root: Entity, s: f32, off: Vec2, c: Vec2, size: Vec2, turn: f32, words: String, font: TextFont, color: Color, tall: bool) {
     let p = off + (c - size * 0.5) * s;
     let bx = commands
         .spawn((

@@ -260,7 +260,8 @@ const GAME_EFFECTS: &[(&str, &str)] = &[
     ("grenade", "Vfx_Weapon.Effects.Grenade.ps_grenade"),
     // (a blast under water: `DisTweaks_Explosion.m_pBelowWaterSurfaceEffect`)
     ("grenade_water", "Vfx_Weapon.Effects.Grenade.Ps_Grenade_Surfwater_Expl"),
-    ("grenade_water", "Vfx_Weapon.Effects.Grenade.Ps_Grenade_Surfwater_Expl"),
+    // (and a grenade's there, `DisTweaks_GrenadeComponent.m_pUnderwaterExplosionTweaks`)
+    ("grenade_underwater", "Vfx_Weapon.Effects.Grenade.Ps_Grenade_UndWater_Expl"),
     ("grenade_trail", "Vfx_Weapon.Effects.Grenade.Ps_Grenade_Trail"),
     // (a sword's swing: `DisMeleeExtentTweak.m_ParticleSystemComponent`, an AnimTrail)
     ("sword_trail", "Vfx_Weapon.Effects.Trails.Sword_Trail"),
@@ -5617,6 +5618,15 @@ impl<'a> Cooker<'a> {
                 }
             }
         }
+        // the kinds of characters it draws, and doesn't
+        let kinds = |c: &mut Self, name: &str| -> Vec<String> {
+            let Some((pkg, Value::Array { count, offset, .. })) = cc.get_pkg(name) else { return Vec::new() };
+            let mut r = Reader::at(&pkg.data, *offset);
+            (0..*count).filter_map(|_| r.i32().ok()).filter(|o| *o != 0).filter_map(|o| c.assets.resolve(pkg, o)).map(|o| o.name().to_string()).collect()
+        };
+        d.only = kinds(self, "m_DistractablePawnTweaks");
+        d.not = kinds(self, "m_NonDistractablePawnTweaks");
+        d.pulse = cc.float("m_fDistractionPulseTime").filter(|p| *p >= 0.0);
         // its scene's groups placed on the level's actors, and the sections' repeats
         if let Some((spkg, Value::Array { count, offset, size })) = cc.get_pkg("m_lDistractionSoireeActor") {
             let spkg = spkg.clone();
@@ -6016,6 +6026,7 @@ impl<'a> Cooker<'a> {
                 colors: None,
             });
             let pickup = self.scene.pickups.len() as u32;
+            let no_host = self.no_host(&tc);
             self.scene.pickups.push(Pickup {
                 name,
                 class: tw.class(),
@@ -6036,6 +6047,7 @@ impl<'a> Cooker<'a> {
                 key_item: tc.bool("m_bIsKeyItem").unwrap_or(false),
                 inv_item: tc.obj_path("m_pItem").map(|p| p.rsplit('.').next().unwrap_or(&p).to_string()).unwrap_or_default(),
                 verb,
+                no_host,
             });
             self.scene.kismet.ops[i].props.insert("factory_pickup".into(), KVal::Int(pickup as i32));
         }
@@ -6678,9 +6690,14 @@ impl<'a> Cooker<'a> {
         // (what Dark Vision shows: `DisPickup_Base`'s `IsSoulVisible`)
         let key_item = ch.bool("m_bIsKeyItemOverride").unwrap_or(false)
             || TWEAKS.iter().find_map(|n| ch.obj(self.assets, n)).is_some_and(|t| self.chain(&t).bool("m_bIsKeyItem").unwrap_or(false));
+        let no_host = TWEAKS.iter().find_map(|n| ch.obj(self.assets, n)).and_then(|t| {
+            let tc = self.chain(&t);
+            self.no_host(&tc)
+        });
         let index = self.scene.pickups.len() as u32;
         self.actor_ref(actor).pickup = Some(index);
         self.scene.pickups.push(Pickup {
+            no_host,
             key,
             key_item,
             label,
@@ -6700,6 +6717,14 @@ impl<'a> Cooker<'a> {
             verb,
         });
         Ok(())
+    }
+
+    /// A pickup's words for one possessing someone, when it isn't theirs to take
+    /// (`m_bNotUsableWhilePossessing`).
+    fn no_host(&mut self, tweak: &Chain) -> Option<String> {
+        (tweak.bool("m_bNotUsableWhilePossessing") == Some(true)).then(|| {
+            tweak.obj(self.assets, "m_pInteractableTweaks").and_then(|i| self.chain(&i).name("m_NotUsableWhilePossessingInteractText").map(str::to_string)).unwrap_or_default()
+        })
     }
 
     /// A brush volume's convex hulls, in the world (Bevy space).
@@ -6729,7 +6754,7 @@ impl<'a> Cooker<'a> {
 
     fn volume(&mut self, actor: &Obj) -> Result<()> {
         let cls = actor.class();
-        if !matches!(cls.as_str(), "BlockingVolume" | "DishonoredWaterVolume" | "DisHideoutVolume" | "PhysicsVolume" | "KillVolume" | "DisDeathVolume" | "DisStealthVolume" | "DisForbiddenZone" | "DisTetherVolume" | "DisPossessionVolume")
+        if !matches!(cls.as_str(), "BlockingVolume" | "DishonoredWaterVolume" | "DisHideoutVolume" | "PhysicsVolume" | "KillVolume" | "DisDeathVolume" | "DisStealthVolume" | "DisForbiddenZone" | "DisTetherVolume" | "DisPossessionVolume" | "DisDLC07MagicSuppressionVolume")
             && !cls.contains("Water")
             && !cls.contains("Blocking")
             && !cls.contains("Trigger")
@@ -7063,6 +7088,10 @@ impl<'a> Cooker<'a> {
         if hands_free {
             self.actor_ref(actor).hands_free = true;
         }
+        let no_host = flag("m_bUsableWhilePossessing") == Some(false);
+        if no_host {
+            self.actor_ref(actor).no_host = true;
+        }
         let mut stages = Vec::new();
         if let Some((pkg, Value::Array { count, offset, size })) = chains.iter().find_map(|c| c.get_pkg("m_Stages")) {
             for st in parse_struct_array(pkg, *offset, *size, *count).unwrap_or_default() {
@@ -7170,6 +7199,7 @@ impl<'a> Cooker<'a> {
             texts,
             remote: None,
             hands_free,
+            no_host,
             use_unlocked,
         });
         if let Some(r) = ch.obj(self.assets, "m_pRemoteActorToDrive") {
@@ -7390,7 +7420,9 @@ impl<'a> Cooker<'a> {
         };
         let name = |n: &str, d: &str| tc.name(n).unwrap_or(d).to_string();
         let npc_type = self.npc_type(&tweak);
+        let eat_fx = self.fish_blood(&name("m_EatingAnimName", "Fish_Eating"));
         self.scene.fish.push(Fish {
+            eat_fx,
             name: actor.name().to_string(),
             position: ue_point(ch.vector("Location").unwrap_or([0.0; 3])),
             yaw: ue_yaw_to_bevy(ch.rotator("Rotation").unwrap_or([0; 3])[1]),
@@ -7409,6 +7441,28 @@ impl<'a> Cooker<'a> {
         });
         self.actor_ref(actor);
         Ok(())
+    }
+
+    /// A fish's meal's blood: its eating clip's `DisNotify_PlayRatBiteEffect`.
+    fn fish_blood(&mut self, clip: &str) -> Option<(f32, u32, String)> {
+        let set = self.assets.find("NPC_Fish_as.NPC_Fish_as")?;
+        let sp = set.props().ok()?;
+        for q in object_array(&set.pkg, &sp, "Sequences") {
+            let Some(seq) = self.assets.resolve(&set.pkg, q) else { continue };
+            let Ok(qp) = seq.props() else { continue };
+            if qp.name("SequenceName") != Some(clip) {
+                continue;
+            }
+            let (c, o, sz) = qp.array("Notifies")?;
+            for n in parse_struct_array(&seq.pkg, o, sz, c).unwrap_or_default() {
+                let Some(no) = n.object("Notify").filter(|o| *o > 0 && seq.pkg.class_name(*o) == "DisNotify_PlayRatBiteEffect") else { continue };
+                let Ok(np) = upk::read_object(&seq.pkg, no).map(|o| o.props) else { continue };
+                let ps = np.object("PSTemplate").filter(|o| *o != 0).and_then(|o| self.assets.resolve(&seq.pkg, o))?;
+                let system = self.particle_system(&ps)?;
+                return Some((n.float("Time").unwrap_or(0.0), system, np.name("SocketName").unwrap_or("mouth").to_string()));
+            }
+        }
+        None
     }
 
     /// `Dis_ContactSystem`'s sword against a body: the blood (`DisContactSub_Particle`'s
@@ -7698,6 +7752,12 @@ impl<'a> Cooker<'a> {
                         let mag = np.as_ref().and_then(|p| p.float("m_fHighestMagnitude")).unwrap_or(500.0);
                         m.shakes.push((t, bone, reach, mag));
                     }
+                    "DisNotify_MakeAINoise" => {
+                        let Some(n) = self.assets.resolve(&seq.pkg, no) else { continue };
+                        let nc = self.chain_full(&n);
+                        let of = |k: &str| nc.name(k).unwrap_or_default().to_string();
+                        m.noises.push((t, of("m_NoiseContext"), of("m_NoiseLoudness")));
+                    }
                     "DisNotify_VulnerableRange" => {
                         let np = upk::read_object(&seq.pkg, no).ok().map(|o| o.props);
                         let kind = u8::from(np.as_ref().and_then(|p| p.name("m_VulnerabilityType")) == Some("eDisVulnerabilityType_OffBalance"));
@@ -7767,7 +7827,7 @@ impl<'a> Cooker<'a> {
             m.hooks.sort_by(|a, b| a.0.total_cmp(&b.0));
             m.fx.sort_by(|a, b| a.time.total_cmp(&b.time));
             m.footfalls.sort_by(|a, b| a.total_cmp(b));
-            if !m.trails.is_empty() || m.zone.is_some() || !m.drops.is_empty() || m.ragdoll.is_some() || !m.feet.is_empty() || !m.hooks.is_empty() || !m.fires.is_empty() || !m.fx.is_empty() || !m.plague.is_empty() || !m.look_off.is_empty() || !m.footfalls.is_empty() || !m.armor.is_empty() || !m.recolor.is_empty() || !m.mat_params.is_empty() || !m.open.is_empty() || !m.shakes.is_empty() || m.parry_zone.is_some() || !m.turn_control.is_empty() || m.chain_input.is_some() || m.chain_exit.is_some() || m.unlock.is_some() || m.state_exit.is_some() || !m.attach.is_empty() || !m.show_item.is_empty() || !m.lightning.is_empty() || m.mantle_end.is_some() || m.release_corpse.is_some() || m.end_surprise.is_some() || m.pitch.is_some() || !m.strokes.is_empty() || !m.heartbeats.is_empty() {
+            if !m.trails.is_empty() || !m.noises.is_empty() || m.zone.is_some() || !m.drops.is_empty() || m.ragdoll.is_some() || !m.feet.is_empty() || !m.hooks.is_empty() || !m.fires.is_empty() || !m.fx.is_empty() || !m.plague.is_empty() || !m.look_off.is_empty() || !m.footfalls.is_empty() || !m.armor.is_empty() || !m.recolor.is_empty() || !m.mat_params.is_empty() || !m.open.is_empty() || !m.shakes.is_empty() || m.parry_zone.is_some() || !m.turn_control.is_empty() || m.chain_input.is_some() || m.chain_exit.is_some() || m.unlock.is_some() || m.state_exit.is_some() || !m.attach.is_empty() || !m.show_item.is_empty() || !m.lightning.is_empty() || m.mantle_end.is_some() || m.release_corpse.is_some() || m.end_surprise.is_some() || m.pitch.is_some() || !m.strokes.is_empty() || !m.heartbeats.is_empty() {
                 self.scene.clip_marks.push(m);
             }
         }
@@ -7997,6 +8057,7 @@ impl<'a> Cooker<'a> {
             threshold: tc.float("m_DamageThreshold").unwrap_or(1.0),
             break_speed: tc.float("m_fMinSpeedToBeDamaged").unwrap_or(1200.0) * UNIT,
             break_speed_drop: tc.float("m_fMinSpeedToBeDamagedOnDrop").unwrap_or(3000.0) * UNIT,
+            hurt_speed: tc.float("m_fMinSpeedToCauseDamage").unwrap_or(250.0) * UNIT,
             grab_sound: obj_name(&tc, "m_pGrabSound"),
             surface,
             breaks,
@@ -8152,6 +8213,7 @@ impl<'a> Cooker<'a> {
             height_density: cc.float("HeightDensityFactor").unwrap_or(1.0),
             sun: cc.bool("bIsSun").unwrap_or(false).then(|| cc.float("SunPower").unwrap_or(16.0)),
             lut,
+            fade: cc.bool("bCustomTransition").unwrap_or(false).then(|| cc.float("fCustomTransitionHeight").unwrap_or(0.0) * UNIT),
             interior: cc.bool("bInteriorFog").unwrap_or(false),
             enabled: cc.bool("bEnabled").unwrap_or(true),
             level: self.scene.levels.len() as u32,

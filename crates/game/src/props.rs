@@ -1032,7 +1032,7 @@ fn prop_impacts(
             }
         }
         // a thrown prop that strikes someone staggers and hurts them (`m_Damage`)
-        if let (Some((ne, _)), true) = (body_hit, prop.thrown) {
+        if let (Some((ne, _)), true) = (body_hit, prop.thrown && speed > m.hurt_speed) {
             stagger.write(NpcStagger { npc: ne, secs: 0.6, parried: false });
             npc_hits.write(crate::gameplay::NpcHit { npc: ne, damage: m.damage, kind: crate::gameplay::HitKind::Impact, from: at });
             noise.write(Noise { corvo: true, pos: at, radius: 6.0, kind: NoiseKind::Threatening });

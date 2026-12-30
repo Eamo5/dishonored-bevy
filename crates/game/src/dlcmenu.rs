@@ -75,11 +75,7 @@ fn draw(
         let off = (Vec2::new(w.width(), w.height()) - Vec2::new(1280.0, 720.0) * s) * 0.5;
         let root = commands.spawn((DlcRoot, Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), ..default() }, GlobalZIndex(20), Pickable::IGNORE, DespawnOnExit(GameState::InGame))).id();
         let at = |p: Vec2| Node { position_type: PositionType::Absolute, left: Val::Px(off.x + p.x * s), top: Val::Px(off.y + p.y * s), ..default() };
-        if let Some(c) = Clip::export(&tl, "m_Vignette") {
-            let mut fc = FlashClip::new(movie, tl.clone(), c).real();
-            fc.scale = s;
-            commands.spawn((fc, at(Vec2::new(640.0, 360.0)), ZIndex(3), Pickable::IGNORE, ChildOf(root)));
-        }
+
         if code == NEW_GAME {
             new_game(&mut commands, root, &tl, movie, &labels, s, off);
             return;

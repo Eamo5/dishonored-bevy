@@ -1579,6 +1579,21 @@ fn use_power(
                 let end = eye + dir * shot.map_or(80.0, |s| s.1);
                 fx.write(crate::particles::SpawnEffect { beam_to: Some(end), rot: Quat::from_rotation_arc(Vec3::X, dir), secs: 0.6, ..crate::particles::SpawnEffect::at("pistol_tracer", mt.translation()) });
             }
+            // the blast of it, close by: all those before the muzzle, near and in sight, hurt with the
+            // one it strikes (`DishonoredDamageType_BulletBlast`)
+            {
+                let v = |k: &str, plain: f32, explosive_round: f32| if explosive { explosive_round } else { data.pawn(&format!("bullet.{k}"), plain) };
+                let (range, half) = (v("m_fCloseRange", 900.0, 300.0) * 0.01, v("m_fSpreadAngle", 45.0, 45.0).to_radians() * 0.5);
+                let muzzle = muzzles.iter().find(|(_, _, m)| m.0 == Power::Pistol).map_or(eye, |(_, mt, _)| mt.translation());
+                let from = muzzle + dir * v("m_fSpreadDistanceFromBullet", -200.0, -200.0) * 0.01;
+                for (e, nt, n) in &npcs {
+                    let to = nt.translation - eye;
+                    if n.is_down() || !in_blast(from, dir, range, half, nt.translation) || ctx.cast_ray(eye, to.normalize_or(dir), to.length() + 0.5, true, filter).is_none_or(|(c, _)| c != e) {
+                        continue;
+                    }
+                    hits.write(NpcHit { npc: e, damage: v("m_fSpreadDamage", 15.0, 5.0).round(), kind: HitKind::Bullet, from: pt.translation });
+                }
+            }
             if let Some((hit, toi, surface, normal)) = shot {
                 let at = eye + dir * toi;
                 // what it strikes shows it (`Dis_ContactSystem`: splinters, sparks, blood)
@@ -1643,6 +1658,14 @@ fn use_power(
             used.write(PowerUsed(sel));
         }
     }
+}
+
+/// Whether one whose middle is at `at` is in a shot's blast: within `range` of its origin, which lies
+/// behind the muzzle (`m_fSpreadDistanceFromBullet`), and within `half` of its line (0x00C36E50,
+/// found by roshan's r614/blink research, decoded for this rewrite).
+fn in_blast(from: Vec3, dir: Vec3, range: f32, half: f32, at: Vec3) -> bool {
+    let to = at - from;
+    to.length() < range && to.normalize_or(dir).dot(dir) > half.cos()
 }
 
 /// Wind Blasts under way, as the original's (decoded by roshan's r614/blink research): at the

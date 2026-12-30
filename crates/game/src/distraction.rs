@@ -10,14 +10,15 @@
 use crate::anim::Animator;
 use crate::audio::PostEvent;
 use crate::interact::Interaction;
-use crate::level::LevelInfo;
+use crate::level::{LevelInfo, GROUP_SIGHT};
 use crate::matinee::{play_group, RootWalk};
 use crate::npc::{Alert, Kind, Mode, Npc, NpcAnim, SceneLook, ScriptedAnim};
 use crate::player::Player;
 use crate::GameState;
 use bevy::prelude::*;
+use bevy_rapier3d::prelude::*;
 use dhcook::format::{KMatinee, KTrack};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub struct DistractionPlugin;
 
@@ -37,12 +38,33 @@ impl Plugin for DistractionPlugin {
 /// floor the distractor stands on, our reading).
 const LOOK_HEIGHT: f32 = 1.6;
 
-/// Each distractor's wait before it draws anyone again, and the passers-by already given
-/// their chance at one (until they leave its range).
+/// How far above its place a distractor is looked for past what stands about (m: our reading of
+/// its bounds' middle).
+const LOS_HEIGHT: f32 = 1.0;
+
+/// How long a character is drawn by nothing after a stop or a look (s: its pawn tweak's
+/// `m_fDistractionCooldownTime`, 5 in all of them).
+const TIRED: f32 = 5.0;
+
+/// Each distractor's wait before it draws anyone again, how long till it tries those about it
+/// again, the passers-by already given their chance at one (until they leave its range), and
+/// those drawn a moment ago.
 #[derive(Resource, Default)]
 struct Distractions {
     cool: Vec<f32>,
+    pulse: Vec<f32>,
     near: HashSet<(Entity, usize)>,
+    tired: HashMap<Entity, f32>,
+    /// those who can't see one from where they are, till they are looked at again (s,
+    /// `m_fDistractionLOSCheckPeriod`)
+    hidden: HashMap<(Entity, usize), f32>,
+}
+
+/// Whether a distractor draws characters of this lineage (`m_DistractablePawnTweaks`,
+/// `m_NonDistractablePawnTweaks`).
+fn draws(d: &dhcook::format::Distractor, lineage: &[String]) -> bool {
+    let has = |l: &[String]| l.iter().any(|w| lineage.iter().any(|t| t.eq_ignore_ascii_case(w)));
+    (d.only.is_empty() || has(&d.only)) && !has(&d.not)
 }
 
 /// The level scripts sending characters (spawners) to distractors (`scene.distractors`)
@@ -97,6 +119,7 @@ fn distract(
     mut used: MessageWriter<Interaction>,
     mut sfx: MessageWriter<PostEvent>,
     (mut vm, looks): (Option<ResMut<crate::kismet::Vm>>, Query<(&NpcAnim, Has<SceneLook>)>),
+    rapier: ReadRapierContext,
 ) {
     let Some(level) = level else { return };
     let scene = &level.scene;
@@ -108,10 +131,37 @@ fn distract(
     let dt = time.delta_secs();
     if st.cool.len() != scene.distractors.len() {
         st.cool = vec![0.0; scene.distractors.len()];
+        st.pulse = scene.distractors.iter().map(|d| d.pulse.unwrap_or(0.0)).collect();
     }
     for c in st.cool.iter_mut() {
         *c -= dt;
     }
+    st.tired.retain(|_, t| {
+        *t -= dt;
+        *t > 0.0
+    });
+    st.hidden.retain(|_, t| {
+        *t -= dt;
+        *t > 0.0
+    });
+    // (one with someone at it, or on the way, draws no other: 0x00B842F0)
+    let taken: HashSet<usize> = npcs.iter().filter_map(|n| n.4.map(|d| d.d)).collect();
+    let pulsing: Vec<bool> = scene
+        .distractors
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let Some(every) = d.pulse.filter(|_| st.cool[i] <= 0.0 && !taken.contains(&i)) else { return false };
+            st.pulse[i] -= dt;
+            let now = st.pulse[i] <= 0.0;
+            if now {
+                st.pulse[i] = every;
+            }
+            now
+        })
+        .collect();
+    let ctx = rapier.single().ok();
+    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
     let ppos = player.single().map(|t| t.translation).ok();
     let matinees = &scene.kismet.matinees;
     // ---- sent by the scripts: whatever it was doing (but fighting), it goes and plays it
@@ -131,10 +181,11 @@ fn distract(
                     used.write(Interaction::Distracted { distractor: scene.distractors[was.d].name.clone(), at: Vec3::from(scene.distractors[was.d].position), spawner, out: "Distracted End" });
                 }
             }
-            st.cool[di] = d.cooldown.max(5.0);
+            st.cool[di] = d.cooldown;
             let repeats = d.loops.iter().map(|(pin, lo, hi)| (pin.clone(), (lo + (rand::random::<f32>() * (hi - lo + 1) as f32) as u32).min(*hi).saturating_sub(1))).collect();
             // (from anywhere: the spot on the distractor's own floor)
             npc.home = Vec3::from(d.position);
+            npc.exact = true;
             npc.set_mode(Mode::Idle);
             commands.entity(e).try_insert(Distracted { d: di, t: 0.0, key: None, repeats, from: pos, settle: 0.0, walking: Some(0.0), home_was, sent: true, scripted: false, walk: default(), gone: Vec3::ZERO, turned: 0.0 });
             just_sent.insert(e);
@@ -155,13 +206,20 @@ fn distract(
             let length = m.map(|m| m.length).unwrap_or(4.0);
             // (or sent somewhere by the scripts)
             let alarmed = npc.is_down() || npc.alert != Alert::Unaware || npc.mode == Mode::Combat || npc.go.is_some();
-            let walked_off = dz.walking.is_some_and(|w| w > if dz.sent { 60.0 } else { 10.0 });
+            let walked_off = dz.walking.is_some_and(|w| w > if dz.sent { 60.0 } else { 30.0 });
             if alarmed || dz.t >= length || group.is_none() || walked_off {
                 commands.entity(e).try_remove::<(Distracted, ScriptedAnim)>();
+                if dz.walking.is_some() && std::env::var("DH_DISTRACT_LOG").is_ok() {
+                    info!("distraction: {} gives up {} after {:.1} s at {:.2} (alarmed {alarmed}, {:?}, {:?})", npc.name, d.name, dz.walking.unwrap_or(0.0), tf.translation, npc.alert, npc.mode);
+                }
                 if looks.get(e).is_ok_and(|l| l.1) {
                     commands.entity(e).try_remove::<SceneLook>();
                 }
+                // (its wait runs from its end: every word to the scripts sets it, 0x00B79B80)
+                st.cool[dz.d] = d.cooldown;
+                st.tired.insert(e, TIRED);
                 // back to its rounds
+                npc.exact = false;
                 npc.home = dz.home_was;
                 if !alarmed && npc.patrol.on {
                     npc.set_mode(Mode::Patrol);
@@ -176,11 +234,15 @@ fn distract(
             // walking there first (its "home" for now)
             if let Some(w) = dz.walking {
                 let spot = Vec3::from(d.position);
-                if (spot.xz() - tf.translation.xz()).length() > 0.7 || !npc.grounded && w < 2.0 {
+                // (right at it, or stopped by what stands about it: a table, a rail)
+                let off = (spot.xz() - tf.translation.xz()).length();
+                let stuck = w > 2.0 && off < 1.0 && npc.velocity.with_y(0.0).length() < 0.15;
+                if off > 0.35 && !stuck || !npc.grounded && w < 2.0 {
                     dz.walking = Some(w + dt);
                     continue;
                 }
                 dz.walking = None;
+                npc.exact = false;
                 dz.from = tf.translation;
                 dz.scripted = vm.as_ref().is_some_and(|vm| vm.plays_distraction(&d.name, Vec3::from(d.position)));
                 commands.entity(e).try_insert(ScriptedAnim);
@@ -287,23 +349,34 @@ fn distract(
                 st.near.remove(&(e, di));
                 continue;
             }
-            if flat > reach || st.near.contains(&(e, di)) {
+            if flat > reach || st.hidden.contains_key(&(e, di)) || !st.near.insert((e, di)) && !pulsing[di] {
                 continue;
             }
-            st.near.insert((e, di));
             if std::env::var("DH_DISTRACT_LOG").is_ok() {
                 info!("distraction: {} ({:?}, route {:?}) comes within reach of {} (cooling {:.0} s)", npc.name, npc.alert, route, d.name, st.cool[di].max(0.0));
             }
             if !d.routes.is_empty() && !route.is_some_and(|r| d.routes.iter().any(|x| x == r)) {
                 continue;
             }
+            let lineage = npc.npc_type.and_then(|t| scene.npc_types.get(t as usize)).map(|t| t.lineage.as_slice()).unwrap_or(&[]);
+            if !draws(d, lineage) || st.cool[di] > 0.0 || taken.contains(&di) || st.tired.contains_key(&e) {
+                continue;
+            }
+            // (and only one it can see: `m_bRequireLOS`, 0x00B81010)
+            if d.los {
+                let (eye, to) = (pos + Vec3::Y * LOOK_HEIGHT, at + Vec3::Y * LOS_HEIGHT);
+                let way = to - eye;
+                if ctx.as_ref().is_some_and(|c| c.cast_ray(eye, way.normalize_or_zero(), (way.length() - 0.3).max(0.0), true, walls).is_some()) {
+                    // (its chance not spent: once it sees it)
+                    st.near.remove(&(e, di));
+                    st.hidden.insert((e, di), 1.0);
+                    continue;
+                }
+            }
             let calm = npc.alert == Alert::Unaware;
             let (chance, look) = if calm { (d.chance, d.look) } else { (d.chance_wary, d.look_wary) };
             // (DH_DISTRACT_LOOK, tests: every passer-by looks rather than stops)
             let (chance, look) = if std::env::var_os("DH_DISTRACT_LOOK").is_some() { (0.0, 1.0) } else { (chance, look) };
-            if st.cool[di] > 0.0 {
-                continue;
-            }
             // only those whose kind has the scene's animations (the guards' scenes aren't the
             // weepers')
             let fits = d.matinee.and_then(|i| matinees.get(i as usize)).is_some_and(|m| {
@@ -318,7 +391,8 @@ fn distract(
                 // `m_DistractionTime`, else while near, as long as it lies within 90 degrees of its
                 // way): the scripts hear "Distracted Looked At start"; before, none looked
                 if roll < chance + look {
-                    st.cool[di] = d.cooldown.max(5.0);
+                    st.cool[di] = d.cooldown;
+                    st.tired.insert(e, TIRED);
                     let left = if d.time[1] > 0.0 { d.time[0] + rand::random::<f32>() * (d.time[1] - d.time[0]) } else { -1000.0 };
                     commands.entity(e).try_insert(crate::npc::LookAtSpot { at: at + Vec3::Y * LOOK_HEIGHT, left, reach: reach + 1.5 });
                     used.write(Interaction::Distracted { distractor: d.name.clone(), at, spawner: npc.spawner, out: "Distracted Looked At start" });
@@ -331,11 +405,12 @@ fn distract(
             if !fits {
                 continue;
             }
-            st.cool[di] = d.cooldown.max(5.0);
+            st.cool[di] = d.cooldown;
             let repeats = d.loops.iter().map(|(pin, lo, hi)| (pin.clone(), (lo + (rand::random::<f32>() * (hi - lo + 1) as f32) as u32).min(*hi).saturating_sub(1))).collect();
             // it walks to the spot (unless there), then plays the scene
             let home_was = npc.home;
             npc.home = Vec3::new(at.x, pos.y, at.z);
+            npc.exact = true;
             npc.set_mode(Mode::Idle);
             commands.entity(e).try_insert(Distracted { d: di, t: 0.0, key: None, repeats, from: pos, settle: 0.0, walking: Some(0.0), home_was, sent: false, scripted: false, walk: default(), gone: Vec3::ZERO, turned: 0.0 });
             if std::env::var("DH_DISTRACT_LOG").is_ok() {
@@ -343,5 +418,20 @@ fn distract(
             }
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_distractor_draws_the_kinds_it_names() {
+        let who = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let d = dhcook::format::Distractor { only: who(&["Pwn_CityGuard"]), not: who(&["Pwn_Officer"]), ..default() };
+        assert!(draws(&d, &who(&["Pwn_CityGuard_Tall", "Pwn_CityGuard"])), "by what it falls back on");
+        assert!(!draws(&d, &who(&["Pwn_Maid"])));
+        assert!(!draws(&d, &who(&["Pwn_Officer", "Pwn_CityGuard"])));
+        assert!(draws(&default(), &who(&["Pwn_Maid"])), "none named: any");
     }
 }

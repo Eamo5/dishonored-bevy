@@ -100,6 +100,8 @@ pub const MAX_TEXTURES: usize = 12;
 /// [1] its colour times brightness  [2].x the view model's projection scale (1 / tan of half
 /// its vertical field of view; 0: the view's).
 pub const INSTANCE_STRIDE: u32 = 8;
+/// `[3].z` of a mesh particle's instance: `[4]` holds its colour and alpha.
+pub const INSTANCE_PARTICLE: u32 = 3;
 
 pub struct Program {
     pub wgsl: String,
@@ -142,7 +144,12 @@ fn expr(e: &Expr, slot: &mut usize) -> String {
             let s = *slot;
             *slot += 1;
             if s < MAX_PARAMS {
-                format!("ue_mat.p[{s}]")
+                // (a mesh particle's colour, which the engine gives each of them)
+                if matches!(e, Expr::VectorParameter(n, _) if n.eq_ignore_ascii_case("MeshEmitterVertexColor")) {
+                    format!("ue_mesh_color(ue_mat.p[{s}])")
+                } else {
+                    format!("ue_mat.p[{s}]")
+                }
             } else {
                 "vec4<f32>(0.0)".into()
             }
@@ -637,6 +644,10 @@ fn ue_scale(s: f32) -> mat4x4<f32> {
     return mat4x4<f32>(vec4<f32>(s, 0.0, 0.0, 0.0), vec4<f32>(0.0, s, 0.0, 0.0), vec4<f32>(0.0, 0.0, s, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
 }
 fn ue_clamped(k: u32) -> bool { return (ue_mat.clamp_mask & (1u << k)) != 0u; }
+// a mesh particle's colour: its instance's (info.z `INSTANCE_PARTICLE`), else the material's own
+fn ue_mesh_color(own: vec4<f32>) -> vec4<f32> {
+    return select(own, ue_inst[ue_base + 4u], bitcast<u32>(ue_inst[ue_base + 3u].z) == 3u);
+}
 fn ue_fmod(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> { return a - b * trunc(a / b); }
 fn ue_div(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> { return select(a / b, vec4<f32>(0.0), b == vec4<f32>(0.0)); }
 fn ue_append(a: vec4<f32>, b: vec4<f32>, n: u32) -> vec4<f32> {

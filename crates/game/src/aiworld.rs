@@ -69,6 +69,7 @@ pub struct AiWorld {
     hideouts: Vec<Vec<Collider>>,
     /// possession volumes Corvo can't leave his host in
     possession: Vec<Vec<Collider>>,
+    magic: Vec<Vec<Collider>>,
     pub markers: dhcook::format::AiMarkers,
     /// spawners already called in as reinforcements
     reinforced: HashSet<u32>,
@@ -117,6 +118,11 @@ impl AiWorld {
     pub fn no_unpossess(&self, p: Vec3) -> bool {
         self.possession.iter().any(|h| inside(h, p))
     }
+    /// Whether the powers fail him here (`DisDLC07MagicSuppressionVolume`, asked with the
+    /// Overseers' tunes: 0x00BD7390, decoded for this rewrite).
+    pub fn no_magic(&self, p: Vec3) -> bool {
+        self.magic.iter().any(|h| inside(h, p))
+    }
     /// Whether a character stays within its tether volumes there (none: anywhere).
     pub fn within_tether(&self, tether: &[u32], p: Vec3) -> bool {
         tether.is_empty() || tether.iter().filter_map(|v| self.tethers.get(v)).any(|h| inside(h, p)) || !tether.iter().any(|v| self.tethers.contains_key(v))
@@ -142,6 +148,10 @@ fn build_ai_world(level: Option<Res<LevelInfo>>, mut ai: ResMut<AiWorld>) {
             "DisHideoutVolume" => {
                 let h = hulls_of(v);
                 ai.hideouts.push(h);
+            }
+            "DisDLC07MagicSuppressionVolume" => {
+                let h = hulls_of(v);
+                ai.magic.push(h);
             }
             "DisPossessionVolume" if v.no_unpossess => {
                 let h = hulls_of(v);

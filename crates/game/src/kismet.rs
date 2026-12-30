@@ -226,7 +226,7 @@ pub enum Effect {
     StartMap(String),
     Door(Val, DoorCmd),
     /// harm done (healed, if negative); put to sleep instead (`DisDamageType_InstantSleep`)
-    Damage(Val, f32, bool),
+    Damage(Val, f32, bool, Option<f32>),
     Message(String),
     /// a tutorial line, up so long while shown (`m_fDuration`; unset: until put away), and
     /// whether it shows while the HUD is hidden (`m_bForceDisplay`)
@@ -1330,6 +1330,38 @@ mod conversation_tests {
         assert!(vm.condition(&KBranch::Seen { player: true, conv: "Talk".into(), label: "told".into() }, Some(7)) == Some(1));
     }
 
+    /// A conversation takes its speaker only from one that ranks lower.
+    #[test]
+    fn a_conversation_gives_way_to_one_that_ranks_higher() {
+        let mut vm = speaker(None);
+        let tree = &mut Arc::get_mut(&mut vm.g).unwrap().dialog_trees[0];
+        for (rank, label) in [(3, "Same"), (4, "Higher")] {
+            tree.conversations.push(KConversation { label: label.into(), path: label.into(), steps: vec![S::Line(label.into(), 0), S::End], rank, ..Default::default() });
+        }
+        tree.conversations[0].rank = 3;
+        vm.start_conversation(0, 0, 0);
+        vm.tick_conversations(0.1);
+        vm.start_conversation(0, 0, 1);
+        vm.tick_conversations(0.1);
+        assert_eq!(said(&mut vm), ["one"], "its like doesn't break it off");
+        assert!(!vm.fired_convs.contains("Same"));
+        vm.start_conversation(0, 0, 2);
+        vm.tick_conversations(0.1);
+        assert_eq!(said(&mut vm), ["Higher"]);
+    }
+
+    /// A conversation doesn't start with a speaker as it mustn't be.
+    #[test]
+    fn a_conversation_waits_for_its_speaker_to_be_calm() {
+        let mut vm = speaker(None);
+        Arc::get_mut(&mut vm.g).unwrap().dialog_trees[0].conversations[0].barred = vec![(0, 1 | 4)];
+        vm.walk_speaker = Some(0);
+        for (status, starts) in [(0, false), (1, true), (2, false), (3, true)] {
+            vm.speaker_status.insert(0, status);
+            assert_eq!(vm.walk_tree(0, 0, 0).is_some(), starts, "status {status}");
+        }
+    }
+
     /// A conversation holds the player's view on its speaker until it lets go or ends.
     #[test]
     fn a_conversation_holds_the_view_on_its_speaker() {
@@ -1344,6 +1376,7 @@ mod conversation_tests {
         vm.tick_conversations(60.0);
         assert!(vm.conv_look.is_none(), "let go");
         // (and with its conversation's end)
+        vm.convs.clear();
         Arc::get_mut(&mut vm.g).unwrap().dialog_trees[0].conversations[0].steps = vec![S::LookAt { speaker: Some(0), at: None, blend: 0.4, limits: None, zoom: None, duration: None }, S::Line("one".into(), 0), S::End];
         vm.start_conversation(0, 0, 0);
         vm.tick_conversations(0.1);
@@ -1915,6 +1948,8 @@ pub struct Vm {
     /// the speakers whose brains suspect (the conversations' suspicion checks read it,
     /// `DisConv_CheckSpeakerSuspicionLevel`, 0x00CAB4B0)
     pub speaker_suspecting: HashSet<u32>,
+    /// those whose conversation quiets all other talk (`m_bMakeOtherDialogQuiet`)
+    pub quieting: HashSet<Entity>,
     pub player_group: Option<String>,
     conv_busy: HashMap<u32, (Option<Busy>, bool)>,
     conv_ending: HashSet<u32>,
@@ -2071,6 +2106,8 @@ pub struct Vm {
     /// the health of each character by its spawner, this frame's script damage taken off (none
     /// left: it takes no more, and its damage events hear no more)
     pub npc_health: HashMap<u32, f32>,
+    /// how low each character may go (`DisSeqAct_LimitPawnMinHealth`), as of the ops run
+    min_health: HashMap<u32, f32>,
     npc_duty: HashMap<u32, Option<Vec3>>,
     /// the character possessed last frame (`DisSeqEvent_Possessed` Started / Finished)
     possessed_was: Option<u32>,
@@ -2377,6 +2414,7 @@ impl Vm {
             speaker_group: HashMap::new(),
             speaker_possessed: HashSet::new(),
             speaker_suspecting: HashSet::new(),
+            quieting: HashSet::new(),
             player_group: None,
             conv_busy: HashMap::new(),
             conv_ending: HashSet::new(),
@@ -2455,6 +2493,7 @@ impl Vm {
             active_count: 0,
             npc_pos: HashMap::new(),
             npc_health: HashMap::new(),
+            min_health: HashMap::new(),
             npc_duty: HashMap::new(),
             possessed_was: None,
             patrol_points: None,
@@ -3280,7 +3319,7 @@ impl Vm {
         if taken.contains(&speaker) || with.is_some_and(|s| taken.contains(&s)) || self.speaker_down(me) || other.is_some_and(|a| self.speaker_down(a)) {
             return None;
         }
-        if cv.once && self.fired_convs.contains(&cv.path) || cv.not_in_combat && self.player_combat || cv.near.is_some_and(|r| !self.player_near(me, r)) {
+        if cv.once && self.fired_convs.contains(&cv.path) || cv.not_in_combat && self.player_combat || cv.near.is_some_and(|r| !self.player_near(me, r)) || self.barred(me, cv, other) {
             return None;
         }
         if let Some(p) = &cv.partner {
@@ -4069,6 +4108,11 @@ impl Vm {
                 // die again so. Before, they were kept at 1 for good)
                 let min = self.pi(op, "m_MinimumHealth").unwrap_or(0) as f32;
                 let targets = self.read(op, "Target");
+                for t in &targets {
+                    if let Val::Actor(a) = t {
+                        self.min_health.insert(*a, min);
+                    }
+                }
                 self.ai_fx.push(crate::script_world::AiFx::MinHealth { targets, min });
                 self.fire(op, 0);
             }
@@ -5134,8 +5178,9 @@ impl Vm {
                             }
                             self.scripted_hurt.insert(*a, self.time);
                             self.take_damage(*a, &class, amount, by_player);
+                            let least = self.min_health.get(a).copied().unwrap_or(0.0);
                             if let Some(h) = self.npc_health.get_mut(&s) {
-                                *h -= amount;
+                                *h = (*h - amount).max(least.min(*h));
                             }
                         }
                     }
@@ -5148,7 +5193,10 @@ impl Vm {
                             continue;
                         }
                     }
-                    self.effects.push(Effect::Damage(t, if heal { -amount } else { amount }, sleep));
+                    // (kept to what the scripts let it down to as it is dealt: the sleeping hounds
+                    // are left at 1, by a limit lifted right after)
+                    let least = if let Val::Actor(a) = &t { self.min_health.get(a).copied() } else { None };
+                    self.effects.push(Effect::Damage(t, if heal { -amount } else { amount }, sleep, least));
                 }
                 self.fire(op, 0);
             }
@@ -7034,6 +7082,23 @@ impl Vm {
         }
     }
 
+    /// Whether one of a conversation's speakers is as it can't start with (`m_bNotWhileInCombat`,
+    /// `m_bNotWhileSuspicious`, `m_bNotWhileFearful`), had by `owner`, set off by `with`.
+    fn barred(&self, owner: u32, cv: &dhcook::format::KConversation, with: Option<u32>) -> bool {
+        cv.barred.iter().any(|(slot, when)| {
+            let who = if *slot == 1 { with.or_else(|| self.slot_speaker(owner, 1)) } else { self.slot_speaker(owner, *slot) };
+            let Some(who) = who else { return false };
+            let suspects = self.speaker_suspecting.contains(&who);
+            let now = match self.speaker_status.get(&who) {
+                Some(0) if self.speaker_busy.get(&who) != Some(&Busy::Down) => 1,
+                Some(1) => 2,
+                Some(2) => 4,
+                _ => 0,
+            } | if suspects { 2 } else { 0 };
+            when & now != 0
+        })
+    }
+
     /// What a speaker (or one answering for a one-shot dialogue actor) is doing that its
     /// conversation minds: the most pressing.
     fn busy(&self, actor: u32) -> Option<Busy> {
@@ -7071,8 +7136,35 @@ impl Vm {
         Some((o, on))
     }
 
-    /// Start a conversation of a tree, spoken by `actor` (it stops what it was saying).
+    /// The characters a conversation had by `owner` can't be had without: whoever speaks for it, and
+    /// a one-shot's further speakers it names.
+    fn needed(&self, owner: u32, cv: &dhcook::format::KConversation) -> Vec<u32> {
+        [0].iter().chain(&cv.slots).filter_map(|s| self.slot_speaker(owner, *s)).collect()
+    }
+
+    /// Start a conversation of a tree, spoken by `actor`. One of its speakers in another that ranks
+    /// as high (`m_Priority`) isn't free for it, and it isn't had; from lower ones it takes them, and
+    /// those end (the speakers' availability, 0x00C9D1F0, as roshan's r614/blink research decoded it).
     fn start_conversation(&mut self, actor: u32, tree: usize, conv: u32) {
+        let g = self.g.clone();
+        if let Some(cv) = g.dialog_trees.get(tree).and_then(|t| t.conversations.get(conv as usize)) {
+            let needs = self.needed(actor, cv);
+            let mut taken = Vec::new();
+            for c in &self.convs {
+                let Some(had) = g.dialog_trees.get(c.1).and_then(|t| t.conversations.get(c.2)) else { continue };
+                if self.conv_ending.contains(&c.0) || !self.needed(c.0, had).iter().chain(self.conv_partner.get(&c.0)).any(|a| needs.contains(a)) {
+                    continue;
+                }
+                if had.rank >= cv.rank {
+                    if self.trace {
+                        info!("kismet: conversation {} can't be had: {} ranks {} against {}", cv.label, had.label, had.rank, cv.rank);
+                    }
+                    return;
+                }
+                taken.push(c.0);
+            }
+            self.convs.retain(|c| !taken.contains(&c.0));
+        }
         self.conv_ending.remove(&actor);
         self.walked_away.remove(&actor);
         self.conv_partner.remove(&actor);
@@ -7143,7 +7235,7 @@ impl Vm {
                 // down
                 let speaker = self.walk_speaker;
                 let away = cv.near.zip(speaker).is_some_and(|(r, a)| !self.player_near(a, r));
-                let down = speaker.is_some_and(|a| self.speaker_down(a));
+                let down = speaker.is_some_and(|a| self.speaker_down(a) || self.barred(a, cv, None));
                 (!(cv.once && self.fired_convs.contains(&cv.path) || cv.not_in_combat && self.player_combat || away || down)).then_some(*c)
             }
             // (the nodes' outputs are the negative one first: a flag unset, a conversation not
@@ -8197,7 +8289,7 @@ fn heart_place(map: &str, mission: usize) -> &'static str {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn setup(
+pub fn setup(
     mut commands: Commands,
     level: Option<Res<LevelInfo>>,
     mut campaign: ResMut<crate::gameplay::Campaign>,
@@ -8396,7 +8488,7 @@ fn setup(
         if let Some(t) = a.item_trigger.as_ref() {
             let label = t.text.trim().trim_start_matches("`GBA_Use`").trim();
             let mut ec = commands.spawn((
-                Usable { actor: i as u32, label: if label.is_empty() { "Use".into() } else { label.to_string() }, name: t.name.clone(), trigger: None, hands_free: true },
+                Usable { actor: i as u32, label: if label.is_empty() { "Use".into() } else { label.to_string() }, name: t.name.clone(), trigger: None, hands_free: true, no_host: true },
                 crate::interact::NeedsItem { item: t.item.clone(), quantity: t.quantity, remove: t.remove, radius: t.radius },
                 Transform::from_translation(Vec3::from(a.position)),
                 DespawnOnExit(GameState::InGame),
@@ -8419,7 +8511,7 @@ fn setup(
             _ => (String::new(), String::new()),
         };
         let mut ec = commands.spawn((
-            Usable { actor: i as u32, label: if label.is_empty() { "Use".into() } else { label }, name, trigger, hands_free: a.hands_free },
+            Usable { actor: i as u32, label: if label.is_empty() { "Use".into() } else { label }, name, trigger, hands_free: a.hands_free, no_host: a.no_host },
             Transform::from_translation(Vec3::from(a.position) + Vec3::Y * 0.2),
             DespawnOnExit(GameState::InGame),
         ));
@@ -8684,7 +8776,7 @@ fn talk_prompts(
                 let (package, object) = npc.pawn.split_once('.').unwrap_or((&npc.pawn, &npc.pawn));
                 // (the HUD's "Talk", `m_InteractionTexts[29]`, under their name)
                 let name = data.0.pawn_names.get(object).or(data.0.pawn_names.get(package)).cloned().unwrap_or_default();
-                commands.entity(e).try_insert(Usable { actor: a, label: "Talk".into(), name, trigger: None, hands_free: true });
+                commands.entity(e).try_insert(Usable { actor: a, label: "Talk".into(), name, trigger: None, hands_free: true, no_host: true });
             }
             (None, Some(_)) => {
                 commands.entity(e).try_remove::<Usable>();
@@ -9078,6 +9170,9 @@ fn world_events(
             }
         }
     }
+    let quiets = |c: &&(u32, usize, usize, usize, f32)| vm.g.dialog_trees.get(c.1).and_then(|t| t.conversations.get(c.2)).is_some_and(|cv| cv.quiets);
+    let talkers: HashSet<u32> = vm.convs.iter().filter(quiets).flat_map(|c| (0..12).filter(|s| *s != 2).filter_map(|s| vm.slot_speaker(c.0, s))).filter_map(|a| vm.g.actors.get(a as usize)?.spawner).collect();
+    vm.quieting = if talkers.is_empty() { HashSet::new() } else { npcs.iter().filter(|(_, _, f, _)| talkers.contains(&f.0)).map(|n| n.0).collect() };
     // the speaker the player's view is held on: its head (`DHR_HEAD`), where it is now
     if let Some(head) = vm.conv_look.as_ref().and_then(|l| l.speaker).and_then(|a| vm.speaker_at(a).first().copied()).map(|p| p + Vec3::Y * 0.75) {
         if let Some(l) = vm.conv_look.as_mut() {
@@ -10214,7 +10309,7 @@ pub fn apply_effects(
                     }
                 }
             }
-            Effect::Damage(v, amount, sleep) => match v {
+            Effect::Damage(v, amount, sleep, least) => match v {
                 Val::Player => {
                     if sleep {
                     } else if amount >= 0.0 {
@@ -10234,7 +10329,7 @@ pub fn apply_effects(
                                 commands.entity(e).try_insert(crate::ragdoll::GoLimp::now(Vec3::ZERO, None));
                                 continue;
                             }
-                            npc.health -= amount;
+                            npc.health = if amount > 0.0 { (npc.health - amount).max(least.unwrap_or(npc.min_health).min(npc.health)) } else { npc.health - amount };
                             if npc.health <= 0.0 {
                                 npc.scripted_death = true;
                                 npc.mode = Mode::Dead;

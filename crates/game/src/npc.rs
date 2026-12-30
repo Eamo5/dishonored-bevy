@@ -356,6 +356,9 @@ pub struct Npc {
     pub path: Option<(f32, f32)>,
     /// stopped with its stop's clip, short of its goal (reached, within `UNACCURACY`)
     pub halted: bool,
+    /// it goes right to its place (a distractor's scene is played there: the go-to's exact
+    /// placement), not stopping short of it
+    pub exact: bool,
     /// knocked off its feet, limp till it lies still (`ragdoll`), then getting up
     pub floored: bool,
     /// lying still after it, getting up: from its back (or its front)
@@ -3067,6 +3070,7 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
         wish: Vec3::ZERO,
         path: None,
         halted: false,
+        exact: false,
         floored: false,
         rise: None,
         leg_hit: None,
@@ -5546,7 +5550,7 @@ pub(crate) fn npc_brain(
             Mode::Idle => {
                 // (stopped short with its stop's clip, it is there)
                 let away = pos.distance(npc.home);
-                npc.target = if away > 0.6 && !(npc.halted && away < UNACCURACY) { Some(npc.home) } else { None };
+                npc.target = if away > if npc.exact { 0.25 } else { 0.6 } && !(npc.halted && !npc.exact && away < UNACCURACY) { Some(npc.home) } else { None };
                 if npc.target.is_none() {
                     // occasionally glance around
                     npc.look = (npc.mode_timer * 0.4).sin() * 0.6;
@@ -8151,6 +8155,11 @@ impl NpcAnim {
         self.marks.get(&clip).map(|m| m.shakes.as_slice()).unwrap_or(&[])
     }
 
+    /// The noises a clip of its makes for the AI (`DisNotify_MakeAINoise`).
+    pub fn clip_noises(&self, clip: ClipId) -> &[(f32, String, String)] {
+        self.marks.get(&clip).map(|m| m.noises.as_slice()).unwrap_or(&[])
+    }
+
     pub fn clip_fx(&self, clip: ClipId) -> &[dhcook::format::ClipFx] {
         self.marks.get(&clip).map(|m| m.fx.as_slice()).unwrap_or(&[])
     }
@@ -9744,7 +9753,7 @@ fn npc_select_anim(
                 let way = (-npc.wish.x).atan2(-npc.wish.z);
                 let ahead = npc.wish.length_squared() > 0.01 && ((way - npc.yaw + PI).rem_euclid(TAU) - PI).abs() <= 22.5f32.to_radians();
                 let next = npc.stride * 0.5;
-                if let Some(c) = foot.and_then(|f| set.walk_stop[f]).filter(|_| ahead && npc.go.is_none() && left < UNACCURACY && left - WALK_STRAIGHT < next * 0.5) {
+                if let Some(c) = foot.and_then(|f| set.walk_stop[f]).filter(|_| ahead && npc.go.is_none() && !npc.exact && left < UNACCURACY && left - WALK_STRAIGHT < next * 0.5) {
                     let len = lib.duration(c);
                     let v0 = npc.velocity.with_y(0.0).length().max(0.3);
                     // (down from its pace to a stop as far as the clip goes)

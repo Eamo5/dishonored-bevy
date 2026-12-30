@@ -387,8 +387,10 @@ pub struct Usable {
     /// what it does (the prompt's verb) and its name above it
     pub label: String,
     pub name: String,
-    /// not with a thing in hand (`m_bUsableWhileCarryingSomething` off)
+    /// not with a thing in hand (`m_bUsableWhileCarryingSomething` off), nor while possessing someone
+    /// (`m_bUsableWhilePossessing` off)
     pub hands_free: bool,
+    pub no_host: bool,
     /// a trigger's (`SeqEvent_Used`): from how far (`InteractDistance`, m), and only while its
     /// event and its touch are on
     pub trigger: Option<f32>,
@@ -778,18 +780,20 @@ fn find_focus(
         let d = to.length();
         ctx.as_ref().and_then(|c| c.cast_ray(eye, to / d.max(1e-3), (d - 0.35).max(0.0), true, world)).is_some()
     };
-    // possessing someone: only the doors and the like, as one whose possessable tweak lets it
-    // (`m_bCanUseUsablesWhilePossessed`: a person, `Twk_Possessable_BaseNPC`; no animal): nothing
-    // taken, no body lifted. Before, a rat opened doors and took the coins it looked at
+    // possessing someone: as one whose possessable tweak lets it (`m_bCanUseUsablesWhilePossessed`:
+    // a person, `Twk_Possessable_BaseNPC`; no animal), he uses doors and the like and takes what
+    // lies about for Corvo (a pickup's user, 0x00A2AFE0: a possessed pawn's own player), but for the
+    // runes (`m_bNotUsableWhilePossessing`, 0x00C27850): no pocket picked, no body lifted
     let possessed = possession.host.is_some();
     if possessed && !possession.body.map_or(true, |b| b.usables) {
         return;
     }
-    // (score, what, what can be done, its name)
+    // (score, what, what can be done, its name; and one shown but not to be used)
     let mut best: Option<(f32, Entity, String, String)> = None;
+    let mut barred: Option<Entity> = None;
     for (e, p, t, pocket) in &pickups {
-        if possessed {
-            break;
+        if possessed && pocket.is_some() {
+            continue;
         }
         let to = t.translation - eye;
         let d = to.length();
@@ -839,7 +843,12 @@ fn find_focus(
         };
         // what can be taken comes first when it's looked at
         if best.as_ref().map(|b| score < b.0).unwrap_or(true) {
-            let (text, label) = pickup_words(level.as_deref(), p, pocket.is_some());
+            let (mut text, label) = pickup_words(level.as_deref(), p, pocket.is_some());
+            barred = None;
+            if let Some(why) = level.as_ref().filter(|_| possessed).and_then(|l| l.scene.pickups.get(p.index as usize)).and_then(|d| d.no_host.clone()) {
+                text = why;
+                barred = Some(e);
+            }
             best = Some((score, e, text, label));
         }
     }
@@ -897,6 +906,9 @@ fn find_focus(
     for (e, u, t, need, bounds) in &usables {
         // (one the scripts turned off: not to be used)
         if vm.as_ref().is_some_and(|v| v.usable_off(u.actor)) {
+            continue;
+        }
+        if possessed && u.no_host {
             continue;
         }
         // (one used with something carried: only while on, and with it in hand)
@@ -981,7 +993,7 @@ fn find_focus(
     }
     if let Some((_, e, text, title)) = best {
         focus.0 = true;
-        focus.1 = Some(e);
+        focus.1 = (barred != Some(e)).then_some(e);
         focus.2 = text;
         focus.3 = title;
     }
