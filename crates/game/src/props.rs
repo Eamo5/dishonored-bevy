@@ -1196,6 +1196,11 @@ fn prop_hits(
         // (broken once: several blasts in one frame, a volley's arrows, hit it only once more)
         let was = prop.health;
         prop.health = (prop.health - dmg).max(0.0);
+        // a whale oil tank hurt: the scripts told (`DisSeqEvent_WhaleOilBattery`; burst by it,
+        // "Destroyed" alone, our reading: the two lead to the same place)
+        if let (Some(vm), true) = (vm.as_mut(), m.tank.is_some() && was > prop.health && prop.health > 0.0) {
+            vm.tank_hurt(m.instance);
+        }
         // its steps: every one whose health threshold it has fallen to, each heard by the
         // scripts in turn ("Broken 100%" for the last, "Broken 50%" for the one before it:
         // the steps after it, 0x00A34460), its last its break (0x00A284B0, decoded for this

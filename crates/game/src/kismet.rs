@@ -3522,6 +3522,13 @@ impl Vm {
         }
     }
 
+    /// A whale oil tank hurt, but not burst (`DisSeqEvent_WhaleOilBattery`'s "Damage Taken").
+    pub fn tank_hurt(&mut self, instance: u32) {
+        for a in self.instance_actor.get(&instance).cloned().unwrap_or_default() {
+            self.actor_event(a, &["DisSeqEvent_WhaleOilBattery"], OutSel::Desc("Damage Taken"), Some(Val::Player));
+        }
+    }
+
     /// Something took damage (UE3 `SeqEvent_TakeDamage.HandleDamage`): each of its damage
     /// events taking that type (one of its `DamageTypes`, else none of its
     /// `IgnoreDamageTypes`, by class lineage) and at least its `MinDamageAmount` adds it up,
