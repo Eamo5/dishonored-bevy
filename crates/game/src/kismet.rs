@@ -1724,6 +1724,25 @@ mod tower_save_tests {
 
     /// A volume's collision as the scripts set it: kept in saves; touching collides but
     /// blocks nothing; the actor's own default set again forgets the change.
+    /// What the scripts have set for good, and where their conversations are, outlive a save.
+    #[test]
+    fn lasting_script_state_survives_saves() {
+        let mut vm = Vm::new(Arc::new(Graph::default()), &[]);
+        vm.min_health.insert(1, 5.0);
+        vm.conv_soiree.insert(2, vec![8]);
+        vm.conv_ending.insert(2);
+        vm.walked_away.insert(3);
+        vm.pins_pulled.insert(4, vec!["Loop".into()]);
+        vm.highlights.insert(5);
+        vm.input_off = true;
+        let saved = serde_json::to_string(&vm.save_state()).unwrap();
+        let mut vm = Vm::new(Arc::new(Graph::default()), &[]);
+        assert!(vm.restore_state(serde_json::from_str(&saved).unwrap()));
+        assert_eq!((vm.min_health.get(&1), vm.conv_soiree.get(&2)), (Some(&5.0), Some(&vec![8])));
+        assert!(vm.conv_ending.contains(&2) && vm.walked_away.contains(&3) && vm.highlights.contains(&5) && vm.input_off);
+        assert_eq!(vm.pins_pulled.get(&4), Some(&vec!["Loop".to_string()]));
+    }
+
     /// Triggers attached to a character or to what a scene moves stay so over a save.
     #[test]
     fn attached_triggers_survive_saves() {
@@ -1849,6 +1868,23 @@ pub struct VmSave {
     /// who is on their way where the scripts sent them
     #[serde(default)]
     go_tos: Vec<(u32, Vec<u32>)>,
+    /// how low each character may go, by the scripts; the scenes conversations wait on, those
+    /// breaking off and those walked away from; pins pulled before their scene began; what is lit
+    /// up; whether Corvo's hands are held
+    #[serde(default)]
+    min_health: HashMap<u32, f32>,
+    #[serde(default)]
+    conv_soiree: HashMap<u32, Vec<u32>>,
+    #[serde(default)]
+    conv_ending: Vec<u32>,
+    #[serde(default)]
+    walked_away: Vec<u32>,
+    #[serde(default)]
+    pins_pulled: HashMap<u32, Vec<String>>,
+    #[serde(default)]
+    highlights: Vec<u32>,
+    #[serde(default)]
+    input_off: bool,
     /// the triggers attached to characters and to what scenes move
     #[serde(default)]
     touch_follow: HashMap<u32, (u32, Option<Vec3>)>,
@@ -7616,6 +7652,13 @@ impl Vm {
             timers: self.timers.clone(),
             latent: self.latent.clone(),
             go_tos: self.go_tos.iter().map(|(op, who)| (*op, who.clone())).collect(),
+            min_health: self.min_health.clone(),
+            conv_soiree: self.conv_soiree.clone(),
+            conv_ending: self.conv_ending.iter().copied().collect(),
+            walked_away: self.walked_away.iter().copied().collect(),
+            pins_pulled: self.pins_pulled.clone(),
+            highlights: self.highlights.iter().copied().collect(),
+            input_off: self.input_off,
             touch_follow: self.touch_follow.clone(),
             touch_ride: self.touch_ride.clone(),
             flags: self.flags.clone(),
@@ -7723,6 +7766,13 @@ impl Vm {
         for (a, ct) in &self.collision {
             self.ai_fx.push(crate::script_world::AiFx::Collision { targets: vec![Val::Actor(*a)], kind: ct.clone() });
         }
+        self.min_health = s.min_health;
+        self.conv_soiree = s.conv_soiree;
+        self.conv_ending = s.conv_ending.into_iter().collect();
+        self.walked_away = s.walked_away.into_iter().collect();
+        self.pins_pulled = s.pins_pulled;
+        self.highlights = s.highlights.into_iter().collect();
+        self.input_off = s.input_off;
         self.touch_follow = s.touch_follow;
         self.touch_ride = s.touch_ride;
         // (those on their way sent again)

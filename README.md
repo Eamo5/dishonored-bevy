@@ -500,7 +500,12 @@ are in the settings file, `pad_binding_set` 0-3):
   and whether it turns to ash; before, each was as its spawner made it once more. Seen with the
   general's post in Timsh's estate and a disarmed worker in the slaughterhouse. Triggers attached to a
   character (18 ops, most of them on being looked at) or to what a scene moves stay attached; before,
-  they were left where the level put them.
+  they were left where the level put them. The scripts' own state now keeps how low a character's
+  health may go (`DisSeqAct_LimitPawnMinHealth`), the scenes its conversations wait on, which of them
+  are breaking off or were walked away from, pins pulled ahead of their scene, what is highlighted
+  and whether Corvo's hands are held. Before, a load forgot them: a script's blow could kill one it
+  was meant to spare, and a conversation went on without its scene. Seen in Draper's sewers, where
+  one such limit and two waiting conversations come through a load as they were.
 - **Characters the scripts take everything from** (`DisSeqAct_RemoveInventoryItem` of
   `DishonoredInventoryItem`, the base of all items: two workers in the slaughterhouse) lose their
   sword and gun. Before, only a weapon named by its own class was taken, and they stayed armed.
