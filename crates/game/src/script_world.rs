@@ -1013,7 +1013,10 @@ fn apply_ai_fx(
                     if !sp.contains(&from.0) {
                         continue;
                     }
-                    if it.contains("sword") {
+                    if !add && it.ends_with("dishonoredinventoryitem") {
+                        // (all it carries, by their base class: two of the slaughterhouse's workers)
+                        (n.has_sword, n.ranged) = (false, 0);
+                    } else if it.contains("sword") {
                         n.has_sword = add;
                     } else if it.contains("assassinhand") {
                         n.ranged = if add { 3 } else if n.ranged == 3 { 0 } else { n.ranged };

@@ -198,6 +198,17 @@ pub struct LoadRequest(pub usize);
 
 const VERSION: u32 = 1;
 
+/// A character's post, its arms, its brain's flags and whether it turns to ash as it dies, as the
+/// scripts have left them.
+#[derive(Serialize, Deserialize, Clone)]
+struct Orders {
+    home: [f32; 3],
+    sword: bool,
+    ranged: u8,
+    flags: u8,
+    ash: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct NpcSave {
     spawner: u32,
@@ -226,6 +237,9 @@ pub struct NpcSave {
     psychic: bool,
     #[serde(default)]
     psychic_foes: Vec<u32>,
+    /// what else the scripts have told it (older saves: none, so as its spawner made it)
+    #[serde(default)]
+    orders: Option<Orders>,
     /// the bones lost to a beheading (`gore::Severed`)
     #[serde(default)]
     severed: Vec<usize>,
@@ -774,6 +788,7 @@ pub(crate) fn save_game(
                 follow: n.follow,
                 psychic: n.psychic,
                 psychic_foes: n.psychic_foes.clone(),
+                orders: Some(Orders { home: n.home.to_array(), sword: n.has_sword, ranged: n.ranged, flags: n.brain_flags, ash: n.ash_on_death }),
                 severed: sev.map(|s| s.0.clone()).unwrap_or_default(),
                 falling: falling.cloned(),
                 consumed,
@@ -1228,6 +1243,10 @@ pub(crate) fn restore_npcs(mut commands: Commands, mut q: Query<(Entity, &Restor
         n.awareness = s.awareness;
         if let Some(p) = s.patrol.clone() {
             n.patrol = p;
+        }
+        if let Some(o) = &s.orders {
+            n.home = Vec3::from(o.home);
+            (n.has_sword, n.ranged, n.brain_flags, n.ash_on_death) = (o.sword, o.ranged, o.flags, o.ash);
         }
         n.follow = s.follow;
         n.psychic |= s.psychic;

@@ -495,7 +495,13 @@ are in the settings file, `pad_binding_set` 0-3):
   Before, only "Out" ever came: with the general killed in Timsh's estate, the soldier following him
   never went back to his patrol, as he now does. Saves keep whom each follows, and who always knows
   where Corvo is (`DisSeqAct_AIPsychicAttention`); before, both were lost on loading. Saved while the
-  soldier followed him and loaded, the general's death still sends the soldier back.
+  soldier followed him and loaded, the general's death still sends the soldier back. They keep too the
+  post a character was given (`DisSeqAct_AIGuard`), the arms it was given or lost, its brain's flags
+  and whether it turns to ash; before, each was as its spawner made it once more. Seen with the
+  general's post in Timsh's estate and a disarmed worker in the slaughterhouse.
+- **Characters the scripts take everything from** (`DisSeqAct_RemoveInventoryItem` of
+  `DishonoredInventoryItem`, the base of all items: two workers in the slaughterhouse) lose their
+  sword and gun. Before, only a weapon named by its own class was taken, and they stayed armed.
 - **The bone a scripted look follows** (`DisSeqAct_PlayerTrackTarget`'s `m_TrackedBone`: 4 of its 29
   uses, `head_jnt`): the view turns to that bone of a character, wherever his pose has it. Before, it
   turned to a set height above his middle: as Coldridge's other assassin arrives by the sewer, that
