@@ -496,6 +496,10 @@ fn queue_souls(
     for view in &views {
         let Some(phase) = phases.get_mut(&view.retained_view_entity) else { continue };
         let Some(&view_key) = view_key_cache.get(&view.retained_view_entity) else { continue };
+        // (a water mirror's view has no depth to tell the seen from the hidden by: none there)
+        if !view_key.contains(MeshPipelineKey::DEPTH_PREPASS) {
+            continue;
+        }
         // (the view's key as it is: its bind group's layout, a multisampled depth prepass
         // and all; the mask itself is single-sampled, see `specialize`)
         for (render_entity, main_entity, kind) in &souls {

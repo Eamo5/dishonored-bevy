@@ -191,7 +191,9 @@ are in the settings file, `pad_binding_set` 0-3):
   a door). Characters' sight shows as the original cone particles from their eyes
   (`Ps_DVision_VCone_Blue_01`, red eyes in a fight) and heard noises as `Ps_DVision_Sounds`.
   The soul and composite shaders are the original pixel shaders (`dhtool mapshader`) by hand;
-  the soul pass is a custom render phase on Bevy's mesh pipeline after the grading pass.
+  the soul pass is a custom render phase on Bevy's mesh pipeline after the grading pass, for the
+  player's view alone (a water mirror's has no depth to tell the seen from the hidden by; asked for
+  them, its pipeline failed to build wherever water was mirrored).
 - **The post-process graph's screen warps** (`ppgraph.rs`): the original vector-field
   materials (`PPG_BendTimeVectors`, `PPG_BlinkVectors`, `PPG_UnderWaterVectorField`,
   `PPG_KOVectors` (a scripted knock's, `Epp_Knocked`: running out after 4 s on its own as the manager's `m_KnockOutTimer` does, as no script stops the Prison's torture or blast ones; before, their smear stayed on the screen through the escape), the plague's `PPG_AdrenalineVectors`), their `TPpMaterialPixelShader`
