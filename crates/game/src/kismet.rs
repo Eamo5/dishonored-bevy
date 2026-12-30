@@ -1924,6 +1924,8 @@ pub struct Vm {
     /// triggers the scripts attached to a character (`SeqAct_AttachToActor`): actor ->
     /// (its spawner, where the character was when it was attached, once known)
     pub touch_follow: HashMap<u32, (u32, Option<Vec3>)>,
+    /// triggers attached to something a scene moves (trigger, what carries it): they go with it
+    pub touch_ride: HashMap<u32, u32>,
     /// actors that are no characters the scripts moved (`SeqAct_Teleport`): where they are now
     pub moved: HashMap<u32, Vec3>,
     /// actors that are no characters the scripts destroyed (`SeqAct_Destroy`), gone for good
@@ -2408,6 +2410,7 @@ impl Vm {
             touch: Vec::new(),
             touching: HashSet::new(),
             touch_follow: HashMap::new(),
+            touch_ride: HashMap::new(),
             moved: HashMap::new(),
             gone: HashSet::new(),
             restored: false,
@@ -4204,6 +4207,10 @@ impl Vm {
                                 }
                                 _ => {
                                     self.touch_follow.remove(b);
+                                    match targets.iter().find_map(|v| if let Val::Actor(a) = v { Some(*a) } else { None }).filter(|_| !detach) {
+                                        Some(a) => self.touch_ride.insert(*b, a),
+                                        None => self.touch_ride.remove(b),
+                                    };
                                 }
                             }
                         }
@@ -7715,6 +7722,7 @@ impl Vm {
                 .iter()
                 .find(|(_, x)| **x == *a)
                 .and_then(|(s, _)| self.npc_pos.get(s).copied())
+                .or_else(|| self.moved.get(a).copied())
                 .or_else(|| self.g.actors.get(*a as usize).map(|x| Vec3::from(x.position))),
             Val::List(l) => l.iter().find_map(|x| self.position_of(x)),
             _ => None,

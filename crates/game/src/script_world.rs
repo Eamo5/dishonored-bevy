@@ -27,7 +27,7 @@ impl Plugin for ScriptWorldPlugin {
             .add_systems(Update, went.after(crate::npc::npc_brain).run_if(in_state(GameState::InGame)))
         .add_systems(PreUpdate, mute_buttons.after(crate::bindings::update_acts))
         .add_systems(Update, (apply_ai_fx.after(crate::kismet::apply_effects), apply_overrides, follow_and_sense, track_targets, cinematic_hud, scripted_shots, script_time, vanish_unseen, player_track, behaviors, beg, script_blasts, npc_materials).chain().run_if(in_state(GameState::InGame)))
-            .add_systems(Update, (sync_switches, scripted_severs, scripted_heads, script_traces, spawn_props, foreground_npcs).after(crate::kismet::apply_effects).run_if(in_state(GameState::InGame)));
+            .add_systems(Update, (sync_switches, scripted_severs, scripted_heads, script_traces, spawn_props, foreground_npcs, ride_triggers).after(crate::kismet::apply_effects).run_if(in_state(GameState::InGame)));
     }
 }
 
@@ -1416,6 +1416,32 @@ fn scripted_heads(
             let mut ec = commands.entity(e);
             ec.remove::<(MeshMaterial3d<crate::lightmap::WorldMaterial>, MeshMaterial3d<crate::ue3mat::Ue3Material>)>();
             mat.apply(&mut ec);
+        }
+    }
+}
+
+/// Triggers attached to something a scene moves (`SeqAct_AttachToActor`: a trap in Draper's
+/// sewers) go with it, from where it was as they were attached.
+fn ride_triggers(vm: Option<ResMut<Vm>>, insts: Query<(&crate::level::LevelInstance, &GlobalTransform)>, mut from: Local<std::collections::HashMap<u32, Vec3>>) {
+    let Some(mut vm) = vm else { return };
+    if vm.touch_ride.is_empty() {
+        if !from.is_empty() {
+            from.clear();
+        }
+        return;
+    }
+    let g = vm.g.clone();
+    let rides: Vec<(u32, u32)> = vm.touch_ride.iter().map(|(t, c)| (*t, *c)).collect();
+    for (trigger, carrier) in rides {
+        let (Some(t), Some(c)) = (g.actors.get(trigger as usize), g.actors.get(carrier as usize)) else { continue };
+        let Some(at) = insts.iter().find(|(i, _)| c.instances.contains(&i.index)).map(|(_, x)| x.translation()) else { continue };
+        let start = *from.entry(trigger).or_insert(at);
+        let to = Vec3::from(t.position) + at - start;
+        if vm.moved.get(&trigger).is_none_or(|was| was.distance(to) > 1e-3) {
+            vm.moved.insert(trigger, to);
+            if std::env::var_os("DH_SCRIPT_WORLD_LOG").is_some() {
+                info!("script world: {} rides {} to {to:.2}", t.name, c.name);
+            }
         }
     }
 }

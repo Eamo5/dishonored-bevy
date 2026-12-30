@@ -488,7 +488,9 @@ are in the settings file, `pad_binding_set` 0-3):
 - **The scripts' damage round a point** (`SeqAct_ModifyHealth`'s `bRadial`, `Radius`, `bFalloff`: one
   trap in Draper's sewers): nothing past its radius from its instigator, and less the further off
   within it, evenly (our reading). Before, it took its whole 40 wherever Corvo touched it; 1.24 m from
-  its middle it now takes 24.
+  its middle it now takes 24. Its trigger rides the fan's blade (`SeqAct_AttachToActor`, the one touch
+  trigger on something a scene moves), and goes with it as it breaks loose and flies down the tunnel;
+  before, only triggers on characters went with them, and this one stayed at the fan.
 - **The scripts' severed limbs** (`DisSeqAct_SeverLimb`): one whose piece is to be hidden
   (`m_bHideLimb`) is cut as an eaten one is, gone from the body with nothing left beside it. The body
   the hounds had in the Overseers' kennel (there only if an earlier choice put it there) lacks its
