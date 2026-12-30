@@ -2549,8 +2549,9 @@ pub fn drink_elixir(stats: &mut PlayerStats, attrs: &Attrs, mana: bool, sfx: &mu
     false
 }
 
-/// Dark Vision's grading over the world's (`Twk_DarkVision`'s `m_StaticUberAdjustement`), fading
-/// in and out over its level's durations.
+/// Dark Vision's gradings over the world's (`Twk_DarkVision`'s `m_StaticUberAdjustement`, and over
+/// it, as the power comes on, its `m_DynamicUberAdjustement`: 0x00BEE8D8, 0x00BEE8F0), fading in
+/// and out over its level's durations.
 fn dark_vision_post(powers: Res<Powers>, data: Res<Data>, stats: Res<PlayerStats>, mut post: ResMut<crate::postfx::PowerPost>) {
     use crate::postfx::PowerPost;
     if powers.dark_vision == post.layers.contains_key(&PowerPost::DARK_VISION) {
@@ -2562,7 +2563,13 @@ fn dark_vision_post(powers: Res<Powers>, data: Res<Data>, stats: Res<PlayerStats
     }
     let level = stats.power("DarkVision").max(1);
     let layer = data.active("DarkVision").map(|a| crate::postfx::PostLayer {
-        fields: crate::postfx::uber_fields(&a.params, "m_PpGlobalParameters.m_StaticUberAdjustement."),
+        fields: ["Static", "Dynamic"]
+            .iter()
+            .map(|n| format!("m_PpGlobalParameters.m_{n}UberAdjustement."))
+            // (a tweak without one has none of its fields, not the class's defaults)
+            .filter(|p| a.params.keys().any(|k| k.starts_with(p.as_str())))
+            .flat_map(|p| crate::postfx::uber_fields(&a.params, &p))
+            .collect(),
         fade_in: data.power_f("DarkVision", level, "m_PpPerLevelParameters.m_PowerFadeInDuration", 0.1),
         fade_out: data.power_f("DarkVision", level, "m_PpPerLevelParameters.m_PowerFadeOutDuration", 0.2),
     });

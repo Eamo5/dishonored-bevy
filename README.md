@@ -171,7 +171,11 @@ are in the settings file, `pad_binding_set` 0-3):
   Vision node, `AltScreen_Effects.PostProcessChain.Test_PPG`): the eyelid closes (top and
   bottom, `PPG_EyeLidFinal_Mat`) and opens from the middle on the power's look
   (`PPG_DarkVisionFinal_Mat`: darkened corners), the world takes the tweak's
-  `m_StaticUberAdjustement` (desaturated sepia) over the level's grading, and living beings
+  `m_StaticUberAdjustement` (desaturated sepia) over the level's grading and, as the power comes on,
+  its `m_DynamicUberAdjustement` over that (more exposure, contrast and film grain: 0x00BEE8D8,
+  0x00BEE8F0; before, only the first was applied, and the world was a pale brown where the original's
+  is a deep orange: at one brightness (85, 59, 46), now (85, 41, 14), in a capture of the original
+  (84, 38, 15)), and living beings
   are drawn as souls (`DarkVision_PMAT` / `DarkVision_Souls_INST`: yellow, brighter at the
   silhouette, a stirred behind colour through walls, fading out at the power's reach) into a
   mask mixed over the graded image in display space. What it shows, as the original's power
