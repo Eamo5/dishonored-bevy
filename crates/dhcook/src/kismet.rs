@@ -1682,9 +1682,14 @@ fn cook_matinee_as(pkg: &Package, idata: &Props, voices: &HashMap<[u32; 4], Vec<
                 "InterpTrackVisibility" => group.tracks.push(KTrack::Visibility(
                     keys("VisibilityTrack").iter().map(|k| (k.float("Time").unwrap_or(0.0), !matches!(k.get("Action"), Some(Value::Enum(a)) if a == "EVTA_Hide"))).collect(),
                 )),
-                "InterpTrackToggle" => group.tracks.push(KTrack::Toggle(
-                    keys("ToggleTrack").iter().map(|k| (k.float("Time").unwrap_or(0.0), !matches!(k.get("ToggleAction"), Some(Value::Enum(a)) if a == "ETTA_Off"))).collect(),
-                )),
+                "InterpTrackToggle" => {
+                    group.tracks.push(KTrack::Toggle(
+                        keys("ToggleTrack").iter().map(|k| (k.float("Time").unwrap_or(0.0), !matches!(k.get("ToggleAction"), Some(Value::Enum(a)) if a == "ETTA_Off"))).collect(),
+                    ));
+                    if matches!(tp.get("TermInstAction"), Some(Value::Enum(a)) if a == "ETTA_Off") {
+                        group.tracks.push(KTrack::ToggleEndsOff);
+                    }
+                }
                 "InterpTrackFloatProp" | "InterpTrackFloatMaterialParam" => {
                     let prop = str_of(&tp, "PropertyName");
                     group.tracks.push(KTrack::Float { prop, points: curve(pkg, &tp, "FloatTrack") });
@@ -1844,7 +1849,7 @@ fn cook_matinee_as(pkg: &Package, idata: &Props, voices: &HashMap<[u32; 4], Vec<
                     KTrack::Attach { keys, .. } => keys.iter().map(|k| k.0).fold(0.0, f32::max),
                     KTrack::Pins(k) => k.iter().map(|k| k.0 + k.1).fold(0.0, f32::max),
                     KTrack::MatParam { points, vector: false, .. } => points.iter().map(|k| k.t).fold(0.0, f32::max),
-                    KTrack::LookAtWays(_) | KTrack::LocoWays(_) | KTrack::AnimStretch(_) | KTrack::AnimWeight(_) | KTrack::AnimRoot(_) | KTrack::PinModes(_) | KTrack::Look(_) | KTrack::AiControl(_) | KTrack::MatParam { .. } | KTrack::Color { .. } | KTrack::Rtpc { .. } => 0.0,
+                    KTrack::ToggleEndsOff | KTrack::LookAtWays(_) | KTrack::LocoWays(_) | KTrack::AnimStretch(_) | KTrack::AnimWeight(_) | KTrack::AnimRoot(_) | KTrack::PinModes(_) | KTrack::Look(_) | KTrack::AiControl(_) | KTrack::MatParam { .. } | KTrack::Color { .. } | KTrack::Rtpc { .. } => 0.0,
                 };
                 end = end.max(last);
             }

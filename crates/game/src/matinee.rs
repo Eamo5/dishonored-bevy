@@ -111,6 +111,8 @@ pub struct MatineeState {
     fired: HashSet<(u32, usize, usize)>,
     /// how many of a toggle track's keys have passed (op, group, track, actor)
     toggled: HashMap<(u32, u32, u32, u32), usize>,
+    /// what playing scenes switch off as they end (op, actor)
+    ends_off: HashSet<(u32, u32)>,
 }
 
 /// Corvo's look in a scene: the way it faces him, and how far from it he may turn and look up
@@ -680,6 +682,24 @@ fn play_matinees(
     if tc.scene != 1.0 {
         tc.scene = 1.0;
     }
+    let over: Vec<(u32, u32)> = st.ends_off.iter().copied().filter(|(op, _)| !plays.iter().any(|p| p.0 == *op)).collect();
+    for (op, a) in over {
+        st.ends_off.remove(&(op, a));
+        let Some(ka) = vm.g.actors.get(a as usize) else { continue };
+        for (ll, mut vis) in &mut lights {
+            if ka.lights.contains(&ll.0) {
+                *vis = Visibility::Hidden;
+            }
+        }
+        for (_, mut em) in &mut emitters {
+            if em.active && ka.particles.contains(&em.index) {
+                em.switch(Some(false));
+            }
+        }
+        if std::env::var_os("DH_MATINEE_LOG").is_some() {
+            info!("matinee op {op} over: {} switched off", ka.name);
+        }
+    }
     let mut scripted: HashSet<Entity> = HashSet::new();
     let mut handed: HashSet<Entity> = HashSet::new();
     let ppos = player.single().ok().map(|(t, _)| t.translation);
@@ -944,6 +964,9 @@ fn play_matinees(
                             }
                         }
                         KTrack::Toggle(keys) => {
+                            if matches!(group.tracks.get(ti + 1), Some(KTrack::ToggleEndsOff)) {
+                                st.ends_off.insert((op, a));
+                            }
                             if let Some(on) = latest(keys, t) {
                                 for (ll, mut vis) in &mut lights {
                                     if ka.lights.contains(&ll.0) {

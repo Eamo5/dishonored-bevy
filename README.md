@@ -3158,7 +3158,10 @@ fields no longer show their stand-in "WW" behind the title.
     over before it showed. One put out lets what it has made live on, but for those told to take it with
     them (`bKillOnDeactivate`). Before, smoke and fire were gone in a frame.
     Told "Turn On" again, or by each key of a scene's toggle track, one plays afresh: a smoker's every
-    puff, not the first alone.
+    puff, not the first alone. A track that says so (`TermInstAction` `ETTA_Off`: 573 in the maps)
+    switches its effect or lamp off as its scene ends or is stopped. Before, only its keys did, and the
+    279 whose last key is "On" were left on: seen in the slaughterhouse's yard, where a smoker's puffs
+    now go out with his scene.
   - What rides on something the scenes move goes with it (`Emitter`'s `Base`: 279 of them: the boats'
     wakes and spray, the trains' sparks, the drawbridge's dust, the gulls about the menu's whaler), as
     do those the scenes move themselves. Before, they stayed where the level put them; and one carried

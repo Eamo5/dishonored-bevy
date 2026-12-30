@@ -724,6 +724,9 @@ pub enum KTrack {
     Visibility(Vec<(f32, bool)>),
     /// switch the actor (lights, particles) on / off
     Toggle(Vec<(f32, bool)>),
+    /// the toggle track before it switches its actor off as its scene ends (`TermInstAction`
+    /// `ETTA_Off`; the class's own, `ETTA_Nothing`, leaves it)
+    ToggleEndsOff,
     /// a float property (e.g. a camera's FOVAngle)
     Float { prop: String, points: Vec<KCurvePoint> },
     /// skeletal animations: (start time, sequence, start offset, play rate, looping)
