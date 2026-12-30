@@ -2019,8 +2019,26 @@ fn walk_steps(pkg: &Package, start: Option<i32>, voices: &HashMap<[u32; 4], Vec<
                     Some(Value::Guid(g)) => voices.get(g).and_then(|v| v.first()),
                     _ => None,
                 };
-                if text.is_some() || event.is_some() {
+                // (one with no voice recorded says nothing and is gone at once, its words not
+                // shown, as roshan's r614/blink research decoded it; before, they were, for as
+                // long as they take to read)
+                if event.is_some() {
                     let speaker = speaker_slot(pkg, &p, p.int("m_iSpeaker").unwrap_or(0));
+                    let look = match p.get("m_LookType") {
+                        Some(Value::Enum(e)) => match e.trim_start_matches("eDisConvoLookType_") {
+                            "HeadAndTorso" => 1,
+                            "TurnToFace" => 2,
+                            "Head" => 3,
+                            "EyesOnly" => 4,
+                            "LookAtNothing" => 5,
+                            _ => 0,
+                        },
+                        _ => 0,
+                    };
+                    let to = p.int("m_SpokenTo").filter(|t| *t >= 0).map_or(-1, |t| speaker_slot(pkg, &p, t));
+                    if (to, look) != (-1, 0) {
+                        steps.push(KDialogStep::To(to, look));
+                    }
                     let (radius, main) = reach_of(&p);
                     if (radius, main) != (30.0, true) {
                         steps.push(KDialogStep::Reach(radius, main));
@@ -2029,6 +2047,9 @@ fn walk_steps(pkg: &Package, start: Option<i32>, voices: &HashMap<[u32; 4], Vec<
                         steps.push(KDialogStep::Voice(e.clone()));
                     }
                     steps.push(KDialogStep::Line(text.unwrap_or_default(), speaker));
+                }
+                if let Some(d) = p.float("m_fBlurbEndDelay").filter(|d| *d > 0.0) {
+                    steps.push(KDialogStep::Pause(d));
                 }
             }
             // (as roshan's r614/blink research decoded it: the matinee plays, or with

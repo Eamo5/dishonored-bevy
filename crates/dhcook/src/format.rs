@@ -907,6 +907,12 @@ pub enum KDialogStep {
     StopLook,
     /// a node's `m_Label` passed (remembered by the speakers: `KBranch::Seen`)
     Label(String),
+    /// the next line said to this speaker slot (`m_SpokenTo`; -1: nobody named), looking so
+    /// (`m_LookType`, `eDisConvoLookType`: 0 as ever, 1 head and torso, 2 turning to face, 3 the
+    /// head, 4 the eyes, 5 at nothing)
+    To(i32, u8),
+    /// a wait before what follows a line (`m_fBlurbEndDelay`, s)
+    Pause(f32),
 }
 
 /// What a branch within a conversation goes by.

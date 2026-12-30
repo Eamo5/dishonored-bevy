@@ -2524,6 +2524,15 @@ fields no longer show their stand-in "WW" behind the title.
     171 of them); touch volumes leave out Corvo or his host while he possesses someone
     (`m_bIgnorePossessingPawn`, `m_bIgnorePossessedPawn`); a tutorial has the pad's own words
     (`m_TutorialMessage_Gamepad`) with one in hand.
+- **Whom a line is said to** (`DisConv_Blurb`'s `m_SpokenTo` and `m_LookType`; 13,900 of the maps'
+  60,300 lines): its speaker looks at that one, Corvo, the one it talks with or another of three, with
+  its head, its eyes alone, turning to face them, or at nothing (the guards muttering to themselves),
+  till its next. Before, a speaker looked at the first of the others whatever it said, or at Corvo
+  within 6 m. A line's `m_fBlurbEndDelay` holds back the next (Campbell and Curnow over the
+  poisoned glass, up to 10 s); one with no voice recorded says nothing and shows nothing (499, in
+  voices a map hasn't loaded), where its words stood as long as they take to read. "Talk" goes while
+  the one it offers is having a conversation. `dhtool patch-dialogs DIR --force` gives cooked maps
+  this.
 - **How far Corvo reaches** (`Twk_Pawn_PlayerInput`'s `m_fUsableObjectDist`, 300 uu, and
   `m_fUsableObjectExtentBroad`, 10 uu; `interact::USE_REACH`, `USE_WIDE`): everything he uses, takes,
   carries, talks to, disarms or drinks from answers up to 3 m from his eyes, under the crosshair or

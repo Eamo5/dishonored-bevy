@@ -1128,6 +1128,27 @@ mod conversation_tests {
         assert_eq!(reach, [(45.0, false), (30.0, true)]);
     }
 
+    /// A line is said to whom it names, looking as it says, till the next; the next waits out its
+    /// end's delay; and the one having the conversation isn't to be talked to meanwhile.
+    #[test]
+    fn a_line_is_said_to_someone_and_may_hold_back_the_next() {
+        let mut vm = speaker(None);
+        let tree = &mut Arc::get_mut(&mut vm.g).unwrap().dialog_trees[0];
+        tree.conversations[0].steps = vec![S::To(2, 3), S::Line("one".into(), 0), S::Pause(5.0), S::To(-1, 5), S::Line("two".into(), 0), S::End];
+        vm.start_conversation(0, 0, 0);
+        vm.tick_conversations(0.1);
+        assert_eq!(vm.addressing().get(&1), Some(&(Some(None), 3)));
+        assert!(!vm.talkable(0));
+        // (the first said, its delay begun)
+        vm.tick_conversations(10.0);
+        vm.tick_conversations(4.0);
+        assert_eq!(said(&mut vm), ["one"]);
+        vm.tick_conversations(1.1);
+        vm.tick_conversations(0.1);
+        assert_eq!(said(&mut vm), ["two"]);
+        assert_eq!(vm.addressing().get(&1), Some(&(None, 5)));
+    }
+
     /// A way ending at a reference to another conversation goes on as that one, its lines and
     /// its own ways; one broken off doesn't.
     #[test]
@@ -1666,6 +1687,15 @@ pub struct PlayerTrack {
     pub from: Option<(f32, f32)>,
 }
 
+/// Whom a line is said to: the actor saying it, the one it is said to (none: nobody named; none
+/// within: Corvo), and how it looks at them (`eDisConvoLookType`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Address {
+    by: u32,
+    to: Option<Option<u32>>,
+    look: u8,
+}
+
 /// What a conversation's speaker is doing that ends it (`DisConvoEndReasonEnum`: death,
 /// behaviour change), or ends it unless it holds the speaker (`m_bIsBlocking` without
 /// `m_bStopBlockingForAINotice`).
@@ -1808,6 +1838,8 @@ pub struct Vm {
     pub player_group: Option<String>,
     conv_busy: HashMap<u32, (Option<Busy>, bool)>,
     conv_ending: HashSet<u32>,
+    /// whom each conversation's line now is said to, by the conversation's owner
+    addressed: HashMap<u32, Address>,
     /// a conversation's soiree playing (its actor -> the matinee ops), waited out before the
     /// conversation goes on (`DisConv_Soiree`)
     conv_soiree: HashMap<u32, Vec<u32>>,
@@ -2264,6 +2296,7 @@ impl Vm {
             player_group: None,
             conv_busy: HashMap::new(),
             conv_ending: HashSet::new(),
+            addressed: HashMap::new(),
             conv_soiree: HashMap::new(),
             walked_away: HashSet::new(),
             conv_look: None,
@@ -3078,6 +3111,24 @@ impl Vm {
         out
     }
 
+    /// Whom the lines being said are said to, by their speakers' spawners: a spawner's character
+    /// or Corvo (none within), and how (`eDisConvoLookType`).
+    fn addressing(&self) -> HashMap<u32, (Option<Option<u32>>, u8)> {
+        let spawner = |a: u32| self.g.actors.get(a as usize).and_then(|ka| ka.spawner);
+        self.convs
+            .iter()
+            .filter_map(|c| self.addressed.get(&c.0))
+            .filter_map(|a| {
+                let to = match a.to {
+                    None => None,
+                    Some(None) => Some(None),
+                    Some(Some(t)) => Some(Some(spawner(t)?)),
+                };
+                Some((spawner(a.by)?, (to, a.look)))
+            })
+            .collect()
+    }
+
     /// The characters in a conversation now, by their spawners: each one played's speaker, a
     /// one-shot's own speaker and its others (`m_MeSpeaker`, `m_OtherSpeakers`), the characters
     /// it answers for.
@@ -3096,8 +3147,16 @@ impl Vm {
         out
     }
 
-    /// Whether the character `actor` answers being talked to (its tree's "player used" hook).
+    /// Whether the character `actor` answers being talked to (its tree's "player used" hook). (Not
+    /// while it is having a conversation, its everyday one not the like of it: conversations are of
+    /// high priority, and only a bark gives way, as roshan's r614/blink research decoded the
+    /// speakers' availability, 0x00c9aec0; before, "Talk" stayed up all through one told by the
+    /// level's own words for it.)
     pub fn talkable(&self, actor: u32) -> bool {
+        let having = |c: &u32| self.voice_of(*c) == actor || self.g.dialogs.iter().find(|d| d.actor == *c).is_some_and(|d| d.others.contains(&Some(actor)));
+        if self.convs.iter().any(|c| having(&c.0) && self.g.dialog_trees.get(c.1).and_then(|t| t.conversations.get(c.2)).is_some_and(|cv| !cv.label.is_empty())) {
+            return false;
+        }
         self.talkers(actor).into_iter().any(|(actor, tree)| {
             let Some(t) = self.g.dialog_trees.get(tree) else { return false };
             !self.convs.iter().any(|c| c.0 == actor)
@@ -6525,6 +6584,7 @@ impl Vm {
             let mute = |speaker: i32| ending && speaker == 0 && silent;
             let mut voice_len = None;
             let mut reach = None;
+            let mut to = None;
             // (a soiree's matinee played out before what follows it)
             if c.4 <= 0.0 {
                 if let Some(ops) = self.conv_soiree.get(&c.0) {
@@ -6549,10 +6609,23 @@ impl Vm {
                             self.effects.push(Effect::Voice(event, Some(by.map(Val::Actor).unwrap_or(Val::Player))));
                         }
                     }
+                    dhcook::format::KDialogStep::To(slot, look) => to = Some((*slot, *look)),
+                    dhcook::format::KDialogStep::Pause(_) if ending => {}
+                    dhcook::format::KDialogStep::Pause(secs) => c.4 = *secs,
                     dhcook::format::KDialogStep::Line(_, speaker) if mute(*speaker) => {}
                     dhcook::format::KDialogStep::Line(text, speaker) => {
                         let dur = voice_len.take().map(|l| l + 0.25).unwrap_or(1.2 + text.chars().count() as f32 / 15.0);
                         let by = self.slot_speaker(c.0, *speaker);
+                        // (whom it is said to, and how it looks at them, till the next)
+                        match to.take().zip(by) {
+                            Some(((slot, look), by)) => {
+                                let to = if slot < 0 || look == 5 { None } else { Some(self.slot_speaker(c.0, slot)) };
+                                self.addressed.insert(c.0, Address { by, to, look });
+                            }
+                            None => {
+                                self.addressed.remove(&c.0);
+                            }
+                        }
                         self.effects.push(Effect::Line(text.clone(), dur, by, reach.take().unwrap_or((30.0, true))));
                         c.4 = dur;
                         if ending {
@@ -8358,12 +8431,20 @@ fn vm_events(g: &Graph, actor: u32) -> impl Iterator<Item = &str> + '_ {
 }
 
 /// Who is in a conversation (their vision and attention's in-conversation tweaks).
-fn conversing(vm: Res<Vm>, mut npcs: Query<(&mut Npc, &FromSpawner, &Transform)>) {
+fn conversing(vm: Res<Vm>, mut npcs: Query<(&mut Npc, &FromSpawner, &Transform), Without<Player>>, player: Query<&Transform, With<Player>>) {
     let now = vm.conversing();
     let held = vm.facing(true);
-    let at: HashMap<u32, Vec3> = npcs.iter().filter(|(_, f, _)| held.contains_key(&f.0)).map(|(_, f, t)| (f.0, t.translation)).collect();
+    // (a line told to turn to whom it is said to, `eDisConvoLookType_TurnToFace`)
+    let said = vm.addressing();
+    let turned = |s: u32| said.get(&s).filter(|a| a.1 == 2).and_then(|a| a.0);
+    let at: HashMap<u32, Vec3> = npcs.iter().filter(|(_, f, _)| held.contains_key(&f.0) || said.values().any(|a| a.0 == Some(Some(f.0)))).map(|(_, f, t)| (f.0, t.translation)).collect();
+    let ppos = player.single().ok().map(|t| t.translation);
     for (mut npc, from, _) in &mut npcs {
-        let other = held.get(&from.0).copied().flatten().and_then(|o| at.get(&o).copied());
+        let other = match turned(from.0) {
+            Some(None) => ppos,
+            Some(Some(o)) => at.get(&o).copied(),
+            None => held.get(&from.0).copied().flatten().and_then(|o| at.get(&o).copied()),
+        };
         if npc.held_talk != other {
             npc.held_talk = other;
         }
@@ -8392,17 +8473,27 @@ fn speakers_look(
     // (those speaking with each other face each other, their talk not Corvo's; before, two guards
     // chatting looked at him wherever he hid within 6 m)
     let facing = vm.facing(false);
-    let at: HashMap<u32, Vec3> = npcs.iter().filter(|(_, n, f, ..)| facing.contains_key(&f.0) && !n.is_down()).map(|(_, _, f, t, ..)| (f.0, t.translation)).collect();
+    // (and each line's own word for whom it is said to and how: `m_SpokenTo`, `m_LookType`)
+    let said = vm.addressing();
+    let at: HashMap<u32, Vec3> = npcs.iter().filter(|(_, n, f, ..)| (facing.contains_key(&f.0) || said.values().any(|a| a.0 == Some(Some(f.0)))) && !n.is_down()).map(|(_, _, f, t, ..)| (f.0, t.translation)).collect();
     for (e, npc, from, t, talk, look) in &npcs {
         let other = facing.get(&from.0).copied().flatten();
-        let target = match other {
-            Some(o) => at.get(&o).copied().filter(|p| p.distance(t.translation) < 12.0),
-            None => (speaking.contains(&from.0) && t.translation.distance(pt.translation) < 6.0).then_some(pt.translation),
+        let mine = said.get(&from.0).copied();
+        let target = match mine {
+            Some((_, 5)) => None,
+            Some((Some(None), _)) => Some(pt.translation).filter(|p| p.distance(t.translation) < 12.0),
+            Some((Some(Some(o)), _)) => at.get(&o).copied().filter(|p| p.distance(t.translation) < 12.0),
+            _ => match other {
+                Some(o) => at.get(&o).copied().filter(|p| p.distance(t.translation) < 12.0),
+                None => (speaking.contains(&from.0) && t.translation.distance(pt.translation) < 6.0).then_some(pt.translation),
+            },
         };
         let target = target.filter(|_| !npc.is_down());
+        // (the eyes alone hardly turn the head: our reading)
+        let weight = if mine.is_some_and(|m| m.1 == 4) { 0.25 } else { 1.0 };
         match (target, talk.is_some()) {
             (Some(target), _) if look.is_none() || talk.is_some() => {
-                commands.entity(e).try_insert((TalkLook, crate::npc::SceneLook { target, weight: 1.0 }));
+                commands.entity(e).try_insert((TalkLook, crate::npc::SceneLook { target, weight }));
             }
             (None, true) => {
                 commands.entity(e).try_remove::<(TalkLook, crate::npc::SceneLook)>();
