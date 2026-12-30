@@ -1735,12 +1735,17 @@ mod tower_save_tests {
         vm.pins_pulled.insert(4, vec!["Loop".into()]);
         vm.highlights.insert(5);
         vm.input_off = true;
+        let turn = BranchState { last: 2, turn: 3, order: vec![1, 0, 2] };
+        vm.branches.insert((u32::MAX, 1, usize::MAX, 4), turn.clone());
+        vm.node_time.insert((1, 6), 12.5);
         let saved = serde_json::to_string(&vm.save_state()).unwrap();
         let mut vm = Vm::new(Arc::new(Graph::default()), &[]);
         assert!(vm.restore_state(serde_json::from_str(&saved).unwrap()));
         assert_eq!((vm.min_health.get(&1), vm.conv_soiree.get(&2)), (Some(&5.0), Some(&vec![8])));
         assert!(vm.conv_ending.contains(&2) && vm.walked_away.contains(&3) && vm.highlights.contains(&5) && vm.input_off);
         assert_eq!(vm.pins_pulled.get(&4), Some(&vec!["Loop".to_string()]));
+        assert_eq!(vm.branches.get(&(u32::MAX, 1, usize::MAX, 4)), Some(&turn));
+        assert_eq!(vm.node_time.get(&(1, 6)), Some(&12.5));
     }
 
     /// Triggers attached to a character or to what a scene moves stay so over a save.
@@ -1885,6 +1890,11 @@ pub struct VmSave {
     highlights: Vec<u32>,
     #[serde(default)]
     input_off: bool,
+    /// the dialogue branches' turns, and when the trees' timed nodes last led somewhere
+    #[serde(default)]
+    branches: Vec<(BranchKey, BranchState)>,
+    #[serde(default)]
+    node_time: Vec<((usize, u32), f32)>,
     /// the triggers attached to characters and to what scenes move
     #[serde(default)]
     touch_follow: HashMap<u32, (u32, Option<Vec3>)>,
@@ -1993,7 +2003,7 @@ pub(crate) fn approach_band(last: &mut f32, d: f32, edges: [f32; 3], linked: [bo
     (0..2).find(|&i| linked[i] && d <= edges[i] && was > edges[i]).or((linked[2] && edges[2] < was).then_some(2))
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BranchState {
     /// the last output picked at random (the first pick avoids output 0, as the original's
     /// does)
@@ -7659,6 +7669,8 @@ impl Vm {
             pins_pulled: self.pins_pulled.clone(),
             highlights: self.highlights.iter().copied().collect(),
             input_off: self.input_off,
+            branches: self.branches.iter().map(|(k, b)| (*k, b.clone())).collect(),
+            node_time: self.node_time.iter().map(|(k, t)| (*k, *t)).collect(),
             touch_follow: self.touch_follow.clone(),
             touch_ride: self.touch_ride.clone(),
             flags: self.flags.clone(),
@@ -7773,6 +7785,8 @@ impl Vm {
         self.pins_pulled = s.pins_pulled;
         self.highlights = s.highlights.into_iter().collect();
         self.input_off = s.input_off;
+        self.branches = s.branches.into_iter().collect();
+        self.node_time = s.node_time.into_iter().collect();
         self.touch_follow = s.touch_follow;
         self.touch_ride = s.touch_ride;
         // (those on their way sent again)

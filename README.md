@@ -505,7 +505,11 @@ are in the settings file, `pad_binding_set` 0-3):
   are breaking off or were walked away from, pins pulled ahead of their scene, what is highlighted
   and whether Corvo's hands are held. Before, a load forgot them: a script's blow could kill one it
   was meant to spare, and a conversation went on without its scene. Seen in Draper's sewers, where
-  one such limit and two waiting conversations come through a load as they were.
+  one such limit and two waiting conversations come through a load as they were. Characters marked to
+  vanish once out of sight (`DisSeqAct_NPCMarkForVanish`: 55 ops in 18 maps) keep their mark and how
+  long they have been unseen; before, a load left them there for good. Seen in the slaughterhouse: one
+  saved a second into it is gone after loading. Dialogue branches keep whose turn it is, and timed
+  ones when they last led somewhere, so a load no longer starts their lines over.
 - **Characters the scripts take everything from** (`DisSeqAct_RemoveInventoryItem` of
   `DishonoredInventoryItem`, the base of all items: two workers in the slaughterhouse) lose their
   sword and gun. Before, only a weapon named by its own class was taken, and they stayed armed.

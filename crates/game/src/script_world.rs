@@ -1825,8 +1825,8 @@ fn player_track(vm: Option<ResMut<Vm>>, time: Res<Time<Real>>, mut player: Query
 /// for a while (`m_fOffscreenTimeRequired`, 8 s); the scripts hear "Vanished".
 #[derive(Component)]
 pub struct Vanishing {
-    op: u32,
-    unseen: f32,
+    pub op: u32,
+    pub unseen: f32,
 }
 
 fn vanish_unseen(
