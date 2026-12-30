@@ -1,177 +1,185 @@
-//! The HUD's target card (the HUD movie's `TargetNotification` on `hud_tgt`, at the top right):
-//! a target's portrait in its red stroked frame over a brush stroke, the target's name, and what
-//! became of them ("TARGET ASSASSINATED" in red, "NEUTRALIZED", "RESCUED", "SPARED"), with its
-//! sound (`UI_H_target*`); it fades in over 0.25 s, stays `m_fTargetNotificationDuration` (5 s)
-//! and fades out.
+//! The HUD's target card (the HUD movie's `hud_tgt`, class `TargetNotification`, disassembled) at
+//! the top right: a target's portrait in its red cross and frame, what became of them ("TARGET
+//! ASSASSINATED" in capitals over three copies in its colour, "NEUTRALIZED", "RESCUED", "SPARED"),
+//! and the target's name in dark letters on a pale plate, each letter falling into place. Its
+//! sound (`UI_H_target*`) plays; it stays `m_fTargetNotificationDuration` (5 s) once open. It
+//! waits its turn among the objectives' popups (`objnotify.rs`), as the game keeps one queue.
 
+use crate::flash::{Clip, Ease, FlashClip, MovieTimelines, PropsTo, IDENTITY};
 use crate::GameState;
 use bevy::prelude::*;
-use bevy::ui::widget::NodeImageMode;
 use bevy::window::PrimaryWindow;
+use rand::Rng;
 
 pub struct TargetCardPlugin;
 
 impl Plugin for TargetCardPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Card>()
-            .add_systems(OnEnter(GameState::InGame), spawn_card)
-            .add_systems(Update, show_card.run_if(in_state(GameState::InGame)));
+            .add_systems(OnEnter(GameState::InGame), |mut c: ResMut<Card>| *c = Card::default())
+            .add_systems(Update, show_card.after(crate::objnotify::play_popup).run_if(in_state(GameState::InGame)));
     }
 }
 
+const MOVIE: &str = "HUD";
+/// `targetNotification_mc` on the stage
 const AT: Vec2 = Vec2::new(1184.0, 54.0);
 const DURATION: f32 = 5.0;
-const FADE: f32 = 0.25;
-/// the card's brush stroke, the portrait's two frame strokes (the HUD movie's bitmaps)
-const STROKE: u32 = 1;
-const FRAME0: u32 = 545;
-const FRAME1: u32 = 548;
+/// `Open`'s and `Close`'s own time (the intervals to `OnOpened` and `OnClosed`)
+const TURN: f32 = 1.0;
+/// between two letters of the name, the last first
+const LETTER: f32 = 0.025;
+/// the middle parts of the name's plate, one every so far
+const PLATE: f32 = 50.0;
 
 /// (`t_targetAssassinated` .. `t_targetSpared`), their colours and sounds
-const TEXTS: [&str; 4] = ["Target assassinated", "Target neutralized", "Target rescued", "Target spared"];
+const TEXTS: [&str; 4] = ["t_targetAssassinated", "t_targetNeutralized", "t_targetRescued", "t_targetSpared"];
+const WORDS: [&str; 4] = ["Target assassinated", "Target neutralized", "Target rescued", "Target spared"];
 const COLORS: [u32; 4] = [8524821, 6575694, 4936975, 6575694];
 const SOUNDS: [&str; 4] = ["UI_H_targetAssassinated", "UI_H_targetNeutralized", "UI_H_targetRescued", "UI_H_targetNeutralized"];
 
+/// A target's fate to show: its name, its portrait, and which of the four.
+#[derive(Clone, Debug)]
+pub struct Fate {
+    pub name: String,
+    pub portrait: String,
+    pub kind: u8,
+}
+
 #[derive(Resource, Default)]
-struct Card {
-    queue: Vec<(String, String, u8)>,
-    shown: Option<f32>,
-    /// the shown target has a portrait
-    portrait: bool,
+pub struct Card {
+    pub next: Option<Fate>,
+    /// the card up: its clip, how long, the name's letters still to come
+    up: Option<(Entity, f32, usize)>,
 }
 
-#[derive(Component)]
-struct CardRoot;
-/// a part: top-left and size on the stage, relative to the card
-#[derive(Component)]
-struct Part(Vec2, Vec2);
-#[derive(Component)]
-struct Portrait;
-#[derive(Component)]
-struct NameText;
-#[derive(Component)]
-struct StateText;
-
-fn spawn_card(mut commands: Commands, mut ui: ResMut<crate::ui_images::UiImages>, mut images: ResMut<Assets<Image>>, mut card: ResMut<Card>) {
-    *card = Card::default();
-    let mut img = |id: u32| ui.base(&mut images, "HUD", id).map(|(h, _)| h);
-    let (stroke, f0, f1) = (img(STROKE), img(FRAME0), img(FRAME1));
-    commands
-        .spawn((CardRoot, Node { position_type: PositionType::Absolute, ..default() }, Visibility::Hidden, GlobalZIndex(4), Pickable::IGNORE, DespawnOnExit(GameState::InGame)))
-        .with_children(|c| {
-            let node = || Node { position_type: PositionType::Absolute, ..default() };
-            if let Some(s) = stroke {
-                c.spawn((Part(Vec2::new(-613.6, -14.65), Vec2::new(557.0, 245.0)), ImageNode::new(s).with_mode(NodeImageMode::Stretch), node()));
-            }
-            // the portrait (its middle at the portrait clip's place) and its frame strokes
-            let mid = Vec2::new(-160.3, 100.45);
-            c.spawn((Portrait, Part(mid + Vec2::new(-16.65, 10.35) - Vec2::splat(80.0), Vec2::splat(160.0)), ImageNode::default().with_mode(NodeImageMode::Stretch), node()));
-            if let Some(f) = f1 {
-                c.spawn((Part(mid + Vec2::new(-10.4, -0.7) - Vec2::new(89.0, 100.0), Vec2::new(178.0, 200.0)), ImageNode::new(f).with_mode(NodeImageMode::Stretch), node()));
-            }
-            if let Some(f) = f0 {
-                c.spawn((Part(mid + Vec2::new(-17.35, 8.9) - Vec2::new(84.0, 95.0), Vec2::new(168.0, 190.0)), ImageNode::new(f).with_mode(NodeImageMode::Stretch), node()));
-            }
-            c.spawn((
-                StateText,
-                Part(Vec2::new(-708.0, 72.0), Vec2::new(460.0, 40.0)),
-                Text::new(""),
-                TextFont { font_size: FontSize::Px(30.0), ..default() },
-                TextColor(Color::WHITE),
-                TextLayout::justify(Justify::Right),
-                node(),
-            ));
-            c.spawn((
-                NameText,
-                Part(Vec2::new(-520.0, 116.0), Vec2::new(266.0, 30.0)),
-                Text::new(""),
-                TextFont { font_size: FontSize::Px(22.0), ..default() },
-                TextColor(Color::srgb(0.92, 0.9, 0.82)),
-                TextLayout::justify(Justify::Right),
-                node(),
-            ));
-        });
+impl Card {
+    /// `_opened`: until it has gone again.
+    pub fn busy(&self) -> bool {
+        self.next.is_some() || self.up.is_some()
+    }
 }
 
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+const LETTERS: &str = "_targetName_mc.txt_mc._targetNameLetters_mc";
+const PLATES: &str = "_targetName_mc.bkgd_mc.bkgd";
+
+/// `SetNotification`, `CreateTargetName` and `Open`: the clip as it starts, and its letters.
+fn build(fc: &mut FlashClip, fate: &Fate, portrait: Option<(Handle<Image>, Vec2)>, words: &str) -> usize {
+    let k = fate.kind.min(3) as usize;
+    let at = |x: f32| [1.0, 0.0, 0.0, 1.0, x, 0.0];
+    fc.load_image("_portrait_mc.img_mc", portrait);
+    for p in ["animPortrait_mc", "stroke0_mc", "stroke1_mc"] {
+        fc.goto_frame(&format!("_portrait_mc.{p}"), k + 1, false);
+    }
+    fc.set_text("_targetName_mc.txt_mc.txt", "");
+    for i in 0..3 {
+        fc.set_text(&format!("_notification_mc.txtShadow{i}_mc.txt"), format!("<font color=\"#{:06x}\">{words}</font>", COLORS[k]));
+    }
+    fc.set_text("_notification_mc.txt_mc.txt", words);
+    // the name, letter by letter, ending at the field's right
+    fc.create_empty("_targetName_mc.txt_mc", "_targetNameLetters_mc", IDENTITY);
+    let mut x = 0.0;
+    let mut end = 0.0;
+    let letters: Vec<char> = fate.name.to_uppercase().chars().collect();
+    for (i, c) in letters.iter().enumerate() {
+        let name = format!("l{i}");
+        fc.attach(LETTERS, "hud_tgt_nameLetter", &name, at(x));
+        let txt = format!("{LETTERS}.{name}.txt");
+        fc.set_text(&txt, c.to_string());
+        fc.wrap.insert(txt.clone(), false);
+        fc.set(&format!("{LETTERS}.{name}"), PropsTo::default().alpha(0.0));
+        let w = fc.text_width(&txt).unwrap_or(0.0);
+        end = x + w;
+        x += w - 4.0 + 1.0;
+    }
+    fc.set(LETTERS, PropsTo::default().x(-end));
+    // its plate: a left end, as many middles as it takes, a right end
+    fc.create_empty("_targetName_mc.bkgd_mc", "bkgd", IDENTITY);
+    fc.attach(PLATES, "hud_tgt_nameCart_pL", "left_mc", IDENTITY);
+    fc.attach(PLATES, "hud_tgt_nameCart_pR", "right_mc", IDENTITY);
+    let width = |fc: &FlashClip, p: &str| fc.size(&format!("{PLATES}.{p}")).map_or(0.0, |s| s.x);
+    let (left, right) = (width(fc, "left_mc"), width(fc, "right_mc"));
+    let n = ((end - right - left + 150.0) / PLATE).floor().max(1.0) as usize;
+    for i in 0..n {
+        fc.attach(PLATES, "hud_tgt_nameCart_pM", &format!("part{i}"), at(left + i as f32 * PLATE));
+    }
+    let r = left + n as f32 * PLATE;
+    fc.set(&format!("{PLATES}.right_mc"), PropsTo::default().x(r));
+    fc.set(PLATES, PropsTo::default().x(-(r + right)));
+    fc.set_mask(PLATES, "_targetName_mc.bkgd_mc.mask_mc");
+    // `Open`
+    fc.alpha = 0.0;
+    fc.tween("", PropsTo::default().alpha(1.0), 0.25, Ease::StrongOut);
+    for p in ["_portrait_mc.animPortrait_mc.anim_mc", "_portrait_mc", "_targetName_mc", "_targetName_mc.bkgd_mc.mask_mc", "_notification_mc", ""] {
+        fc.goto(p, "open", true);
+    }
+    letters.len()
+}
+
+/// `OpenLetterName`: a letter of the name falls into its place.
+fn open_letter(fc: &mut FlashClip, i: usize) {
+    let l = format!("{LETTERS}.l{i}");
+    fc.set(&l, PropsTo::default().y(-20.0).rotation(-25.0).scale(3.2).alpha(1.0));
+    fc.tween(&l, PropsTo::default().alpha(1.0).y(0.0).scale(1.0).rotation(0.0), 0.45, Ease::BackInOut);
+    fc.goto(&format!("{l}.mask_mc"), &format!("open{}", rand::rng().random_range(1..=3)), true);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn show_card(
-    time: Res<Time<Real>>,
+    mut commands: Commands,
+    time: Res<Time>,
     window: Query<&Window, With<PrimaryWindow>>,
-    vm: Option<ResMut<crate::kismet::Vm>>,
+    hud: Query<Entity, With<crate::hud::HudRoot>>,
+    data: Option<Res<crate::gamedata::Data>>,
+    hidden: Res<crate::menu::HudHidden>,
     mut card: ResMut<Card>,
-    mut ui: ResMut<crate::ui_images::UiImages>,
-    mut images: ResMut<Assets<Image>>,
-    mut root: Query<(&mut Node, &mut Visibility), With<CardRoot>>,
-    mut parts: Query<(&Part, &mut Node, Option<&mut ImageNode>, Option<&mut TextColor>, Option<&mut Text>, Has<Portrait>, Has<NameText>, Has<StateText>), Without<CardRoot>>,
+    mut timelines: ResMut<MovieTimelines>,
+    (mut ui, mut images): (ResMut<crate::ui_images::UiImages>, ResMut<Assets<Image>>),
+    mut clips: Query<(&mut FlashClip, &mut Node, &mut Visibility)>,
     mut sounds: MessageWriter<crate::audio::PostEvent>,
 ) {
-    if let Some(mut vm) = vm {
-        card.queue.append(&mut vm.target_cards);
-    }
-    let dt = time.delta_secs();
-    // the next one once this one is done
-    if card.shown.is_none_or(|t| t >= DURATION + 2.0 * FADE) && !card.queue.is_empty() {
-        let (name, portrait, kind) = card.queue.remove(0);
-        let k = kind.min(3) as usize;
+    let Ok(w) = window.single() else { return };
+    // (`targetNotification_mc` at the safe area's top right: `hud::MovieSpace`)
+    let ms = crate::hud::MovieSpace::of(w);
+    let p = ms.px(AT + ms.objectives_shift());
+    if card.up.is_none() {
+        let Some(fate) = card.next.take() else { return };
+        let (Ok(h), Some(tl)) = (hud.single(), timelines.get(MOVIE)) else { return };
+        let Some(c) = Clip::export(&tl, "hud_tgt") else { return };
+        let k = fate.kind.min(3) as usize;
+        let words = data.as_ref().map(|d| d.text("DisGFxMoviePlayerHUD_Texts", TEXTS[k])).filter(|t| !t.is_empty()).unwrap_or_else(|| WORDS[k].into()).to_uppercase();
+        let portrait = (!fate.portrait.is_empty()).then(|| ui.file(&mut images, "portraits", &fate.portrait)).flatten();
+        let mut fc = FlashClip::new(MOVIE, tl, c).with_texts();
+        let letters = build(&mut fc, &fate, portrait, &words);
+        fc.scale = ms.s;
         sounds.write(crate::audio::PostEvent::named(SOUNDS[k], None));
-        let portrait_img = (!portrait.is_empty()).then(|| ui.file(&mut images, "portraits", &portrait)).flatten();
-        let c = COLORS[k];
-        let color = Color::srgb_u8((c >> 16) as u8, (c >> 8) as u8, c as u8);
-        for (_, _, im, col, text, is_portrait, is_name, is_state) in &mut parts {
-            if is_portrait {
-                if let (Some(mut im), Some((h, _))) = (im, portrait_img.clone()) {
-                    im.image = h;
-                }
-            } else if is_name {
-                if let Some(mut t) = text {
-                    t.0 = name.clone();
-                }
-            } else if is_state {
-                if let Some(mut t) = text {
-                    t.0 = TEXTS[k].to_uppercase();
-                }
-                if let Some(mut col) = col {
-                    col.0 = color;
-                }
-            }
-        }
-        card.portrait = portrait_img.is_some();
-        card.shown = Some(0.0);
+        let e = commands.spawn((fc, Node { position_type: PositionType::Absolute, left: Val::Px(p.x), top: Val::Px(p.y), ..default() }, GlobalZIndex(4), Pickable::IGNORE, ChildOf(h))).id();
+        card.up = Some((e, 0.0, letters));
+        return;
     }
-    let Ok((mut node, mut vis)) = root.single_mut() else { return };
-    let Some(t) = card.shown.as_mut() else {
-        *vis = Visibility::Hidden;
+    let Some((e, t, left)) = card.up.as_mut() else { return };
+    let Ok((mut fc, mut node, mut vis)) = clips.get_mut(*e) else {
+        card.up = None;
         return;
     };
-    *t += dt;
-    let t = *t;
-    if t >= DURATION + 2.0 * FADE {
-        *vis = Visibility::Hidden;
-        if card.queue.is_empty() {
-            card.shown = None;
-        }
-        return;
-    }
-    *vis = Visibility::Inherited;
-    let a = if t < FADE { 1.0 - (1.0 - t / FADE).powi(5) } else if t > DURATION + FADE { 1.0 - (t - DURATION - FADE) / FADE } else { 1.0 };
-    let Ok(w) = window.single() else { return };
-    let ms = crate::hud::MovieSpace::of(w);
-    let s = ms.s;
-    // (`targetNotification_mc` at the safe area's top right: `hud::MovieSpace`)
-    let p = ms.px(AT + ms.objectives_shift());
+    *vis = hidden.over_scenes();
+    let was = *t;
+    *t += time.delta_secs();
+    fc.scale = ms.s;
     node.left = Val::Px(p.x);
     node.top = Val::Px(p.y);
-    let has_portrait = card.portrait;
-    for (part, mut n, im, col, _, is_portrait, _, _) in &mut parts {
-        n.left = Val::Px(part.0.x * s);
-        n.top = Val::Px(part.0.y * s);
-        n.width = Val::Px(part.1.x * s);
-        n.height = Val::Px(part.1.y * s);
-        if let Some(mut im) = im {
-            im.color.set_alpha(if is_portrait && !has_portrait { 0.0 } else { a });
-        }
-        if let Some(mut col) = col {
-            col.0.set_alpha(a);
-        }
+    let all = fc.clip.child(LETTERS).map_or(0, |c| c.names().len());
+    while *left > 0 && *t >= (all - *left) as f32 * LETTER {
+        *left -= 1;
+        open_letter(&mut fc, *left);
+    }
+    let close = TURN + DURATION;
+    if was < close && *t >= close {
+        fc.tween("", PropsTo::default().alpha(0.0), 0.25, Ease::StrongOut);
+        fc.goto("", "close", true);
+    }
+    if *t >= close + TURN {
+        commands.entity(*e).try_despawn();
+        card.up = None;
     }
 }

@@ -797,7 +797,7 @@ impl MatBuilder<'_> {
         shaders: &mut Assets<Shader>,
     ) -> Option<Handle<Ue3Material>> {
         let ue = self.defs.get(id as usize)?.ue3.as_ref()?;
-        if ue.unlit || !matches!(ue.blend, Blend::Opaque | Blend::Masked) || ue.params.len() > dhcook::ue3prog::DYN_SHADOW_SLOT {
+        if ue.unlit || !matches!(ue.blend, Blend::Opaque | Blend::Masked | Blend::Translucent) || ue.params.len() > dhcook::ue3prog::DYN_SHADOW_SLOT {
             return None;
         }
         let base = self.ue3_material(id, policy, images, materials, programs, shaders)?;
@@ -809,8 +809,7 @@ impl MatBuilder<'_> {
             m.params.p[dhcook::ue3prog::DYN_SHADOW_SLOT] = scale_bias;
             m.params.p[dhcook::ue3prog::DYN_SHADOW_SLOT + 1] = Vec4::new(layer as f32, 0.0, 0.0, 0.0);
         }
-        m.key.blend = 3;
-        m.key.light_pass = true;
+        m.key = Ue3Key::new(m.key.program, ue.blend, ue.two_sided).light_pass_over(m.key.program);
         m.light_group = group;
         Some(materials.add(m))
     }
@@ -1484,7 +1483,9 @@ fn spawn_level(
                         .or_insert_with(|| mesh_assets.add(if full { make_mesh_full(sec, mirrored) } else { make_mesh(sec, mirrored) }))
                         .clone(),
                 };
-                if let Some(base) = base {
+                // (what is translucent takes the lights' passes where it is light-mapped, as
+                // UE3 lights those by their own list of lights and the others in the base pass)
+                if let Some(base) = base.filter(|_| lightmapped || ue.is_none_or(|u| matches!(u.blend, Blend::Opaque | Blend::Masked))) {
                     lit_parts.push((mh.clone(), mat_id, base));
                 }
                 // the scripts' replacements, made as this surface's own
@@ -1599,7 +1600,17 @@ fn spawn_level(
                         None => (*policy, None),
                     };
                     for (mh, mat_id, _) in &lit_parts {
-                        let Some(lm) = mb.ue3_light_material(*mat_id, policy, *params, extra, &mut image_assets, &mut ue_assets, &mut ue_programs, &mut shader_assets) else { continue };
+                        let Some(mut lm) = mb.ue3_light_material(*mat_id, policy, *params, extra, &mut image_assets, &mut ue_assets, &mut ue_programs, &mut shader_assets) else { continue };
+                        if inst.rank != 0 && ue_assets.get(&lm).is_some_and(|m| m.key.blend == crate::ue3mat::BLEND_LIT_TRANSLUCENT) {
+                            lm = ranked
+                                .entry((lm.id(), inst.rank))
+                                .or_insert_with(|| {
+                                    let mut m = ue_assets.get(&lm).cloned().unwrap();
+                                    m.rank = inst.rank;
+                                    ue_assets.add(m)
+                                })
+                                .clone();
+                        }
                         let pass = commands
                             .spawn((Mesh3d(mh.clone()), MeshMaterial3d(lm), MeshTag(tag), NotShadowCaster, bevy::light::NotShadowReceiver, LevelLight(*li as u32), Transform::IDENTITY, Visibility::Inherited))
                             .id();

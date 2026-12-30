@@ -44,9 +44,10 @@ impl SceneArms {
     }
 }
 
-/// Screen fade set by a matinee's director (0 clear .. 1 black), overriding script fades.
+/// Screen fade set by a matinee's director (0 clear .. 1 black), overriding script fades; and the
+/// black a skipped scene goes through (`skip.rs`), over either.
 #[derive(Resource, Default)]
-pub struct CinematicFade(pub Option<f32>);
+pub struct CinematicFade(pub Option<f32>, pub f32);
 
 #[derive(Resource, Default)]
 pub struct MatineeState {
@@ -262,7 +263,7 @@ impl MatineeState {
 
 fn reset(mut st: ResMut<MatineeState>, mut fade: ResMut<CinematicFade>) {
     *st = MatineeState::default();
-    fade.0 = None;
+    *fade = CinematicFade::default();
 }
 
 #[cfg(test)]

@@ -277,9 +277,7 @@ fn part_light_passes(
                     };
                     let program = programs.get(base.map, policy, false, &mut shaders)?;
                     let mut m = base.clone();
-                    m.key.program = program;
-                    m.key.blend = 3;
-                    m.key.light_pass = true;
+                    m.key = m.key.light_pass_over(program);
                     for (i, v) in params.iter().enumerate() {
                         m.params.p[dhcook::ue3prog::DYN_LIGHT_SLOT + i] = *v;
                     }
@@ -380,14 +378,12 @@ fn fx_light_passes(
                         .entry(*mat_id)
                         .or_insert_with(|| {
                             let ue = level.scene.materials.get(*mat_id as usize)?.ue3.as_ref()?;
-                            if ue.unlit || !matches!(ue.blend, Blend::Opaque | Blend::Masked) || ue.params.len() > dhcook::ue3prog::DYN_SHADOW_SLOT {
+                            if ue.unlit || !matches!(ue.blend, Blend::Opaque | Blend::Masked | Blend::Translucent) || ue.params.len() > dhcook::ue3prog::DYN_SHADOW_SLOT {
                                 return None;
                             }
                             let program = programs.get(ue.map, Policy::PointLight, false, &mut shaders)?;
                             let mut m = materials.get(base)?.clone();
-                            m.key.program = program;
-                            m.key.blend = 3;
-                            m.key.light_pass = true;
+                            m.key = m.key.light_pass_over(program);
                             for (k, v) in params.iter().enumerate() {
                                 m.params.p[dhcook::ue3prog::DYN_LIGHT_SLOT + k] = *v;
                             }

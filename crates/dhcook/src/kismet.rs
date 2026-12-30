@@ -1925,6 +1925,7 @@ fn conversation(pkg: &Package, conv: i32, cp: &Props, voices: &HashMap<[u32; 4],
             .filter_map(|p| p.int("m_iOneShotSpeaker").filter(|k| *k >= 0).map(|k| 3 + k))
             .collect(),
         quiets: flag("m_bMakeOtherDialogQuiet", false),
+        carries_body: flag("m_bAllowPlayerToCarryBody", false),
     }
 }
 

@@ -1,14 +1,17 @@
-//! Holding to skip a scene, as the original asks (`Dis_PlayerChoice_RequestSkip` on Use and
-//! Enter, held `DisTweaks_PlayerInput.m_fSkipMatineeButtonTime`), with the HUD's skip gauge
-//! (`hud_skGauge_`: its rings, the blue one filling round as the button is held, the pointer at
-//! its edge, and "Skip" over a brush stroke).
+//! The HUD's round gauges, each the movie's own clip (`InteractionGaugeBase` and its two kinds,
+//! disassembled): the ring at the screen's middle filling red as Corvo chokes someone and blue as he
+//! holds Use on a valve (`hud_chGauge_`, `InteractionGauge`: `HOLD [key]` beside it, a glow pulsing
+//! behind), and the skip gauge at the bottom left (`hud_skGauge_`, `SkipCutSceneGauge`: `[F] Skip`).
+//! The skip gauge is up for as long as a scene that can be skipped plays (the player input's tick,
+//! 0x00AB0360: `m_bSkipSceneGaugeIsDisplayed`), and fills as Use or Enter is held
+//! (`Dis_PlayerChoice_RequestSkip`, `DisTweaks_PlayerInput.m_fSkipMatineeButtonTime`).
 
+use crate::flash::{Clip, Ease, FlashClip, MovieTimelines, PropsTo};
 use crate::GameState;
 use bevy::asset::embedded_asset;
 use bevy::prelude::*;
 use bevy::render::render_resource::AsBindGroup;
 use bevy::shader::ShaderRef;
-use bevy::ui::widget::NodeImageMode;
 use bevy::window::PrimaryWindow;
 
 pub struct SkipPlugin;
@@ -18,26 +21,23 @@ impl Plugin for SkipPlugin {
         embedded_asset!(app, "radial.wgsl");
         app.add_plugins(UiMaterialPlugin::<RadialFill>::default())
             .init_resource::<SkipHold>()
-            .add_systems(OnEnter(GameState::InGame), spawn_gauge)
-            .add_systems(Update, ((skip_hold, show_gauge).chain(), choke_gauge, hold_gauge).run_if(in_state(GameState::InGame)));
+            .init_resource::<Gauges>()
+            .add_systems(OnEnter(GameState::InGame), |mut g: ResMut<Gauges>| *g = Gauges::default())
+            .add_systems(Update, (skip_hold, show_gauges).chain().run_if(in_state(GameState::InGame)));
     }
 }
 
+const MOVIE: &str = "HUD";
+const TEXTS: &str = "DisGFxMoviePlayerHUD_Texts";
 /// `m_fSkipMatineeButtonTime` (the class default; Corvo's input tweak keeps it).
 const HOLD: f32 = 1.0;
-/// Where the fill and the pointer start: the gauge's gap (turns clockwise from the top).
+/// Where the fill starts: the ring's gap (turns clockwise from the top).
 const START: f32 = 0.533;
-/// The gauge's middle on the HUD's 1280x720 stage (`skipCutScene_mc` + `_gauge_mc`).
-const AT: Vec2 = Vec2::new(127.2, 617.0);
-/// The HUD movie's bitmaps: text stroke, rings, the blue fill, its highlights, the pointer.
-const STROKE: u32 = 449;
-const RING_OUTER: u32 = 469;
-const RING: u32 = 601;
-const FILL: u32 = 603;
-const SHINE: u32 = 605;
-const POINTER: u32 = 432;
+/// `UpdateGlow`: how long the glow takes from one of its strengths to the other, and the two
+const GLOW_SECS: f32 = 0.3;
+const GLOW: [f32; 2] = [0.35, 0.85];
 
-/// A ring filling round.
+/// A ring filling round (the movie's `_mask_mc` wipe).
 #[derive(AsBindGroup, Asset, TypePath, Clone, Debug)]
 pub struct RadialFill {
     /// (share filled, start, alpha, -)
@@ -59,158 +59,73 @@ impl UiMaterial for RadialFill {
 pub struct SkipHold {
     pub t: f32,
     spent: bool,
-    shown: f32,
+    /// a skip under way: how long since it was asked for, and whether the scene has jumped
+    turn: Option<(f32, bool)>,
 }
 
-#[derive(Component)]
-struct Gauge;
-/// a part: middle and size on the stage (from the gauge's middle), mirrored
-#[derive(Component)]
-struct Part(Vec2, Vec2, bool);
-#[derive(Component)]
-struct Fill;
-#[derive(Component)]
-struct Pointer;
-
-fn spawn_gauge(mut commands: Commands, mut ui: ResMut<crate::ui_images::UiImages>, mut images: ResMut<Assets<Image>>, mut mats: ResMut<Assets<RadialFill>>) {
-    spawn_choke_gauge(&mut commands, &mut ui, &mut images, &mut mats);
-    let mut img = |id: u32| ui.base(&mut images, "HUD", id).map(|(h, _)| h);
-    let (Some(stroke), Some(outer), Some(ring), Some(fill), Some(shine)) = (img(STROKE), img(RING_OUTER), img(RING), img(FILL), img(SHINE)) else { return };
-    let pointer = img(POINTER);
-    commands
-        .spawn((Gauge, Node { position_type: PositionType::Absolute, ..default() }, Visibility::Hidden, GlobalZIndex(5), Pickable::IGNORE, DespawnOnExit(GameState::InGame)))
-        .with_children(|c| {
-            let node = || Node { position_type: PositionType::Absolute, ..default() };
-            // "Skip" over its brush stroke (`_bkgdTxt_mc`: mirrored, a fifth opaque)
-            let mut st = ImageNode::new(stroke).with_color(Color::srgba(1.0, 1.0, 1.0, 0.2)).with_mode(NodeImageMode::Stretch);
-            st.flip_x = true;
-            c.spawn((Part(Vec2::new(76.5, 3.85), Vec2::new(234.0, 67.0), true), st, node()));
-            c.spawn((Part(Vec2::ZERO, Vec2::splat(77.0), false), ImageNode::new(outer).with_mode(NodeImageMode::Stretch), node()));
-            c.spawn((Part(Vec2::ZERO, Vec2::splat(64.0), false), ImageNode::new(ring).with_mode(NodeImageMode::Stretch), node()));
-            for tex in [fill, shine] {
-                c.spawn((Part(Vec2::ZERO, Vec2::splat(64.0), false), Fill, MaterialNode(mats.add(RadialFill { params: Vec4::new(0.0, START, 1.0, 0.0), texture: tex })), node()));
-            }
-            if let Some(p) = pointer {
-                c.spawn((Part(Vec2::ZERO, Vec2::new(34.0, 10.0), false), Pointer, ImageNode::new(p).with_mode(NodeImageMode::Stretch), node(), UiTransform::default()));
-            }
-            c.spawn((Part(Vec2::new(75.0, 2.7), Vec2::new(80.0, 30.0), false), Text::new("Skip"), TextFont { font_size: FontSize::Px(20.0), ..default() }, TextColor(Color::srgb(0.92, 0.9, 0.82)), node()));
-        });
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Choke,
+    Valve,
+    Skip,
 }
 
-/// The HUD's interaction gauge at the screen's middle (`hud_chGauge_`: its rings, the red
-/// fill for a chokehold, `DGT_ChokeGauge`), filling as the victim goes limp.
-#[derive(Component)]
-struct ChokeGauge;
-const CH_RING: u32 = 455;
-const CH_FILL: u32 = 467;
-const CH_OUTER: u32 = 469;
+impl Kind {
+    fn symbol(self) -> &'static str {
+        if self == Kind::Skip { "hud_skGauge_" } else { "hud_chGauge_" }
+    }
 
-/// The same gauge for a usable held to use (`hud_chGauge_` not actionable: its "blue" frame,
-/// LIKELY the HUD's blue fill), filling as the valve turns (`usables::HoldGauge`).
-#[derive(Component)]
-struct HoldGaugeUi;
+    /// The gauge clip's frame, its filling ring's bitmap and size, the depth it lies at.
+    fn face(self) -> (&'static str, u32, f32, u16) {
+        match self {
+            Kind::Choke => ("red", 467, 77.0, 14),
+            Kind::Valve => ("blue", 486, 77.0, 14),
+            Kind::Skip => ("blue", 603, 64.0, 7),
+        }
+    }
 
-fn spawn_choke_gauge(commands: &mut Commands, ui: &mut crate::ui_images::UiImages, images: &mut Assets<Image>, mats: &mut Assets<RadialFill>) {
-    spawn_ring_gauge(commands, ui, images, mats, CH_FILL, ChokeGauge);
-    spawn_ring_gauge(commands, ui, images, mats, FILL, HoldGaugeUi);
-}
+    /// The colour its glow and its words' glow take (`SetOffsetColor_Custom`), and its stroke's.
+    fn tints(self) -> ([f32; 3], [f32; 3]) {
+        if self == Kind::Choke {
+            ([229.0, 23.0, 43.0], [150.0, 9.0, 9.0])
+        } else {
+            ([73.0, 166.0, 255.0], [23.0, 62.0, 229.0])
+        }
+    }
 
-fn spawn_ring_gauge(commands: &mut Commands, ui: &mut crate::ui_images::UiImages, images: &mut Assets<Image>, mats: &mut Assets<RadialFill>, fill: u32, tag: impl Component) {
-    let mut img = |id: u32| ui.base(images, "HUD", id).map(|(h, _)| h);
-    let (Some(ring), Some(fill), Some(outer)) = (img(CH_RING), img(fill), img(CH_OUTER)) else { return };
-    let pointer = img(POINTER);
-    commands
-        .spawn((tag, Node { position_type: PositionType::Absolute, ..default() }, Visibility::Hidden, GlobalZIndex(5), Pickable::IGNORE, DespawnOnExit(GameState::InGame)))
-        .with_children(|c| {
-            let node = || Node { position_type: PositionType::Absolute, ..default() };
-            c.spawn((Part(Vec2::ZERO, Vec2::splat(77.0), false), ImageNode::new(ring).with_mode(NodeImageMode::Stretch), node()));
-            c.spawn((Part(Vec2::ZERO, Vec2::splat(77.0), false), Fill, MaterialNode(mats.add(RadialFill { params: Vec4::new(0.0, START, 1.0, 0.0), texture: fill })), node()));
-            c.spawn((Part(Vec2::ZERO, Vec2::splat(77.0), false), ImageNode::new(outer).with_mode(NodeImageMode::Stretch), node()));
-            if let Some(p) = pointer {
-                c.spawn((Part(Vec2::ZERO, Vec2::new(34.0, 10.0), false), Pointer, ImageNode::new(p).with_mode(NodeImageMode::Stretch), node(), UiTransform::default()));
-            }
-        });
-}
-
-#[allow(clippy::type_complexity)]
-fn hold_gauge(
-    window: Query<&Window, With<PrimaryWindow>>,
-    hold: Res<crate::usables::HoldGauge>,
-    mut gauge: Query<(&mut Node, &mut Visibility, &Children), With<HoldGaugeUi>>,
-    mut parts: Query<(&Part, &mut Node, Option<&MaterialNode<RadialFill>>, Option<&mut UiTransform>, Has<Pointer>), (Without<Gauge>, Without<HoldGaugeUi>, Without<ChokeGauge>)>,
-    mut mats: ResMut<Assets<RadialFill>>,
-) {
-    let Ok((mut node, mut vis, children)) = gauge.single_mut() else { return };
-    let Ok(w) = window.single() else { return };
-    let Some(share) = hold.0 else {
-        *vis = Visibility::Hidden;
-        return;
-    };
-    *vis = Visibility::Inherited;
-    let size = Vec2::new(w.width(), w.height());
-    let s = (size.x / 1280.0).min(size.y / 720.0).max(0.01);
-    let off = (size - Vec2::new(1280.0, 720.0) * s) * 0.5;
-    let p = off + Vec2::new(640.0, 360.0) * s;
-    node.left = Val::Px(p.x);
-    node.top = Val::Px(p.y);
-    for c in children.iter() {
-        let Ok((part, mut n, mat, tf, pointer)) = parts.get_mut(c) else { continue };
-        lay_out(part, &mut n, mat, tf, pointer, share.clamp(0.0, 1.0), 1.0, s, 33.0, &mut mats);
+    fn act(self) -> crate::bindings::Act {
+        if self == Kind::Choke { crate::bindings::Act::Block } else { crate::bindings::Act::Use }
     }
 }
 
-#[allow(clippy::type_complexity)]
-fn choke_gauge(
-    window: Query<&Window, With<PrimaryWindow>>,
-    choking: Query<&crate::combat::Choking>,
-    mut gauge: Query<(&mut Node, &mut Visibility, &Children), With<ChokeGauge>>,
-    mut parts: Query<(&Part, &mut Node, Option<&MaterialNode<RadialFill>>, Option<&mut UiTransform>, Has<Pointer>), (Without<Gauge>, Without<ChokeGauge>, Without<HoldGaugeUi>)>,
-    mut mats: ResMut<Assets<RadialFill>>,
-) {
-    let Ok((mut node, mut vis, children)) = gauge.single_mut() else { return };
-    let Ok(w) = window.single() else { return };
-    let Some(share) = choking.iter().next().map(|c| (c.t / c.duration.max(0.01)).clamp(0.0, 1.0)) else {
-        *vis = Visibility::Hidden;
-        return;
-    };
-    *vis = Visibility::Inherited;
-    let size = Vec2::new(w.width(), w.height());
-    let s = (size.x / 1280.0).min(size.y / 720.0).max(0.01);
-    let off = (size - Vec2::new(1280.0, 720.0) * s) * 0.5;
-    let p = off + Vec2::new(640.0, 360.0) * s;
-    node.left = Val::Px(p.x);
-    node.top = Val::Px(p.y);
-    for c in children.iter() {
-        let Ok((part, mut n, mat, tf, pointer)) = parts.get_mut(c) else { continue };
-        lay_out(part, &mut n, mat, tf, pointer, share, 1.0, s, 33.0, &mut mats);
-    }
+/// A gauge up.
+struct Up {
+    kind: Kind,
+    root: Entity,
+    /// the clip in two, what lies under the filling ring and over it, and the ring
+    under: Entity,
+    over: Entity,
+    fill: Entity,
+    /// `_gauge_mc`'s own place
+    home: Vec2,
+    /// closing, for so long
+    closing: Option<f32>,
+    /// until the glow turns, and which way it goes next
+    glow: (f32, bool),
 }
 
-/// A gauge part on the screen (`s` pixels per stage unit), the fill and the pointer at `share`.
-#[allow(clippy::too_many_arguments)]
-fn lay_out(part: &Part, n: &mut Node, mat: Option<&MaterialNode<RadialFill>>, tf: Option<Mut<UiTransform>>, pointer: bool, share: f32, alpha: f32, s: f32, radius: f32, mats: &mut Assets<RadialFill>) {
-    let tl = (part.0 - part.1 * 0.5) * s;
-    n.left = Val::Px(tl.x);
-    n.top = Val::Px(tl.y);
-    n.width = Val::Px(part.1.x * s);
-    n.height = Val::Px(part.1.y * s);
-    if let Some(mut m) = mat.and_then(|m| mats.get_mut(&m.0)) {
-        m.params = Vec4::new(share, START, alpha, 0.0);
-    }
-    // the pointer rides the fill's edge, on the ring
-    if let (true, Some(mut tf)) = (pointer, tf) {
-        let turn = (START + share) * std::f32::consts::TAU;
-        let at = Vec2::new(turn.sin(), -turn.cos()) * radius * s;
-        n.left = Val::Px(at.x - part.1.x * 0.5 * s);
-        n.top = Val::Px(at.y - part.1.y * 0.5 * s);
-        tf.rotation = Rot2::radians(turn);
-    }
-}
+#[derive(Resource, Default)]
+struct Gauges(Vec<Up>);
 
 /// The button held through a scene: at the tweak's time it is skipped (let go before the
-/// next).
+/// next). The view goes black over `SKIP_END`, the scene jumps to that long before its end, and
+/// the view comes back as it plays out (`SeqAct_Interp`'s `m_SkipMode` and `m_FadeTime`,
+/// 0x00623B80, 0x006241E0).
 fn skip_hold(
     time: Res<Time<Real>>,
+    mut fade: ResMut<crate::matinee::CinematicFade>,
+    mut ui: ResMut<crate::kismet::ScriptUi>,
+    mut stop: MessageWriter<crate::audio::StopEvent>,
     keys: Res<ButtonInput<KeyCode>>,
     bind: Res<crate::bindings::Bindings>,
     st: Res<crate::matinee::MatineeState>,
@@ -224,13 +139,26 @@ fn skip_hold(
         hold.spent = true;
         return;
     }
+    let Some(mut vm) = vm else { return };
+    if let Some((t, jumped)) = hold.turn {
+        use crate::kismet::SKIP_END;
+        let t = t + time.delta_secs();
+        if t >= SKIP_END && !jumped {
+            for (text, event) in vm.skip_cinematics() {
+                ui.unsay(&text);
+                stop.write(crate::audio::StopEvent(crate::audio::event_id(&event)));
+            }
+        }
+        fade.1 = if t < SKIP_END { t / SKIP_END } else { (2.0 - t / SKIP_END).max(0.0) };
+        hold.turn = (t < 2.0 * SKIP_END).then_some((t, t >= SKIP_END));
+    }
     let held = bind.held_anyway(crate::bindings::Act::Use) || keys.pressed(KeyCode::Enter);
     if !held {
         hold.t = 0.0;
         hold.spent = false;
         return;
     }
-    if st.camera.is_none() || hold.spent {
+    if hold.spent || hold.turn.is_some() || !(st.camera.is_some() || vm.held_scene()) || !vm.can_skip() {
         hold.t = 0.0;
         return;
     }
@@ -238,39 +166,169 @@ fn skip_hold(
     if hold.t >= HOLD {
         hold.t = 0.0;
         hold.spent = true;
-        if let Some(mut vm) = vm {
-            vm.skip_cinematics();
-        }
+        hold.turn = Some((0.0, false));
     }
 }
 
-#[allow(clippy::type_complexity)]
-fn show_gauge(
+/// `Open`: the gauge's clip, in two about its filling ring.
+#[allow(clippy::too_many_arguments)]
+fn open(commands: &mut Commands, kind: Kind, tl: &std::sync::Arc<dhcook::format::Timelines>, data: &crate::gamedata::Data, ring: Handle<Image>, mats: &mut Assets<RadialFill>, at: Vec2, s: f32, hud: Entity) -> Option<Up> {
+    let (frame, _, _, depth) = kind.face();
+    let mut fc = FlashClip::new(MOVIE, tl.clone(), Clip::export(tl, kind.symbol())?).real().with_texts();
+    fc.scale = s;
+    fc.goto("_gauge_mc", frame, false);
+    let home = fc.props("_gauge_mc").map(|p| Vec2::new(p.x, p.y))?;
+    let key = crate::bindings::hint(kind.act());
+    let (glow, stroke) = kind.tints();
+    match kind {
+        Kind::Skip => {
+            fc.set_text("_gauge_mc._txt", crate::keytext::html(&format!("{key} {}", data.text(TEXTS, "t_SkipScene"))));
+        }
+        _ => {
+            let words = crate::keytext::html(&format!("{} {key}", data.text(TEXTS, "t_Hold").to_uppercase()));
+            for t in ["txt_mc", "txtGlow_mc"] {
+                fc.set_text(&format!("_gauge_mc._txt_mc.{t}.txt"), words.clone());
+            }
+            let tint = |c: [f32; 3], a: f32| [0.0, 0.0, 0.0, a, c[0], c[1], c[2], 0.0];
+            if let Some(g) = fc.clip.child_mut("_gauge_mc") {
+                for (n, c, a) in [("_glow_mc", glow, 1.0), ("_bkgdTxt_mc", stroke, 0.2)] {
+                    if let Some((_, cx)) = g.placed_mut(n) {
+                        *cx = tint(c, a);
+                    }
+                }
+                if let Some((_, cx)) = g.child_mut("_txt_mc").and_then(|t| t.placed_mut("txtGlow_mc")) {
+                    *cx = tint(glow, 1.0);
+                }
+            }
+        }
+    }
+    fc.alpha = 0.0;
+    fc.set("", PropsTo::default().scale(1.15));
+    fc.tween("", PropsTo::default().alpha(1.0).scale(1.0), 0.5, Ease::StrongOut);
+    fc.set("_gauge_mc", PropsTo::default().x(home.x - 20.0));
+    fc.tween("_gauge_mc", PropsTo::default().x(home.x), 0.25, Ease::BackOut);
+    fc.set("_gauge_mc._bkgdTxt_mc", PropsTo::default().x(60.0));
+    fc.tween("_gauge_mc._bkgdTxt_mc", PropsTo::default().x(0.0), 0.35, Ease::BackOut);
+    let node = || (Node { position_type: PositionType::Absolute, ..default() }, Pickable::IGNORE);
+    let root = commands
+        .spawn((Node { position_type: PositionType::Absolute, left: Val::Px(at.x), top: Val::Px(at.y), ..default() }, GlobalZIndex(5), Pickable::IGNORE, ChildOf(hud), DespawnOnExit(GameState::InGame)))
+        .id();
+    // (the wipe is no rectangle: the ring drawn by a material of its own, the clip's own unseen)
+    let half = |mut fc: FlashClip, under: bool| {
+        if let Some(g) = fc.clip.child_mut("_gauge_mc") {
+            for (d, ..) in g.placements() {
+                if d == depth || (d < depth) != under {
+                    if let Some((_, cx)) = g.placed_at_mut(d) {
+                        *cx = [0.0; 8];
+                    }
+                }
+            }
+        }
+        fc
+    };
+    let twin = fc.twin();
+    let under = commands.spawn((half(fc, true), node(), ChildOf(root))).id();
+    let fill = commands.spawn((MaterialNode(mats.add(RadialFill { params: Vec4::new(0.0, START, 0.0, 0.0), texture: ring })), node(), ChildOf(root))).id();
+    let over = commands.spawn((half(twin, false), node(), ChildOf(root))).id();
+    Some(Up { kind, root, under, over, fill, home, closing: None, glow: (0.0, true) })
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn show_gauges(
+    mut commands: Commands,
     time: Res<Time<Real>>,
     window: Query<&Window, With<PrimaryWindow>>,
-    mut hold: ResMut<SkipHold>,
-    mut gauge: Query<(&mut Node, &mut Visibility, &Children), With<Gauge>>,
-    mut parts: Query<(&Part, &mut Node, Option<&MaterialNode<RadialFill>>, Option<&mut UiTransform>, Has<Pointer>), (Without<Gauge>, Without<ChokeGauge>)>,
-    mut mats: ResMut<Assets<RadialFill>>,
+    hud: Query<Entity, With<crate::hud::HudRoot>>,
+    (choking, valve, hold, st, vm): (Query<&crate::combat::Choking>, Res<crate::usables::HoldGauge>, Res<SkipHold>, Res<crate::matinee::MatineeState>, Option<Res<crate::kismet::Vm>>),
+    (menu, data): (Res<crate::menu::Menu>, Res<crate::gamedata::Data>),
+    mut gauges: ResMut<Gauges>,
+    mut timelines: ResMut<MovieTimelines>,
+    (mut ui, mut images, mut mats): (ResMut<crate::ui_images::UiImages>, ResMut<Assets<Image>>, ResMut<Assets<RadialFill>>),
+    mut clips: Query<&mut FlashClip>,
+    mut nodes: Query<(&mut Node, &mut Visibility), Without<FlashClip>>,
+    hidden: Res<crate::menu::HudHidden>,
+    fills: Query<&MaterialNode<RadialFill>>,
 ) {
-    let Ok((mut node, mut vis, children)) = gauge.single_mut() else { return };
     let Ok(w) = window.single() else { return };
-    let share = (hold.t / HOLD).clamp(0.0, 1.0);
-    // up while held, fading once let go
-    hold.shown = if hold.t > 0.0 { 1.0 } else { (hold.shown - time.delta_secs() * 4.0).max(0.0) };
-    if hold.shown <= 0.0 {
-        *vis = Visibility::Hidden;
-        return;
+    let ms = crate::hud::MovieSpace::of(w);
+    let dt = time.delta_secs();
+    let scene = !menu.in_main() && hold.turn.is_none() && vm.as_ref().is_some_and(|v| (st.camera.is_some() || v.held_scene()) && v.can_skip());
+    let want = |k: Kind| match k {
+        Kind::Choke => choking.iter().next().map(|c| (c.t / c.duration.max(0.01)).clamp(0.0, 1.0)),
+        Kind::Valve => valve.0.map(|v| v.clamp(0.0, 1.0)),
+        Kind::Skip => scene.then(|| (hold.t / HOLD).clamp(0.0, 1.0)),
+    };
+    // the skip gauge at the safe area's left, where the lower stripe begins (720 - `_stripeH`)
+    let at = |k: Kind| if k == Kind::Skip { ms.px(Vec2::new(ms.min.x, 720.0 - crate::hud::STRIPE_H)) } else { ms.px(Vec2::new(640.0, 360.0)) };
+    for k in [Kind::Choke, Kind::Valve, Kind::Skip] {
+        if want(k).is_none() || gauges.0.iter().any(|g| g.kind == k && g.closing.is_none()) {
+            continue;
+        }
+        let (Ok(h), Some(tl)) = (hud.single(), timelines.get(MOVIE)) else { return };
+        let Some((ring, _)) = ui.base(&mut images, MOVIE, k.face().1) else { continue };
+        if let Some(up) = open(&mut commands, k, &tl, &data, ring, &mut mats, at(k), ms.s, h) {
+            gauges.0.push(up);
+        }
     }
-    *vis = Visibility::Inherited;
-    let size = Vec2::new(w.width(), w.height());
-    let s = (size.x / 1280.0).min(size.y / 720.0).max(0.01);
-    let off = (size - Vec2::new(1280.0, 720.0) * s) * 0.5;
-    let p = off + AT * s;
-    node.left = Val::Px(p.x);
-    node.top = Val::Px(p.y);
-    for c in children.iter() {
-        let Ok((part, mut n, mat, tf, pointer)) = parts.get_mut(c) else { continue };
-        lay_out(part, &mut n, mat, tf, pointer, share, hold.shown, s, 27.0, &mut mats);
-    }
+    gauges.0.retain_mut(|g| {
+        let Ok([mut under, mut over]) = clips.get_many_mut([g.under, g.over]) else { return true };
+        let share = want(g.kind);
+        if share.is_none() && g.closing.is_none() {
+            // `Close`
+            g.closing = Some(0.0);
+            for fc in [&mut under, &mut over] {
+                let (path, scale) = if g.kind == Kind::Skip { ("_gauge_mc", 1.2) } else { ("", 1.3) };
+                fc.tween(path, PropsTo::default().alpha(0.0).scale(scale), 0.25, Ease::StrongOut);
+            }
+        }
+        if let Some(t) = g.closing.as_mut() {
+            *t += dt;
+            if *t >= 0.25 {
+                commands.entity(g.root).try_despawn();
+                return false;
+            }
+        }
+        if let Ok((mut n, mut v)) = nodes.get_mut(g.root) {
+            let p = at(g.kind);
+            n.left = Val::Px(p.x);
+            n.top = Val::Px(p.y);
+            *v = if g.kind == Kind::Skip { hidden.over_scenes() } else { Visibility::Inherited };
+        }
+        for fc in [&mut under, &mut over] {
+            fc.scale = ms.s;
+        }
+        // `SetGauge`: the pointer round, a valve's cogs turning
+        if let Some(v) = share {
+            let frame = (v * 100.0) as usize + 1;
+            over.goto_frame("_gauge_mc._indic_mc", frame, false);
+            for c in 0..3 {
+                under.goto_frame(&format!("_gauge_mc._gear{c}_mc"), frame, false);
+            }
+        }
+        // `UpdateGlow`: its strength back and forth
+        if g.kind != Kind::Skip {
+            g.glow.0 -= dt;
+            if g.glow.0 <= 0.0 {
+                let to = GLOW[!g.glow.1 as usize];
+                under.tween("_gauge_mc._glow_mc", PropsTo::default().alpha(to), GLOW_SECS, Ease::StrongOut);
+                over.tween("_gauge_mc._txt_mc.txtGlow_mc", PropsTo::default().alpha(to), GLOW_SECS, Ease::StrongOut);
+                g.glow = (GLOW_SECS, !g.glow.1);
+            }
+        }
+        // the ring, as the clip stands
+        if let (Some(r), Some(m), Ok((mut n, _)), Ok(mat)) = (over.props(""), over.props("_gauge_mc"), nodes.get_mut(g.fill), fills.get(g.fill)) {
+            let size = g.kind.face().2;
+            let k = Vec2::new(r.xscale * m.xscale, r.yscale * m.yscale);
+            let c = Vec2::new(m.x * r.xscale, g.home.y * r.yscale);
+            n.left = Val::Px((c.x - size * 0.5 * k.x) * ms.s);
+            n.top = Val::Px((c.y - size * 0.5 * k.y) * ms.s);
+            n.width = Val::Px(size * k.x * ms.s);
+            n.height = Val::Px(size * k.y * ms.s);
+            if let Some(mut mat) = mats.get_mut(&mat.0) {
+                let share = share.unwrap_or(mat.params.x);
+                mat.params = Vec4::new(share, START, r.alpha * m.alpha, 0.0);
+            }
+        }
+        true
+    });
 }

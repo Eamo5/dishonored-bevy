@@ -169,7 +169,7 @@ fn build_program(map_id: u32, policy: Policy, with_light: bool, shaders: &mut As
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Ue3Key {
     pub program: u32,
-    /// 0 opaque, 1 masked, 2 translucent, 3 additive, 4 modulate
+    /// 0 opaque, 1 masked, 2 translucent, 3 additive, 4 modulate, `BLEND_LIT_TRANSLUCENT`
     pub blend: u8,
     pub two_sided: bool,
     /// first-person view model (UE3's foreground depth priority group)
@@ -181,7 +181,16 @@ pub struct Ue3Key {
     pub light_pass: bool,
 }
 
+/// A dynamic light's pass over a translucent surface: added by the surface's own alpha.
+pub const BLEND_LIT_TRANSLUCENT: u8 = 5;
+
 impl Ue3Key {
+    /// A dynamic light's pass over this material.
+    pub fn light_pass_over(self, program: u32) -> Self {
+        let blend = if self.blend == 2 { BLEND_LIT_TRANSLUCENT } else { 3 };
+        Ue3Key { program, blend, light_pass: true, ..self }
+    }
+
     pub fn new(program: u32, blend: Blend, two_sided: bool) -> Self {
         let blend = match blend {
             Blend::Opaque => 0,
@@ -316,7 +325,10 @@ impl Material for Ue3Material {
     // (the light passes sort behind everything translucent, grouped by material and light:
     // their order among themselves doesn't matter, adding)
     fn depth_bias(&self) -> f32 {
-        if self.key.light_pass {
+        if self.key.blend == BLEND_LIT_TRANSLUCENT {
+            // (over the surface it lights, just drawn)
+            self.rank as f32 * 1.0e5 + 0.01
+        } else if self.key.light_pass {
             -1.0e7 - self.light_group as f32 * 1.0e4
         } else {
             // (further than any two things in a level lie apart)
@@ -329,7 +341,7 @@ impl Material for Ue3Material {
             0 => AlphaMode::Opaque,
             1 => AlphaMode::Mask(0.5),
             2 => AlphaMode::Blend,
-            3 => AlphaMode::Add,
+            3 | BLEND_LIT_TRANSLUCENT => AlphaMode::Add,
             _ => AlphaMode::Multiply,
         }
     }
@@ -401,6 +413,7 @@ impl Material for Ue3Material {
                     alpha: add(BlendFactor::One, BlendFactor::OneMinusSrcAlpha),
                 }),
                 3 => Some(BlendState { color: add(BlendFactor::One, BlendFactor::One), alpha: add(BlendFactor::Zero, BlendFactor::One) }),
+                BLEND_LIT_TRANSLUCENT => Some(BlendState { color: add(BlendFactor::SrcAlpha, BlendFactor::One), alpha: add(BlendFactor::Zero, BlendFactor::One) }),
                 4 => Some(BlendState { color: add(BlendFactor::Dst, BlendFactor::Zero), alpha: add(BlendFactor::Zero, BlendFactor::One) }),
                 _ => None,
             };

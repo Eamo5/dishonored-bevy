@@ -6,7 +6,8 @@
 //! its mark, 3.5 s each, the last fading as the next comes). It all comes in as the class
 //! tweens it (backing, bars and rules sliding in, lozenges spinning down from 150% / 300%,
 //! the mark from 250%) and goes the same way; each plays the UI sound theme's `obj_*` sound.
-//! Popups queue one after another.
+//! Popups queue one after another, the targets' cards among them (`targetcard.rs`): the game
+//! keeps both in one queue (0x00BAFE70) and starts the next once the last has closed.
 
 use crate::flash::{concat, turn_scale, Clip, FlashClip, Mat, MovieTimelines};
 use crate::GameState;
@@ -45,14 +46,26 @@ pub struct ObjectiveNotice {
     pub tasks: Vec<(String, ObjState)>,
 }
 
+/// A popup in the queue: an objective's, or a target's card.
+#[derive(Clone, Debug)]
+pub enum Notice {
+    Objective(ObjectiveNotice),
+    Target(crate::targetcard::Fate),
+}
+
 /// Popups to come.
 #[derive(Resource, Default)]
-pub struct ObjectiveQueue(pub VecDeque<ObjectiveNotice>);
+pub struct ObjectiveQueue(pub VecDeque<Notice>);
 
 impl ObjectiveQueue {
+    /// A target's card, in its turn.
+    pub fn push_target(&mut self, f: crate::targetcard::Fate) {
+        self.0.push_back(Notice::Target(f));
+    }
+
     /// Queue one; an update of the objective just queued joins it.
     pub fn push(&mut self, n: ObjectiveNotice) {
-        if let Some(last) = self.0.back_mut() {
+        if let Some(Notice::Objective(last)) = self.0.back_mut() {
             if last.name == n.name && (last.state == n.state || n.state == ObjState::Updated && last.state == ObjState::Added) {
                 for t in n.tasks {
                     if !last.tasks.contains(&t) {
@@ -62,7 +75,7 @@ impl ObjectiveQueue {
                 return;
             }
         }
-        self.0.push_back(n);
+        self.0.push_back(Notice::Objective(n));
     }
 }
 
@@ -150,7 +163,7 @@ fn k(t: f32, secs: f32, ease: fn(f32) -> f32) -> f32 {
 }
 
 #[derive(Resource, Default)]
-struct Popup {
+pub(crate) struct Popup {
     root: Option<Entity>,
     playing: Option<(ObjectiveNotice, f32)>,
     /// `_window_mc`'s children's own matrices
@@ -167,11 +180,11 @@ struct Popup {
 const START_DELAY: f32 = 2.0;
 
 #[derive(Component)]
-struct PopupClip;
+pub(crate) struct PopupClip;
 #[derive(Component)]
-struct PopupText(Part);
+pub(crate) struct PopupText(Part);
 #[derive(Component)]
-struct TaskMark;
+pub(crate) struct TaskMark;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Part {
@@ -186,7 +199,7 @@ enum Part {
 const CHILDREN: [&str; 8] = ["bkgd_mc", "name_mc", "title_mc", "lineD_mc", "lineU_mc", "lozengeExt_mc", "lozengeInt_mc", "objState_mc"];
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn play_popup(
+pub(crate) fn play_popup(
     mut commands: Commands,
     time: Res<Time>,
     mut popup: ResMut<Popup>,
@@ -201,7 +214,7 @@ fn play_popup(
     mut texts: Query<(&PopupText, &mut Text, &mut TextFont, &mut TextColor, &mut Node, &ComputedNode), (Without<PopupClip>, Without<TaskMark>)>,
     mut sounds: MessageWriter<crate::audio::PostEvent>,
     settings: Res<crate::settings::Settings>,
-    (paused, level): (Res<crate::hud::Paused>, Option<Res<crate::level::LevelInfo>>),
+    (paused, level, mut card, hidden): (Res<crate::hud::Paused>, Option<Res<crate::level::LevelInfo>>, ResMut<crate::targetcard::Card>, Res<crate::menu::HudHidden>),
 ) {
     let dt = time.delta_secs();
     // (each level's first popup waits; the queue keeps what comes meanwhile)
@@ -215,14 +228,21 @@ fn play_popup(
     let ms = crate::hud::MovieSpace::of(w);
     let s = ms.s;
     // the next popup (`PSI_HUD_bShowObjectivePopups` off: none)
-    if !settings.objective_popups {
-        queue.0.clear();
+    if !settings.objective_popups && !queue.0.is_empty() {
+        queue.0.retain(|n| matches!(n, Notice::Target(_)));
     }
     if popup.playing.is_none() {
-        if popup.delay >= 0.0 {
+        if popup.delay >= 0.0 || card.busy() {
             return;
         }
-        let Some(n) = queue.0.pop_front() else { return };
+        let n = match queue.0.pop_front() {
+            Some(Notice::Objective(n)) => n,
+            Some(Notice::Target(f)) => {
+                card.next = Some(f);
+                return;
+            }
+            None => return,
+        };
         let (Ok(h), Some(tl)) = (hud.single(), timelines.get(MOVIE)) else { return };
         let Some(c) = Clip::export(&tl, SYMBOL) else { return };
         if let Some(r) = popup.root.take() {
@@ -282,7 +302,7 @@ fn play_popup(
         let p = ms.px(AT + ms.objectives_shift());
         node.left = Val::Px(p.x);
         node.top = Val::Px(p.y);
-        *v = Visibility::Inherited;
+        *v = hidden.over_scenes();
     }
     // the task shown, and its sound as it comes
     let ti = if t >= TASKS_AFTER && !n.tasks.is_empty() { Some((((t - TASKS_AFTER) / TASK_LIFE) as usize).min(n.tasks.len() - 1)) } else { None };

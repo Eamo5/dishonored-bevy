@@ -223,7 +223,7 @@ fn play_banner(
         n.left = Val::Px(p.x);
         n.top = Val::Px(p.y);
         // (put away with the HUD: under a menu, while the kill cam rides a bolt)
-        *v = if hud_hidden.0 { Visibility::Hidden } else { Visibility::Inherited };
+        *v = hud_hidden.over_scenes();
     }
     // `OpenElements` (after 15 ms a letter), `Close` / `FadeOut` after the duration
     let te = t - 0.015 * l.parts.len() as f32;

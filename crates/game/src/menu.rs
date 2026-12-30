@@ -2412,9 +2412,18 @@ fn menu_build(
 }
 
 /// Whether the HUD is put away (a menu or screen over the game, a cinematic, the kill cam): the
-/// HUD's own pieces that set their visibility each frame follow it.
+/// HUD's own pieces that set their visibility each frame follow it. And whether it is by a screen
+/// over the game or the kill cam: a cinematic leaves up what its mask doesn't name, the
+/// objectives' popups, the targets' cards and the places' names (`over_scenes`).
 #[derive(Resource, Default)]
-pub struct HudHidden(pub bool);
+pub struct HudHidden(pub bool, pub bool);
+
+impl HudHidden {
+    /// How a piece of the HUD that shows through a cinematic does, though the HUD about it is put away.
+    pub fn over_scenes(&self) -> Visibility {
+        if self.1 { Visibility::Hidden } else { Visibility::Visible }
+    }
+}
 
 /// While a menu is open: the player can't act, the HUD hides, the cursor is free.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -2449,6 +2458,7 @@ fn menu_world(
     }
     // (the HUD also hides in the scripts' cinematics)
     hidden.0 = covered || cine.hides_hud() || killcam.active();
+    hidden.1 = covered || killcam.active();
     for (mut v, subtitle) in &mut hud {
         // (the words of a scene are heard through it: only the screens over the game cover them)
         let want = if if subtitle { covered || killcam.active() } else { hidden.0 } { Visibility::Hidden } else { Visibility::Inherited };

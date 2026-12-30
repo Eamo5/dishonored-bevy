@@ -235,6 +235,8 @@ pub enum Effect {
     HideTutorial(String),
     /// an objective added, updated, completed or failed (the objectives popup)
     Objective(crate::objnotify::ObjectiveNotice),
+    /// a target's card on the HUD (`DisSeqAct_ShowTargetNotification`)
+    TargetCard(crate::targetcard::Fate),
     /// a choice for the player (`DisSeqAct_DialogScriptedChoice`): the op, its options, its title
     Choice(u32, Vec<(usize, String)>, String),
     Location(String),
@@ -2079,9 +2081,7 @@ pub struct Vm {
     /// the light range the scripts set for Corvo's visibility (`DisSeqAct_SetPlayerVisSettings`;
     /// darkest, brightest), till they clear it
     pub player_vis: Option<[f32; 2]>,
-    /// the HUD's target cards to show (`DisSeqAct_ShowTargetNotification`): name, portrait,
-    /// assassinated (0) / neutralized / rescued / spared
-    pub target_cards: Vec<(String, String, u8)>,
+
     /// characters whose awareness of Corvo shows though they're no enemy
     /// (`DisSeqAct_OverrideAwarenessDisplay`: Emily seeking him at hide-and-seek)
     pub awareness_shown: HashSet<u32>,
@@ -2481,7 +2481,7 @@ impl Vm {
             tower_shots: Vec::new(),
             highlights: HashSet::new(),
             player_vis: None,
-            target_cards: Vec::new(),
+
             awareness_shown: HashSet::new(),
             open_journal: None,
             inventory_ops: Vec::new(),
@@ -5721,7 +5721,8 @@ impl Vm {
                     let state = self.ps(op, "m_TargetNotification").unwrap_or_else(|| "DTSN_TargetEliminated".into());
                     let kind = ["DTSN_TargetEliminated", "DTSN_TargetNeutralized", "DTSN_TargetRescued", "DTSN_TargetSpared"].iter().position(|s| *s == state);
                     if let Some(kind) = kind {
-                        self.target_cards.push((self.ps(op, "target_name").unwrap_or_default(), self.ps(op, "target_portrait").unwrap_or_default(), kind as u8));
+                        let fate = crate::targetcard::Fate { name: self.ps(op, "target_name").unwrap_or_default(), portrait: self.ps(op, "target_portrait").unwrap_or_default(), kind: kind as u8 };
+                        self.effects.push(Effect::TargetCard(fate));
                     }
                 }
                 self.fire(op, 0);
@@ -7152,7 +7153,11 @@ impl Vm {
             let mut taken = Vec::new();
             for c in &self.convs {
                 let Some(had) = g.dialog_trees.get(c.1).and_then(|t| t.conversations.get(c.2)) else { continue };
-                if self.conv_ending.contains(&c.0) || !self.needed(c.0, had).iter().chain(self.conv_partner.get(&c.0)).any(|a| needs.contains(a)) {
+                // (its last scene has played out: it is over, though its end hasn't been looked at yet,
+                // when what that scene's end sets off asks for its speakers)
+                let last = matches!(had.steps.get(c.3), None | Some(dhcook::format::KDialogStep::End));
+                let over = last && self.conv_soiree.get(&c.0).is_some_and(|ops| !ops.iter().any(|op| self.latent.iter().any(|l| matches!(l, Latent::Interp { op: o, .. } if o == op))));
+                if over || self.conv_ending.contains(&c.0) || !self.needed(c.0, had).iter().chain(self.conv_partner.get(&c.0)).any(|a| needs.contains(a)) {
                     continue;
                 }
                 if had.rank >= cv.rank {
@@ -7784,21 +7789,61 @@ impl Vm {
             .collect()
     }
 
-    /// Skip the playing cut-scenes (matinees with director cuts) to their end.
+    /// The matinees of the conversations that hold Corvo (`DisConv_Soiree` in one marked
+    /// `m_bIsBlocking_Player`: the only ones the original's skip looks for, 0x00CA96C0).
+    fn held_scenes(&self) -> HashSet<u32> {
+        let holds = |c: &(u32, usize, usize, usize, f32)| self.g.dialog_trees.get(c.1).and_then(|t| t.conversations.get(c.2)).is_some_and(|cv| cv.blocking_player);
+        self.convs.iter().filter(|c| holds(c)).filter_map(|c| self.conv_soiree.get(&c.0)).flatten().copied().collect()
+    }
+
+    /// Whether a playing matinee can be skipped (0x00612950): one of those, or one with director
+    /// cuts (ours: the original plays those out), not marked `m_bIsSkippable` false, more than
+    /// `SKIP_END` from its end.
+    fn skips(&self, l: &Latent, held: &HashSet<u32>) -> bool {
+        let Latent::Interp { op, t, len, rate, matinee: Some(m), .. } = l else { return false };
+        *rate > 0.0
+            && *t < *len - SKIP_END
+            && !matches!(self.g.ops[*op as usize].props.get("m_bIsSkippable"), Some(KVal::Bool(false)))
+            && (held.contains(op) || self.g.matinees.get(*m as usize).is_some_and(|m| !m.cuts.is_empty()))
+    }
+
+    /// Whether a conversation holds Corvo (`m_bIsBlocking_Player`: `StatePlayerMasterInDialog`), and
+    /// if so whether he keeps the body he carries. One breaking off lets him go.
+    pub fn holds_player(&self) -> Option<bool> {
+        self.convs.iter().filter(|c| !self.conv_ending.contains(&c.0)).find_map(|c| {
+            let cv = self.g.dialog_trees.get(c.1)?.conversations.get(c.2)?;
+            (cv.blocking_player && (c.3 < cv.steps.len() || c.4 > 0.0)).then_some(cv.carries_body)
+        })
+    }
+
+    /// Whether a conversation that holds Corvo plays its scene.
+    pub fn held_scene(&self) -> bool {
+        !self.held_scenes().is_empty()
+    }
+
+    /// Whether a scene that can be skipped is playing.
+    pub fn can_skip(&self) -> bool {
+        let held = self.held_scenes();
+        self.latent.iter().any(|l| self.skips(l, &held))
+    }
+
+    /// Skip the playing cut-scenes to just before their end (`SKIP_END`, played out as the view
+    /// comes back from black).
     /// (Not one marked unskippable, `m_bIsSkippable` false. Skipped, a scene's `OnSkipWhole` fires:
     /// what its scripts clear away when it is skipped, the Hound Pits' loyalists' props and their
     /// music; before, it was left as the scene's end left it.)
-    pub fn skip_cinematics(&mut self) {
+    /// The lines they had under way, to be broken off: what is said, and its sound.
+    pub fn skip_cinematics(&mut self) -> Vec<(String, String)> {
+        let mut said = Vec::new();
         let g = self.g.clone();
+        let held = self.held_scenes();
+        let which: Vec<bool> = self.latent.iter().map(|l| self.skips(l, &held)).collect();
         let mut skipped = Vec::new();
-        for l in &mut self.latent {
-            if let Latent::Interp { op, t, len, rate, matinee: Some(m), .. } = l {
-                let skippable = !matches!(g.ops[*op as usize].props.get("m_bIsSkippable"), Some(KVal::Bool(false)));
-                if *rate > 0.0 && skippable && g.matinees.get(*m as usize).is_some_and(|m| !m.cuts.is_empty()) {
-                    let from = *t;
-                    *t = (*len - 1e-3).max(0.0);
-                    skipped.push((*op, *m, from, *t));
-                }
+        for (l, _) in self.latent.iter_mut().zip(which).filter(|(_, w)| *w) {
+            if let Latent::Interp { op, t, len, matinee: Some(m), .. } = l {
+                let from = *t;
+                *t = (*len - SKIP_END).max(0.0);
+                skipped.push((*op, *m, from, *t));
             }
         }
         for (op, m, from, to) in skipped {
@@ -7807,6 +7852,9 @@ impl Vm {
             // and lines don't play)
             for gr in &g.matinees[m as usize].groups {
                 for tr in &gr.tracks {
+                    if let dhcook::format::KTrack::Dialog(lines) = tr {
+                        said.extend(lines.iter().filter(|(k, event, _)| *k <= from && *k + crate::audio::event_length(event).unwrap_or(4.0) > from).map(|(_, event, text)| (text.clone(), event.clone())));
+                    }
                     let keys = match tr {
                         dhcook::format::KTrack::Event(keys) => Some(keys),
                         dhcook::format::KTrack::EventFlags(keys, [_, _, true]) => Some(keys),
@@ -7825,6 +7873,7 @@ impl Vm {
                 self.fire(op, i);
             }
         }
+        said
     }
 
     fn tick(&mut self, dt: f32) {
@@ -8229,11 +8278,19 @@ impl ScriptUi {
         self.said.retain(|o| if who.is_some() { o.by.and_then(|b| b.0) != who } else { o.by.is_some() || o.priority != s.priority });
         self.said.push(s);
     }
+
+    /// A line broken off.
+    pub fn unsay(&mut self, text: &str) {
+        self.said.retain(|s| s.text != text);
+    }
 }
 
 /// The subtitle field's open and close (`Subtitles.Open` / `Close`: `_alpha` in 0.25 s,
 /// `Strong.easeOut`).
 const SUB_FADE: f32 = 0.25;
+
+/// How long before its end a skipped scene is taken up, and the view's going and coming about it.
+pub const SKIP_END: f32 = 0.25;
 
 /// `ScriptUi::hud_hidden`'s entry for the whole HUD (`SeqAct_ToggleHUD`).
 pub const HUD_ALL: &str = "ALL";
@@ -10347,6 +10404,11 @@ pub fn apply_effects(
                     q.push(n);
                 }
             }),
+            Effect::TargetCard(f) => commands.queue(move |w: &mut World| {
+                if let Some(mut q) = w.get_resource_mut::<crate::objnotify::ObjectiveQueue>() {
+                    q.push_target(f);
+                }
+            }),
             Effect::Location(l) => ui.location = Some(l),
             Effect::Subtitle(t, d) => ui.say(Said { text: t, left: d, total: d, by: None, radius: 0.0, main: true, priority: false }),
             Effect::Stream(name, load) => {
@@ -10826,8 +10888,9 @@ fn update_ui(
     }
     if let Ok(mut bg) = fade.single_mut() {
         // (the scenes' own fades are black)
-        let [r, g, b] = if cinematic_fade.0.is_some() { [0.0; 3] } else { ui.fade_color };
-        let want = Color::srgba(r, g, b, ui.alpha.clamp(0.0, 1.0));
+        let [r, g, b] = if cinematic_fade.0.is_some() || cinematic_fade.1 > ui.alpha { [0.0; 3] } else { ui.fade_color };
+    let shown = ui.alpha.max(cinematic_fade.1);
+        let want = Color::srgba(r, g, b, shown.clamp(0.0, 1.0));
         if bg.0 != want {
             bg.0 = want;
         }

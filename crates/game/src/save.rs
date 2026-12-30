@@ -83,12 +83,12 @@ fn save_blocked(
     let dt = time.delta_secs();
     let fighting = npcs.iter().any(|n| !n.is_down() && n.hostile() && n.mode == crate::npc::Mode::Combat);
     let (choking, assassinating) = player.single().unwrap_or((false, false));
-    for (i, (on, linger)) in [(fighting, 1.0), (choice.pending.is_some(), 0.1), (cine.on, 1.0)].into_iter().enumerate() {
+    for (i, (on, linger)) in [(fighting, 1.0), (choice.pending.is_some() || cine.talking(), 0.1), (cine.on, 1.0)].into_iter().enumerate() {
         b.after[i] = if on { linger } else { (b.after[i] - dt).max(0.0) };
     }
     // (and while the scripts bar it: `DisDLC07SeqAct_ToggleSaving`)
     let (scripts, over) = vm.map_or((false, false), |v| (v.saving_off, v.ending.is_some()));
-    let why = [(over, "the game ending"), (b.after[0] > 0.0, "fighting"), (b.after[1] > 0.0, "a choice"), (b.after[2] > 0.0, "a scene"), (powers.blink.is_some(), "blinking"), (choking || assassinating, "a takedown"), (peek.at.is_some(), "a keyhole"), (scripts, "the scripts")];
+    let why = [(over, "the game ending"), (b.after[0] > 0.0, "fighting"), (b.after[1] > 0.0, "a conversation"), (b.after[2] > 0.0, "a scene"), (powers.blink.is_some(), "blinking"), (choking || assassinating, "a takedown"), (peek.at.is_some(), "a keyhole"), (scripts, "the scripts")];
     b.why.clear();
     b.why.extend(why.into_iter().filter(|(on, _)| *on).map(|(_, w)| w));
     b.now = !b.why.is_empty();
@@ -1065,7 +1065,7 @@ fn apply_pending(
         // (the start-up's cinematic, e.g. waking in the cell, gives way to the save's)
         matinee.restore_player_ride(s.player_ride);
         *cine = match s.cinematic {
-            Some((stripes, walk, hide_player)) => crate::script_world::Cinematic { on: true, stripes, held: crate::script_world::Held { walk, look: false, buttons: walk }, hide_player, since: 0.0, input_off: false, director: false },
+            Some((stripes, walk, hide_player)) => crate::script_world::Cinematic { on: true, stripes, held: crate::script_world::Held { walk, look: false, buttons: walk }, hide_player, ..default() },
             None => crate::script_world::Cinematic::default(),
         };
         if let Some(mut ui) = script_ui {

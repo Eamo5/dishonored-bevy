@@ -4723,7 +4723,7 @@ pub(crate) fn npc_perception(
             }
             // (a cinematic holding Corvo starts no fight with him: Havelock on the lighthouse's
             // jib, his enemy till Emily is in his arms, would never get to hold her)
-            if visible && npc.hostile() && !cine.as_ref().is_some_and(|c| c.on) {
+            if visible && npc.hostile() && !cine.as_ref().is_some_and(|c| c.spared()) {
                 if npc.attn_level >= 4 && npc.alert != Alert::Combat {
                     npc.alert = Alert::Combat;
                     npc.set_mode(Mode::Combat);

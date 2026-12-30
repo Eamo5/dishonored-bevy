@@ -1191,10 +1191,13 @@ fn run_script(
         }
         "card" => {
             // card KIND NAME PORTRAIT: the HUD's target card (tests; 0 assassinated .. 3 spared)
-            if let Some(vm) = vm.as_mut() {
-                let kind = cmd.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-                vm.target_cards.push((cmd.get(2).cloned().unwrap_or_default().replace('_', " "), cmd.get(3).cloned().unwrap_or_default(), kind));
-            }
+            let kind = cmd.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let fate = crate::targetcard::Fate { name: cmd.get(2).cloned().unwrap_or_default().replace('_', " "), portrait: cmd.get(3).cloned().unwrap_or_default(), kind };
+            commands.queue(move |w: &mut World| {
+                if let Some(mut q) = w.get_resource_mut::<crate::objnotify::ObjectiveQueue>() {
+                    q.push_target(fate);
+                }
+            });
         }
         "objpopup" => {
             // objpopup added|updated|completed|failed NAME|TASK|TASK (tests; `_` for spaces, a

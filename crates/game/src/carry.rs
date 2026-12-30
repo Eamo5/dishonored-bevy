@@ -152,7 +152,7 @@ pub fn master_clip(phase: CarryPhase, moving: bool) -> Option<&'static str> {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn carry_input(
     mut commands: Commands,
-    paused: Res<crate::hud::Paused>,
+    (paused, cine): (Res<crate::hud::Paused>, Res<crate::script_world::Cinematic>),
     time: Res<Time>,
     bind: Res<crate::bindings::Bindings>,
     focus: Res<InteractFocus>,
@@ -278,7 +278,9 @@ fn carry_input(
         }
         CarryPhase::Hold => {
             // Use drops it, and so does attack: the carry has no throw
-            let drop = bind.just_pressed(crate::bindings::Act::Use) || bind.just_pressed(crate::bindings::Act::Primary);
+            // (and a conversation that holds him has him put it down, but where it says he may not)
+            let talked = cine.talking() && cine.talk == Some(false);
+            let drop = bind.just_pressed(crate::bindings::Act::Use) || bind.just_pressed(crate::bindings::Act::Primary) || talked;
             if !drop || p.locked {
                 return;
             }

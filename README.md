@@ -598,6 +598,9 @@ are in the settings file, `pad_binding_set` 0-3):
   through it. Ours left the sun off everything translucent. The Flooded District's water is brown
   where the sun falls on it, and on the title screen the near water no longer ends in a dark
   straight line: the sunlit part runs on to the jagged shadow it has in the original.
+  The lamps light it as well (the translucency's own lighting, 0x00897D20: each light that isn't in the
+  light map adds its pass over the surface, by the surface's alpha), 443 surfaces through shadow maps
+  of their own, and so do muzzle flashes and blasts. Before, a puddle under a lamp was dark.
 - **The colours the original's**: the level's colour LUT is baked with its own shader
   (`FArkPpDofLutBlenderPS`), but where D3D9 has its pixels, their middles on the whole numbers. Before,
   each was taken half a pixel on: red and green came out a half step brighter than they should, blue
@@ -1645,17 +1648,43 @@ fields no longer show their stand-in "WW" behind the title.
   which of their lines are up: a loaded game shows the line it was saved with for the time it
   had left, a line until hidden still goes when its script hides it, and the start-up's or an
   earlier game's tutorials don't carry over.
-- **Target cards** (`targetcard.rs`, the HUD movie's `TargetNotification`): when the scripts
+- **Target cards** (`targetcard.rs`, the HUD movie's own `hud_tgt` clip, driven as its class
+  `TargetNotification` does): when the scripts
   report a target's fate (`DisSeqAct_ShowTargetNotification`: assassinated, neutralized,
-  rescued, spared), the card comes up at the top right with the target's portrait
-  (`UI_portraits_objectives`) in its red stroked frame, the name from the chapter target
-  tweak (`m_TargetName`) and the state in its colour, with its sound (`UI_H_target*`), for
-  `m_fTargetNotificationDuration` (5 s). Script: `card KIND NAME PORTRAIT`.
-- **The HUD's gauges** (`skip.rs`, the HUD movie's `hud_skGauge_` and `hud_chGauge_`): a
-  scene is skipped by holding Use or Enter for `m_fSkipMatineeButtonTime` (1 s) while the
-  skip gauge's blue ring fills round at the bottom left; choking someone, the interaction
-  gauge's red ring fills at the screen's middle (drawn with a small radial-wipe UI material
-  standing in for the movie's `_mask_mc` wipe).
+  rescued, spared), the card comes up at the top right: the target's portrait
+  (`UI_portraits_objectives`) over a red cross, "TARGET ASSASSINATED" in large pale capitals over
+  copies in the state's colour, and the name from the chapter target
+  tweak (`m_TargetName`) in dark letters on a pale plate, falling into place one by one, with its
+  sound (`UI_H_target*`), for
+  `m_fTargetNotificationDuration` (5 s). It waits its turn with the objectives' popups: the game
+  keeps both in one queue (0x00BAFE70) and starts the next once the last has closed. Before, the
+  words were small and red, there was no cross and no plate, and "Objective Completed" lay over it.
+  Script: `card KIND NAME PORTRAIT`.
+- **The HUD's gauges** (`skip.rs`, the HUD movie's own `hud_skGauge_` and `hud_chGauge_` clips, as
+  `InteractionGaugeBase` and its classes drive them): choking someone or turning a valve, a ring
+  fills at the screen's middle, red or blue, `HOLD [key]` beside it and a glow pulsing behind; the
+  skip gauge, `[F] Skip`, stands at the bottom left, where the lower stripe begins
+  (`skipCutScene_mc` at the safe area's left, 720 - `_stripeH`), for as long as a scene can be
+  skipped (`DishonoredPlayerInput`'s tick, 0x00AB0360), and fills as Use or Enter is held for
+  `m_fSkipMatineeButtonTime` (1 s). (The wipe of the movie's `_mask_mc` is a small UI material.)
+  Before, the skip gauge came up only once the button was held, with no word of which, and neither
+  gauge in the middle had any words.
+- **Skipping conversations**: what the original skips is the scene of a conversation that holds the
+  player (`DisConv_Soiree` in one marked `m_bIsBlocking_Player`, 0x00CA96C0): the loyalists'
+  briefings, Daud's assassins', the shrines, some 200 of them, but the boats' and arrivals'
+  (`m_bIsSkippable` false, 113). The view goes black over a quarter of a second, the scene jumps to
+  a quarter of a second before its end, firing its `OnSkipWhole`, and the view comes back as that
+  plays out (0x00623B80, 0x006241E0); the line being said is broken off. Before, none of these could
+  be skipped, only scenes with a camera of their own (kept: the original plays those out).
+- **Conversations that hold Corvo** (`m_bIsBlocking_Player`: `StatePlayerMasterInDialog`, 0x00A73720):
+  while one is had he stands where he is and only looks about, his hands are empty (sword, left
+  hand and power put away, and drawn again after), a body he carries is put down
+  (`m_bAllowPlayerToCarryBody` aside), the picture goes between the black stripes
+  (`m_bUseLetterboxing`), the HUD is put away as in a cinematic, and no one sets on him. Before, he
+  could wander off in the middle of a briefing, sword in hand, with the gauges, the crosshair and
+  "choke" and "assassinate" over it. Checked against captures of the original: Daud's assassin over
+  Slaughterhouse Row, Piero and Cecelia at the Hound Pits. The objectives' popups, the targets' cards
+  and the places' names show through both (the HUD's mask doesn't name them).
   A skipped scene now fires the event keys it jumps over on the tracks that fire when jumped
   over (`InterpTrackEvent.bFireEventsWhenJumpingForwards`); its sounds and lines don't play. Then
   its `OnSkipWhole` output fires: what its scripts do when it is skipped. A scene marked

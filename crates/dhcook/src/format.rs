@@ -952,6 +952,9 @@ pub struct KConversation {
     /// (`m_bMakeOtherDialogQuiet`)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiets: bool,
+    /// Corvo keeps the body he carries while it holds him (`m_bAllowPlayerToCarryBody`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carries_body: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

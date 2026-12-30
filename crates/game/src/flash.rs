@@ -1048,6 +1048,26 @@ impl FlashClip {
         FlashClip { show_texts: false, images: HashMap::new(), texts: HashMap::new(), autosize: HashMap::new(), wrap: HashMap::new(), tweens: Vec::new(), spins: Vec::new(), movie: movie_variant(movie), tl, clip, scale: 1.0, alpha: 1.0, m: IDENTITY, tilt: Vec2::ZERO, frozen: false, real_time: false, masks: Vec::new(), acc: 0.0, turned: HashMap::new() }
     }
 
+    /// Another like it as it stands, its tweens under way (one drawn in two parts, something
+    /// else between them).
+    pub fn twin(&self) -> FlashClip {
+        FlashClip {
+            show_texts: self.show_texts,
+            texts: self.texts.clone(),
+            images: self.images.clone(),
+            autosize: self.autosize.clone(),
+            wrap: self.wrap.clone(),
+            tweens: self.tweens.clone(),
+            spins: self.spins.clone(),
+            movie: self.movie.clone(),
+            tl: self.tl.clone(),
+            clip: self.clip.clone(),
+            masks: self.masks.clone(),
+            turned: HashMap::new(),
+            ..*self
+        }
+    }
+
     /// `clip.setMask(mask)`: a clip drawn only within its mask's rectangle (bitmaps and text
     /// fields), the mask not drawn.
     pub fn set_mask(&mut self, clip: &str, mask: &str) {

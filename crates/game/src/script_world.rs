@@ -141,26 +141,41 @@ pub struct Cinematic {
     /// arms away while it does, as a shot through a camera actor shows neither (the epilogue's
     /// tableaux)
     pub director: bool,
+    /// a conversation has Corvo (`Vm::holds_player`), for how long, and whether it lets him keep
+    /// the body he carries
+    pub talk: Option<bool>,
+    pub talk_since: f32,
 }
 
 impl Cinematic {
     fn live(&self) -> bool {
         self.on && self.since < 240.0
     }
+    /// Corvo is in a conversation that holds him (`StatePlayerMasterInDialog`, 0x00A73720): he
+    /// stands where he is, with nothing in his hands and all but his eyes kept from him, between
+    /// the black stripes, the HUD put away as in a cinematic; no one sets on him.
+    /// (Ten minutes at most, should it never let go.)
+    pub fn talking(&self) -> bool {
+        self.talk.is_some() && self.talk_since < 600.0
+    }
+    /// No one starts a fight with him.
+    pub fn spared(&self) -> bool {
+        self.on || self.talking()
+    }
     pub fn holds_movement(&self) -> bool {
-        self.live() && self.held.walk || self.input_off
+        self.live() && self.held.walk || self.input_off || self.talking()
     }
     pub fn holds_look(&self) -> bool {
         self.live() && self.held.look || self.input_off
     }
     pub fn mutes_buttons(&self) -> bool {
-        self.live() && self.held.buttons
+        self.live() && self.held.buttons || self.talking()
     }
     pub fn hides_hud(&self) -> bool {
-        self.director || self.live()
+        self.director || self.live() || self.talking()
     }
     pub fn striped(&self) -> bool {
-        self.live() && self.stripes
+        self.live() && self.stripes || self.talking()
     }
     pub fn hides_player(&self) -> bool {
         self.director || self.live() && self.hide_player
@@ -170,6 +185,9 @@ impl Cinematic {
 fn cinematic_hud(time: Res<Time>, mut cine: ResMut<Cinematic>) {
     if cine.on {
         cine.since += time.delta_secs();
+    }
+    if cine.talk.is_some() {
+        cine.talk_since += time.delta_secs();
     }
 }
 
@@ -966,7 +984,7 @@ fn apply_ai_fx(
             }
             AiFx::Cinematic { on, held, hide_player, stripes } => {
                 let on = on.unwrap_or(!cine.on);
-                *cine = Cinematic { on, held, stripes, hide_player, since: 0.0, input_off: cine.input_off, director: cine.director };
+                *cine = Cinematic { on, held, stripes, hide_player, since: 0.0, input_off: cine.input_off, director: cine.director, talk: cine.talk, talk_since: cine.talk_since };
             }
             AiFx::Arm { targets, item, add } => {
                 // the kind of weapon by its tweak or class (`Twk_Inv_SwordThug`, `DishonoredWepSword`,
@@ -1290,6 +1308,13 @@ fn sync_switches(vm: Option<Res<Vm>>, mut sw: ResMut<crate::kismet::ScriptSwitch
     // (the player's controls the scripts switched off: `SeqAct_ToggleInput`)
     if cine.input_off != vm.input_off {
         cine.input_off = vm.input_off;
+    }
+    let talk = vm.holds_player();
+    if cine.talk != talk {
+        cine.talk = talk;
+        if talk.is_none() {
+            cine.talk_since = 0.0;
+        }
     }
     if sw.0 != vm.switches {
         sw.0 = vm.switches.clone();
@@ -1880,7 +1905,7 @@ fn follow_and_sense(mut npcs: Query<(&mut Npc, &Transform, &FromSpawner)>, playe
         if n.psychic {
             if let Some(p) = ppos {
                 n.last_seen = Some(p);
-                if n.mode != Mode::Combat && n.hostile() && !cine.on {
+                if n.mode != Mode::Combat && n.hostile() && !cine.spared() {
                     n.alert = crate::npc::Alert::Combat;
                     n.set_mode(Mode::Combat);
                 }

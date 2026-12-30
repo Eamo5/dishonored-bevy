@@ -22,6 +22,7 @@ impl Plugin for HandsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Hands>()
             .add_systems(OnEnter(GameState::InGame), |mut h: ResMut<Hands>| *h = Hands::default())
+            .add_systems(Update, talk_hands.before(hands).run_if(in_state(GameState::InGame)))
             .add_systems(Update, hands.after(crate::gadgets::grenade_focus).before(crate::combat::sword_input).before(crate::powers::script_shortcuts).run_if(in_state(GameState::InGame)));
     }
 }
@@ -82,6 +83,33 @@ pub fn put_away(stats: &mut PlayerStats, powers: &mut Powers) {
         powers.put_away = Some(powers.selected);
         powers.selected = Power::Empty;
         powers.aiming = false;
+    }
+}
+
+/// A conversation that holds Corvo empties his hands (his powers with them), and gives back what it
+/// took as it lets him go (`StatePlayerMasterInDialog`, 0x00A73720, 0x00A739F0).
+fn talk_hands(cine: Res<crate::script_world::Cinematic>, mut stats: ResMut<PlayerStats>, mut powers: ResMut<Powers>, mut took: Local<Option<(bool, bool)>>) {
+    match (cine.talking(), *took) {
+        (true, None) => {
+            let had = (!stats.unarmed && !stats.sheathed, powers.selected != Power::Empty);
+            if had.0 || had.1 {
+                stats.sheath_at_once = false;
+                put_away(&mut stats, &mut powers);
+            }
+            *took = Some(had);
+        }
+        (false, Some((sword, left))) => {
+            if sword {
+                stats.sheathed = false;
+                stats.sheath_at_once = false;
+            }
+            if let Some(p) = powers.put_away.filter(|p| left && p.owned(&stats)) {
+                powers.put_away = None;
+                powers.selected = p;
+            }
+            *took = None;
+        }
+        _ => {}
     }
 }
 
