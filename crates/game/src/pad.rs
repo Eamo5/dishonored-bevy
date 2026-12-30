@@ -143,6 +143,10 @@ pub fn icon_id(name: &str) -> Option<u32> {
         "DPadR" => 14,
         "DPadU" => 12,
         "DPadD" => 16,
+        // (and the mouse's: `PC_MouseLeft -nopack`...)
+        "MouseL" => 43,
+        "MouseR" => 41,
+        "MouseM" => 42,
         _ => return None,
     })
 }

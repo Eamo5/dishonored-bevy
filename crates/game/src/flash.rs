@@ -1564,7 +1564,7 @@ fn play_clips(
                     let layout = TextLayout::new(justify, if wrap { bevy::text::LineBreak::WordBoundary } else { bevy::text::LineBreak::NoWrap });
                     let field = Color::srgba(def.color[0], def.color[1], def.color[2], def.color[3]);
                     // (no icons drawn in a turned field's picture: the buttons by name)
-                    let content = &content.replace(crate::pad::MARK, "");
+                    let content = &crate::keytext::named(content);
                     let p = if def.html || content.contains("<font") || content.contains("<br") { html_spans(content) } else { vec![(content.replace('\r', "\n"), None)] };
                     let root = commands.spawn((Node { width: Val::Px(size.x as f32), height: Val::Px(size.y as f32), ..default() }, bevy::ui::UiTargetCamera(cam), TurnedTextOf(e))).id();
                     let k = commands

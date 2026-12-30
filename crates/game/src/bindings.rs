@@ -562,13 +562,42 @@ pub fn set_current(b: &Bindings) {
     }
 }
 
-/// "[F]": the key bound to an action, as prompts and tutorials show it.
+/// Whether Windows has the mouse's buttons swapped (`SM_SWAPBUTTON`): the original then draws the
+/// other one (0x00B8C630).
+#[cfg(windows)]
+fn swapped() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+    unsafe { GetSystemMetrics(23) != 0 }
+}
+#[cfg(not(windows))]
+fn swapped() -> bool {
+    false
+}
+
+/// A mouse button's icon among the library's (`pad::icon_id`): the left, right and middle ones have
+/// one, the thumb's and the wheel's turns only their names.
+fn mouse_icon(m: MouseButton, swapped: bool) -> Option<&'static str> {
+    match (m, swapped) {
+        (MouseButton::Left, false) | (MouseButton::Right, true) => Some("MouseL"),
+        (MouseButton::Right, false) | (MouseButton::Left, true) => Some("MouseR"),
+        (MouseButton::Middle, _) => Some("MouseM"),
+        _ => None,
+    }
+}
+
+/// "[F]": the key bound to an action, as prompts and tutorials show it; a mouse button, its icon.
 pub fn hint(a: Act) -> String {
     // (a pad in use: its button, drawn as its icon: `keytext`)
     if let Some(b) = crate::pad::button_for(a).filter(|_| crate::pad::using()) {
         return format!("[{}{b}]", crate::pad::MARK);
     }
     let b = CURRENT.read().ok().and_then(|c| c.as_ref().map(|b| b.bind(a))).unwrap_or(a.default_bind());
+    if let Some(i) = if let Bind::Mouse(m) = b { mouse_icon(m, swapped()) } else { None } {
+        return format!("[{}{i}]", crate::pad::MARK);
+    }
     format!("[{}]", display_bind(b))
 }
 
@@ -602,6 +631,9 @@ mod tests {
         assert_eq!(b.bind(Act::OpenNotes), Bind::WheelDown);
         assert_eq!(b.bind(Act::PrevItem), Bind::None);
         assert_eq!(display_bind(Bind::Mouse(MouseButton::Back)), "Thumb Mouse Button");
+        assert_eq!(mouse_icon(MouseButton::Left, false), Some("MouseL"));
+        assert_eq!(mouse_icon(MouseButton::Left, true), Some("MouseR"));
+        assert_eq!(mouse_icon(MouseButton::Back, false), None);
     }
 
     /// What an action does follows its binding, and the pad's held actions.

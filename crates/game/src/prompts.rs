@@ -194,6 +194,8 @@ fn wanted_specials(
     if mantle.0 {
         out.push(MANTLE);
     }
+    // (listed as `m_InteractionTexts` has them, the first at the bottom: choke under assassinate)
+    out.sort_unstable();
     out
 }
 

@@ -85,6 +85,15 @@ pub fn pad_parts(s: &str) -> Vec<(String, Option<String>)> {
     out
 }
 
+/// The words with the buttons they would draw as icons named instead, where none can be drawn.
+pub fn named(s: &str) -> String {
+    let mut out = s.to_string();
+    for (icon, name) in [("MouseL", "Left Mouse Button"), ("MouseR", "Right Mouse Button"), ("MouseM", "Middle Mouse Button")] {
+        out = out.replace(&format!("{}{icon}", crate::pad::MARK), name);
+    }
+    out.replace(crate::pad::MARK, "")
+}
+
 /// The words as a Flash field's HTML with its keys in the key colour (`_blueColorTag`): for a
 /// movie's own field (the tutorial notes' `Note.SetTutorial`).
 pub fn html(s: &str) -> String {
@@ -262,5 +271,8 @@ mod tests {
         assert_eq!(p[1], (GAP.to_string(), Some("X".to_string())));
         assert_eq!(p[2].0, " Open now");
         assert_eq!(pad_parts("plain"), vec![("plain".to_string(), None)]);
+        // (where no icon can be drawn, its name)
+        assert_eq!(named(&format!("[{}MouseL] Throw", crate::pad::MARK)), "[Left Mouse Button] Throw");
+        assert_eq!(named(&b), "[X] Open");
     }
 }

@@ -269,9 +269,9 @@ fn update_texts(
             stats.coins,
             stats.runes,
             stats.health_elixirs,
-            crate::bindings::hint(crate::bindings::Act::HealthElixir).replace('[', "(").replace(']', ")"),
+            crate::keytext::named(&crate::bindings::hint(crate::bindings::Act::HealthElixir)).replace('[', "(").replace(']', ")"),
             stats.mana_elixirs,
-            crate::bindings::hint(crate::bindings::Act::ManaElixir).replace('[', "(").replace(']', ")"),
+            crate::keytext::named(&crate::bindings::hint(crate::bindings::Act::ManaElixir)).replace('[', "(").replace(']', ")"),
             stats.kills,
             stats.knockouts,
             stats.chaos()

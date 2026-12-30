@@ -1447,8 +1447,13 @@ fields no longer show their stand-in "WW" behind the title.
   go: "Give the letter to the Empress" had stayed on the screen through the Tower's scenes
   after the scripts hid it, and any HUD line cleared to nothing stayed as it was). The keys are
   named as the original names them (`Settings.int` `[Keys]`: `[Space Bar]`,
-  `[Left Control]`, `[Left Mouse Button]`; in the options' keyboard mapping too, `One` for
-  the 1 key), bracketed in the tutorials and messages as in the interaction texts.
+  `[Left Control]`, `[Mouse Scroll Up]`; in the options' keyboard mapping too, `One` for
+  the 1 key), bracketed in the tutorials and messages as in the interaction texts. The mouse's
+  left, right and middle buttons are icons in the words, without brackets, as the pad's are (the
+  library's `PC_MouseLeft`, `PC_MouseRight`, `PC_MouseMiddle` for `$LMouseButton$` and its
+  siblings, read from the installed game; the other one where Windows has the buttons swapped,
+  0x00B8C630). Before, they were spelled out, `[Left Mouse Button]`; they still are in the options
+  and in a field turned in a mask.
 - **The interaction window** (`intwindow.rs`, the HUD movie's `hud_intWindow`): right of the
   crosshair, the name of what Corvo looks at over a faint rule and what he can do with it,
   in the HUD tweak's `m_InteractionTexts` (`[F] Loot` to take, `Hold [F] Carry` a body; a
@@ -1461,7 +1466,9 @@ fields no longer show their stand-in "WW" behind the title.
   bottom right — for each special move within reach, its `hud_interactionIc` icon and keys
   (assassinate `[Left Mouse Button]` and choke `[Left Control] [Hold]` behind someone
   unaware, pickpocket `[F]`, a drop assassination falling onto someone, a Blood Thirst
-  fatality `[Left Control] + [Left Mouse Button]`, a ledge to mantle `[Space Bar]`), stacked
+  fatality `[Left Control] + [Left Mouse Button]`, a ledge to mantle `[Space Bar]`; the mouse's
+  buttons drawn as icons), stacked in the order of `m_InteractionTexts`, choke under assassinate
+  as in captures of the original (before, over it),
   from the bottom and faded in 0.35 s; and its `InteractionsMessage` at the left — what Corvo
   holds or is in the middle of (`[F] Drop` a body, `[F] Drop` / `[Left Mouse Button] Throw` a prop,
   `[F] Drop` / `[Space Bar] Jump off` a chain, `[F] Exit Keyhole`, `Mash [Left Mouse Button] !`
