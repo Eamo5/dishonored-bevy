@@ -1177,7 +1177,10 @@ fields no longer show their stand-in "WW" behind the title.
   bastard up for the hagfish!") and the wait after it (its combat barks'
   `m_TimeBetweenWarningAndOffscreenAttack`, 1-2 s for the guards and thugs); before, it struck from
   behind unheralded. A blow (a kick too) throws his arms from the side it came (`Sword_BigHit_Front`,
-  `_Back`, `_Left`, `_Right`; empty-handed, `Empty_BigHit_*`, and a knockdown's `Empty_Knockdown*`);
+  `_Back`, `_Left`, `_Right`; empty-handed, `Empty_BigHit_*`, and a knockdown's `Empty_Knockdown*`:
+  before, their set, `Ply_Empty_Hit_as`, was never cooked, so a blow left his empty hands still and a
+  knockdown threw them as if they held the sword; with it and `Ply_Empty_FullBody_as` every set
+  of his pawn's `m_AnimSets` is cooked);
   his view flinches away from the blow too (his combat tweak's `m_fMinHitReact_Camera` 400 to
   `m_fMaxHitReact_Camera` 700 by its damage from `m_HitReact_Min_Damage` 1 to `_High_Damage` 10,
   `m_fHitReactRandomness` 0.3 about it, read as rotator units: 2 to 4 degrees, our reading; before, the

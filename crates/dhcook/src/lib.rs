@@ -8923,6 +8923,9 @@ impl<'a> Cooker<'a> {
                     const PLAYER_SETS: &[&str] = &[
                         "Ply_Empty_Idle_as.Ply_Empty_Idle_as",
                         "Ply_Empty_Locomotion_as.Ply_Empty_Locomotion_as",
+                        // (struck, stunned and knocked down with empty hands; vaulting)
+                        "Ply_Empty_Hit_as.Ply_Empty_Hit_as",
+                        "Ply_Empty_FullBody_as.Ply_Empty_FullBody",
                         "Ply_Generic_as.Ply_Generic_as",
                         "Ply_Sword_Idle_as.Ply_Sword_Idle_as",
                         "Ply_Sword_Locomotion_as.Ply_Sword_Locomotion_as",
