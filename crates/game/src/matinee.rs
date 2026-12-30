@@ -113,6 +113,9 @@ pub struct MatineeState {
     toggled: HashMap<(u32, u32, u32, u32), usize>,
     /// what playing scenes switch off as they end (op, actor)
     ends_off: HashSet<(u32, u32)>,
+    /// where the actors of a scene that goes on from where they are (`bNoResetOnRewind`) stood
+    /// as it began (op, actor; UE space)
+    begun: HashMap<(u32, u32), Mat4>,
 }
 
 /// Corvo's look in a scene: the way it faces him, and how far from it he may turn and look up
@@ -682,6 +685,7 @@ fn play_matinees(
     if tc.scene != 1.0 {
         tc.scene = 1.0;
     }
+    st.begun.retain(|(op, _), _| plays.iter().any(|p| p.0 == *op));
     let over: Vec<(u32, u32)> = st.ends_off.iter().copied().filter(|(op, _)| !plays.iter().any(|p| p.0 == *op)).collect();
     for (op, a) in over {
         st.ends_off.remove(&(op, a));
@@ -787,6 +791,8 @@ fn play_matinees(
         // a distraction's scene (`ESAP_Distractor`): the character is the distraction's to
         // move (distraction.rs, with its loops); the scene carries the props and effects
         let drives_pawns = !matches!(g.ops.get(op as usize).and_then(|o| o.props.get("m_AIBehaviorPriority")), Some(dhcook::format::KVal::Str(p)) if p == "ESAP_Distractor");
+        let set = |k: &str| matches!(g.ops.get(op as usize).and_then(|o| o.props.get(k)), Some(dhcook::format::KVal::Bool(true)));
+        let goes_on = set("bNoResetOnRewind") && set("bRewindOnPlay");
         // where each camera group's actor is now
         let mut group_tm: HashMap<u32, (Mat4, f32)> = HashMap::new();
         // `InterpTrackAttachment`: a group's character carries the actors of another group on
@@ -892,8 +898,26 @@ fn play_matinees(
                     tm = bevy_to_ue(d) * init;
                 } else {
                     if let Some(KTrack::Move { pos, rot, relative }) = group.tracks.iter().find(|tr| matches!(tr, KTrack::Move { .. })) {
-                        tm = move_tm(pos, rot, *relative, init, t);
+                        // (played again it goes on from where the last left it, not from its first
+                        // start: Coldridge's cell doors, one scene opening them and another
+                        // shutting them)
+                        let start = if goes_on {
+                            // (as far as it now is from its place, which a save keeps too)
+                            let moved = ka.instances.iter().find_map(|i| {
+                                let &(e, _) = st.by_instance.get(i)?;
+                                Some(instances.get(e).ok()?.2.to_matrix() * st.base.get(&e)?.to_matrix().inverse())
+                            });
+                            let now = moved.map_or(init, |d| bevy_to_ue(d) * init);
+                            *st.begun.entry((op, a)).or_insert(now)
+                        } else {
+                            init
+                        };
+                        tm = move_tm(pos, rot, *relative, start, t);
                         delta = Some(ue_to_bevy(tm * init.inverse()));
+
+                        if goes_on && std::env::var_os("DH_MATINEE_LOG").is_some() {
+                            info!("matinee op {op} t={t:.2}: {} {:.0} from its place", ka.name, (tm.w_axis - init.w_axis).truncate());
+                        }
                     }
                 }
                 // its size along its own axes, a lift's ropes paid out as it goes down

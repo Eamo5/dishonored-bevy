@@ -485,6 +485,12 @@ are in the settings file, `pad_binding_set` 0-3):
   (`Gadgets_Grenade_Cooking_In`, `_Idle`), is thrown (`Gadgets_Grenade_Deploy`, out of the hand
   half way through), and the next is taken from the belt (`_Reload`), or with none left the hand
   comes back empty (`_OutOfAmmo`).
+- **Scenes that go on from where the last left off** (`bNoResetOnRewind` with `bRewindOnPlay`:
+  Coldridge's cell doors, opened by one scene and shut by another): their moves start from where the
+  door now is, also after a save is loaded. Before, they started from where the level put it: the
+  shutting scene, whose first key is the open door's place, had it shut at once and then slide 1.49 m
+  past its frame. Opened, shut and opened again it now ends where it should each time, and so does one
+  saved open, loaded and shut.
 - **The scripts' damage round a point** (`SeqAct_ModifyHealth`'s `bRadial`, `Radius`, `bFalloff`: one
   trap in Draper's sewers): nothing past its radius from its instigator, and less the further off
   within it, evenly (our reading). Before, it took its whole 40 wherever Corvo touched it; 1.24 m from
