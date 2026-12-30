@@ -157,9 +157,10 @@ impl Plugin for SwarmPlugin {
         app.add_message::<SummonSwarm>()
             .add_message::<KillRats>()
             .add_message::<SwarmOn>()
-            .add_systems(OnEnter(GameState::InGame), level_swarms.after(crate::level::LevelSpawnSet))
+            .init_resource::<Carrion>()
+            .add_systems(OnEnter(GameState::InGame), (level_swarms.after(crate::level::LevelSpawnSet), |mut c: ResMut<Carrion>| *c = Carrion::default()))
             .add_systems(Update, restore_swarms.after(crate::save::restore_npcs).before(summon).run_if(in_state(GameState::InGame)))
-            .add_systems(Update, (summon, scripted_swarms, color_rats, swarm_brain, move_rats, rat_calls, npc_stomps, kill_rats, dead_rats).chain().after(crate::npc::age_corpses).run_if(in_state(GameState::InGame)));
+            .add_systems(Update, (summon, scripted_swarms, carrion_rats, color_rats, swarm_brain, move_rats, rat_calls, npc_stomps, kill_rats, dead_rats).chain().after(crate::npc::age_corpses).run_if(in_state(GameState::InGame)));
     }
 }
 
@@ -629,11 +630,16 @@ fn summon(
     }
 }
 
-/// Spawn a level spawner's swarm.
+/// Spawn a level spawner's swarm, where it stands.
 fn spawn_wild(commands: &mut Commands, vis: &crate::level::NpcVisual, ty: Option<u32>, def: &dhcook::format::RatSpawner, slot: u32, spawner: u32) {
+    spawn_wild_at(commands, vis, ty, def, slot, spawner, Vec3::from(def.position), Vec3::from(def.position));
+}
+
+/// ... or at a place, `home` where it keeps about.
+#[allow(clippy::too_many_arguments)]
+fn spawn_wild_at(commands: &mut Commands, vis: &crate::level::NpcVisual, ty: Option<u32>, def: &dhcook::format::RatSpawner, slot: u32, spawner: u32, at: Vec3, home: Vec3) -> Entity {
     let p = |k: &str, d: f32| def.params.get(k).copied().unwrap_or(d);
     let count = def.count.clamp(1, 40) as usize;
-    let at = Vec3::from(def.position);
     let radius = def.radius.clamp(0.3, 4.0);
     let mut rats = Vec::new();
     for i in 0..count {
@@ -647,7 +653,7 @@ fn spawn_wild(commands: &mut Commands, vis: &crate::level::NpcVisual, ty: Option
         rats.push(e);
     }
     let wild = Wild {
-        home: at,
+        home,
         roam: (p("m_fIdleRoamingRadius", 300.0) * 0.01).max(1.0),
         detect: p("m_fPawnDetectionRadius", 700.0) * 0.01,
         escape: p("m_fPawnEscapeRadius", 750.0) * 0.01,
@@ -665,7 +671,112 @@ fn spawn_wild(commands: &mut Commands, vis: &crate::level::NpcVisual, ty: Option
         Transform::from_translation(at),
         LitActor { slot, probe_height: 0.3, brightness: 0.3, color: Vec3::splat(0.05), sun: 0.0, dominant: None },
         DespawnOnExit(GameState::InGame),
-    ));
+    ))
+    .id()
+}
+
+/// The rats that come for the bodies left lying about: how long till they do, the bodies in the
+/// order they fell, how long the swarm stays with nothing left to eat.
+#[derive(Resource, Default)]
+struct Carrion {
+    wait: Option<f32>,
+    bodies: Vec<Entity>,
+    leave: f32,
+}
+
+/// A swarm sent to a body, and its way there.
+#[derive(Component)]
+struct Sent {
+    to: Entity,
+    nav: crate::navmesh::NavState,
+}
+
+/// Rats come for the bodies left lying (`DisRatSwarmGlobalManager`, its tick 0x00C84FD0 and what
+/// it calls decoded for this rewrite): while the first of them 5 to 30 m from Corvo lies there (not
+/// carried, nor in a room they don't come to), a wait of 60 to 300 s runs down, and 20 of them
+/// appear out of his sight, 10 to 50 m from him, by the nearest way to the body, go to it and eat
+/// it. With nothing left to eat for a second they run off, and the next wait begins. One such
+/// swarm at a time (`DH_CARRION=<seconds>`: that wait instead).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn carrion_rats(
+    mut commands: Commands,
+    (time, tc): (Res<Time>, Res<TimeControl>),
+    (level, assets): (Option<Res<LevelInfo>>, Option<Res<GameAssets>>),
+    mut wl: Option<ResMut<WorldLighting>>,
+    mut c: ResMut<Carrion>,
+    (rooms, nav): (Option<Res<crate::audiorooms::AudioRooms>>, Option<Res<crate::navmesh::NavGrid>>),
+    carry: Res<crate::carry::Carry>,
+    rapier: ReadRapierContext,
+    cam: Query<&GlobalTransform, With<crate::player::PlayerCamera>>,
+    player: Query<&Transform, With<crate::player::Player>>,
+    npcs: Query<(Entity, &Npc, &Transform, Option<&Visibility>), Without<Swarm>>,
+    mut swarms: Query<(&mut Swarm, Option<&mut Sent>)>,
+) {
+    let (Some(level), Some(assets)) = (level, assets) else { return };
+    let Some(def) = level.scene.carrion_rats.as_ref() else { return };
+    let dt = time.delta_secs() * tc.world_scale().max(0.0);
+    if dt <= 0.0 {
+        return;
+    }
+    let lies = |e: Entity| npcs.get(e).is_ok_and(|(_, n, _, v)| n.is_down() && v != Some(&Visibility::Hidden));
+    if let Some((mut s, sent)) = swarms.iter_mut().find(|(s, _)| s.spawner == Some(def.spawner) && !s.rats.is_empty()) {
+        if s.scattering {
+            return;
+        }
+        if s.eating.is_some() || s.target.is_some() || sent.as_ref().is_some_and(|x| lies(x.to)) {
+            c.leave = 1.0;
+        } else {
+            c.leave -= dt;
+            if c.leave <= 0.0 {
+                // (they run off, with no end of a power's to hear)
+                s.scattering = true;
+                s.wild = None;
+                s.left = 0.0;
+            }
+        }
+        return;
+    }
+    c.leave = 1.0;
+    c.bodies.retain(|e| lies(*e));
+    for (e, n, _, v) in &npcs {
+        if n.is_down() && !n.corpse && v != Some(&Visibility::Hidden) && !c.bodies.contains(&e) {
+            c.bodies.push(e);
+        }
+    }
+    let draw = |r: [f32; 2]| r[0] + (r[1] - r[0]) * rand::random::<f32>();
+    let next = || std::env::var("DH_CARRION").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| draw(def.delay));
+    let Ok(pt) = player.single() else { return };
+    let found = c.bodies.iter().copied().find_map(|e| {
+        let (_, _, t, _) = npcs.get(e).ok()?;
+        let d = t.translation.distance(pt.translation);
+        (carry.body != Some(e) && d >= def.corpse[0] && d <= def.corpse[1] && rooms.as_ref().is_none_or(|r| r.rats_come(t.translation))).then_some((e, t.translation))
+    });
+    let Some((body, at)) = found else { return };
+    let wait = c.wait.get_or_insert_with(next);
+    *wait -= dt;
+    if *wait > 0.0 {
+        return;
+    }
+    c.wait = Some(next());
+    let (Some(nav), Ok(ctx), Ok(cam)) = (nav, rapier.single(), cam.single()) else { return };
+    let Some(vis) = level.scene.rat_type.and_then(|t| assets.npc_types.get(t as usize)).and_then(|v| v.as_ref()) else { return };
+    let eye = cam.translation();
+    let walls = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
+    let spot = nav.nearest_way(at, 150.0, |p| {
+        let d = p.distance(pt.translation);
+        let to = p + Vec3::Y * 0.3 - eye;
+        d >= def.spawn[0] && d <= def.spawn[1] && ctx.cast_ray(eye, to.normalize_or_zero(), to.length(), true, walls).is_some()
+    });
+    let (Some(spot), Some(rats)) = (spot, level.scene.rat_spawners.get(def.spawner as usize)) else {
+        // (nowhere for them to come from: another body's turn first)
+        c.bodies.retain(|e| *e != body);
+        c.bodies.push(body);
+        return;
+    };
+    info!("rats come for a body at {at:.1} from {spot:.1} ({:.0} m from Corvo)", spot.distance(pt.translation));
+    let slot = wl.as_mut().map(|w| w.alloc_slot()).unwrap_or(0);
+    let e = spawn_wild_at(&mut commands, vis, level.scene.rat_type, rats, slot, def.spawner, spot, at);
+    commands.entity(e).insert(Sent { to: body, nav: Default::default() });
 }
 
 /// The level's swarms that are there from the start.
@@ -1195,6 +1306,7 @@ fn swarm_brain(
     (player, mut stats, mut bites): (Query<(Entity, &Transform, &crate::player::Player), (Without<Swarm>, Without<Npc>)>, ResMut<crate::gameplay::PlayerStats>, ResMut<RatBites>),
     (level, settings, mut severs): (Option<Res<LevelInfo>>, Res<crate::settings::Settings>, MessageWriter<crate::gore::SeverLimb>),
     (lights, mut shunned_seen, slide): (Query<(&crate::level::LevelLight, &Visibility)>, Local<usize>, Option<Res<crate::player::Slide>>),
+    (mut sent, nav, mut paths): (Query<&mut Sent>, Option<Res<crate::navmesh::NavGrid>>, Option<ResMut<crate::navmesh::PathBudget>>),
 ) {
     // the lit lights the rats shun (`DisRatLightComponent`): where, and how far
     let shunned: Vec<(Vec3, f32)> = level
@@ -1332,6 +1444,18 @@ fn swarm_brain(
             if !busy {
                 s.delay = w.initial_delay;
                 s.bite_t = 0.0;
+            }
+            // (sent to a body not in sight yet: by the way there)
+            if goal.is_none() {
+                if let Ok(mut sent) = sent.get_mut(se) {
+                    if let Some((_, _, bt, _)) = npcs.get(sent.to).ok().filter(|(_, nn, _, v)| nn.is_down() && *v != Some(&Visibility::Hidden)) {
+                        busy = true;
+                        goal = Some(match paths.as_mut() {
+                            Some(b) => crate::navmesh::steer_barred(nav.as_deref(), b, &mut sent.nav, center, bt.translation, dt, &[]),
+                            None => bt.translation,
+                        });
+                    }
+                }
             }
             // else roam about the spawner
             let goal = goal.unwrap_or_else(|| {

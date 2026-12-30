@@ -80,6 +80,10 @@ pub struct Scene {
     /// Rat swarm spawners (`DisRatSpawner`): where the levels' rats come from
     #[serde(default)]
     pub rat_spawners: Vec<RatSpawner>,
+    /// the rats that come for bodies left lying (`DisRatSwarmGlobalManager`), where the map has
+    /// them (`m_bEnableRandomRatSwarm`)
+    #[serde(default)]
+    pub carrion_rats: Option<CarrionRats>,
     /// each NPC faction's enemies (`DisTweaks_Faction.m_EnemyFactions`)
     #[serde(default)]
     pub factions: std::collections::BTreeMap<String, Vec<String>>,
@@ -1161,6 +1165,16 @@ pub struct RatSpawner {
     /// `Twk_RatsSpawner_Repopulate`, `_LargeRoam`, `_Scripted`
     pub tweak: String,
     pub params: std::collections::BTreeMap<String, f32>,
+}
+
+/// `Twk_RatSwarmGlobalManager`: its swarm (of `rat_spawners`), how far from Corvo the bodies it
+/// comes for lie and it appears (m), and how long it takes to come (s), least and most each.
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct CarrionRats {
+    pub spawner: u32,
+    pub corpse: [f32; 2],
+    pub delay: [f32; 2],
+    pub spawn: [f32; 2],
 }
 
 /// A trigger used with something carried (`DisTriggerAbstractItem`): the item it asks for
@@ -3331,6 +3345,9 @@ pub struct AudioCell {
     pub environment: String,
     pub state_event: String,
     pub interior: bool,
+    /// no rats come for the bodies in it (`m_bAllowRandomRatSwarm` off)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_rats: bool,
 }
 
 /// A doorway between two rooms (`DishonoredAudioPortal`): its rectangle, the rooms, how much it

@@ -678,6 +678,7 @@ pub fn cook_map(assets: &Assets, map: &str, root: &Path, opts: CookOptions, prog
             lights: (lights, c.scene.lights.len() as u32),
         });
     }
+    c.carrion_rats(&persistent);
     // Daud's summoned assassins on his stories' maps
     if let Some(pack) = daud_pack(map) {
         c.summon_spawners(pack);
@@ -1742,6 +1743,7 @@ impl<'a> Cooker<'a> {
                             environment: ch.name("m_Environment").filter(|n| *n != "None").unwrap_or_default().to_string(),
                             state_event: last(ch.obj_path("m_pSoundEvent")),
                             interior: ch.name("m_VolumeKind") == Some("VK_INTERIOR"),
+                            no_rats: ch.bool("m_bAllowRandomRatSwarm") == Some(false),
                         });
                     }
                     Ok(())
@@ -3405,6 +3407,56 @@ impl<'a> Cooker<'a> {
         log::info!("summon: {} assassin spawners", self.scene.summons.len());
     }
 
+    /// A swarm's numbers and switches (`DisTweaks_RatSwarm`), its archetypes' under its own.
+    fn swarm_params(&mut self, tweak: &Obj) -> std::collections::BTreeMap<String, f32> {
+        let mut out = std::collections::BTreeMap::new();
+        for (_, p) in self.chain_full(tweak).0.iter().rev() {
+            for prop in &p.0 {
+                let v = match &prop.value {
+                    Value::Float(f) => *f,
+                    Value::Int(i) => *i as f32,
+                    Value::Bool(b) => *b as i32 as f32,
+                    _ => continue,
+                };
+                out.insert(prop.name.clone(), v);
+            }
+        }
+        out
+    }
+
+    /// The rats that come for bodies left lying (`DisRatSwarmGlobalManager`), unless the map's
+    /// info has none (`DishonoredMapInfo.m_bEnableRandomRatSwarm`).
+    fn carrion_rats(&mut self, map: &Arc<upk::Package>) {
+        let info = map.exports_of_class("DishonoredMapInfo").next();
+        if info.is_some_and(|i| self.chain(&Obj { pkg: map.clone(), idx: i }).bool("m_bEnableRandomRatSwarm") == Some(false)) {
+            return;
+        }
+        let Some(tw) = self.assets.find("DishonoredGame.Twk_RatSwarm.Twk_RatSwarmGlobalManager").or_else(|| self.assets.find("Twk_RatSwarm.Twk_RatSwarmGlobalManager")) else {
+            log::warn!("no rat swarm manager's tweak");
+            return;
+        };
+        let ch = self.chain_full(&tw);
+        let pair = |a: &str, b: &str, k: f32| [ch.float(a).unwrap_or(0.0) * k, ch.float(b).unwrap_or(0.0) * k];
+        let settings = match ch.get("m_RatSpawnerSettings") {
+            Some(Value::Struct(_, s)) => Props(s.clone()),
+            _ => Props::default(),
+        };
+        let params = ch.obj(self.assets, "m_pRatSwarmTweaks").map(|s| self.swarm_params(&s)).unwrap_or_default();
+        self.scene.carrion_rats = Some(crate::format::CarrionRats {
+            spawner: self.scene.rat_spawners.len() as u32,
+            corpse: pair("m_fMinCorpseDistance", "m_fMaxCorpseDistance", UNIT),
+            delay: pair("m_fMinSpawnDelay", "m_fMaxSpawnDelay", 1.0),
+            spawn: pair("m_fMinSpawnDistance", "m_fMaxSpawnDistance", UNIT),
+        });
+        self.scene.rat_spawners.push(RatSpawner {
+            name: "RatSwarmGlobalManager".into(),
+            count: settings.int("SpawnNum").unwrap_or(20).max(0) as u32,
+            radius: settings.float("SpawnRadius").unwrap_or(150.0) * UNIT,
+            params,
+            ..Default::default()
+        });
+    }
+
     /// A security device: its power, detection volume, damage and sounds (from its tweak).
     fn rat_spawner(&mut self, actor: &Obj) -> Result<()> {
         let ch = self.chain(actor);
@@ -3420,24 +3472,7 @@ impl<'a> Cooker<'a> {
             d.tweak = t.name().to_string();
             let tch = self.chain(&t);
             if let Some(sw) = tch.obj(self.assets, "m_pSwarmTweaks") {
-                let sch = self.chain(&sw);
-                for (pkg, p) in sch.0.iter().rev() {
-                    let _ = pkg;
-                    for prop in &p.0 {
-                        match &prop.value {
-                            Value::Float(f) => {
-                                d.params.insert(prop.name.clone(), *f);
-                            }
-                            Value::Int(i) => {
-                                d.params.insert(prop.name.clone(), *i as f32);
-                            }
-                            Value::Bool(b) => {
-                                d.params.insert(prop.name.clone(), if *b { 1.0 } else { 0.0 });
-                            }
-                            _ => {}
-                        }
-                    }
-                }
+                d.params = self.swarm_params(&sw);
             }
         }
         let index = self.scene.rat_spawners.len() as u32;

@@ -30,6 +30,7 @@ struct Cell {
     max: Vec3,
     state_event: String,
     environment: String,
+    no_rats: bool,
 }
 
 struct Portal {
@@ -75,6 +76,11 @@ pub struct AudioRooms {
 }
 
 impl AudioRooms {
+    /// Whether rats may come for a body lying there (`m_bAllowRandomRatSwarm` of its room).
+    pub fn rats_come(&self, p: Vec3) -> bool {
+        self.cell_at(p).and_then(|c| self.cells.get(c)).is_none_or(|c| !c.no_rats)
+    }
+
     /// The room a point is in (the smallest of those holding it).
     pub fn cell_at(&self, p: Vec3) -> Option<usize> {
         if self.cells.is_empty() {
@@ -187,7 +193,7 @@ fn build_rooms(mut rooms: ResMut<AudioRooms>, level: Option<Res<LevelInfo>>) {
     for c in &scene.audio_cells {
         let hulls: Vec<Collider> = c.hulls.iter().filter_map(|h| Collider::convex_hull(&h.iter().map(|p| Vec3::from(*p)).collect::<Vec<_>>())).collect();
         let (min, max) = c.hulls.iter().flatten().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(Vec3::from(*p)), hi.max(Vec3::from(*p))));
-        rooms.cells.push(Cell { name: c.name.clone(), hulls, min, max, state_event: c.state_event.clone(), environment: c.environment.clone() });
+        rooms.cells.push(Cell { name: c.name.clone(), hulls, min, max, state_event: c.state_event.clone(), environment: c.environment.clone(), no_rats: c.no_rats });
     }
     rooms.links = vec![Vec::new(); rooms.cells.len()];
     for (i, p) in scene.audio_portals.iter().enumerate() {

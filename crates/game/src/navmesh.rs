@@ -322,6 +322,33 @@ impl NavGrid {
         best.map(|b| b.1)
     }
 
+    /// The nearest place by the way there from `from` that will do (a polygon's middle), within
+    /// `reach` of walking.
+    pub fn nearest_way(&self, from: Vec3, reach: f32, mut will_do: impl FnMut(Vec3) -> bool) -> Option<Vec3> {
+        let start = self.locate(from)?;
+        let mut cost: HashMap<u32, f32> = HashMap::from([(start, 0.0)]);
+        let mut open = BinaryHeap::from([Open(0.0, start)]);
+        while let Some(Open(d, p)) = open.pop() {
+            if cost.get(&p).is_some_and(|c| d > *c + 1e-4) {
+                continue;
+            }
+            let poly = self.polys.get(p as usize)?;
+            if will_do(poly.center) {
+                return Some(poly.center);
+            }
+            for (o, a, b) in &poly.links {
+                let Some(next) = self.polys.get(*o as usize).filter(|_| !self.parted.get(*o as usize).copied().unwrap_or(false)) else { continue };
+                let door = (*a + *b) * 0.5;
+                let c = d + poly.center.distance(door) + door.distance(next.center);
+                if c <= reach && cost.get(o).is_none_or(|x| c < *x) {
+                    cost.insert(*o, c);
+                    open.push(Open(c, *o));
+                }
+            }
+        }
+        None
+    }
+
     /// The corners from feet at `from` to `to` (ending at `to`), or none when either is off the
     /// mesh or they don't connect.
     pub fn path(&self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
