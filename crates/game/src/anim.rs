@@ -228,6 +228,13 @@ impl CharAnims {
         }
     }
 
+    /// A joint's turn on the clip's first frame, if the clip animates it.
+    pub fn first_turn(&self, id: ClipId, joint: usize) -> Option<Quat> {
+        let map = &self.maps[id.set as usize];
+        let tr = self.clip(id).rotations.iter().find(|tr| map.get(tr.bone as usize).copied().flatten().is_some_and(|j| j as usize == joint))?;
+        tr.values.first().map(|q| Quat::from_array(*q).normalize())
+    }
+
     /// Write the clip's pose at time `t` into the joints it animates.
     fn sample(&self, id: ClipId, t: f32, rot: &mut [Quat], trans: &mut [Vec3]) {
         let c = self.clip(id);
@@ -500,6 +507,8 @@ pub struct Animator {
     /// a clip's pose laid on some joints alone (a hand's grip on its fingers): clip, time,
     /// joints
     pub masked: Option<(ClipId, f32, Arc<Vec<usize>>)>,
+    /// a joint held at a turn of its own, whatever the clips do with it (a gun's mount in the hand)
+    pub held_joint: Option<(usize, Quat)>,
     /// clips stacked over the base, in order, each on the joints it keys and as strongly as its
     /// weight has it (a scene's tracks on the original's `MatineeStackNode`: the Outsider's
     /// gestures and head bobs over his float). Set for a frame (whoever sets it does so each
@@ -543,6 +552,7 @@ impl Animator {
             pending: Vec::new(),
             additive: Vec::new(),
             masked: None,
+            held_joint: None,
             stack: Vec::new(),
             stacked: Vec::new(),
             overlay_mask: None,
@@ -973,6 +983,9 @@ fn pose_animators(
                     a.rot[j] = a.rot_a[j];
                 }
             }
+        }
+        if let Some((j, q)) = a.held_joint.filter(|h| h.0 < a.rot.len()) {
+            a.rot[j] = q;
         }
         // the additive layer (UE3's additive blending: each joint's rotation after the pose's,
         // its translation added)

@@ -8936,6 +8936,8 @@ impl<'a> Cooker<'a> {
                         "Ply_Head_Locomotion_as.Ply_Head_Locomotion_as",
                         "Ply_Powers_as.Ply_Powers_as",
                         "Ply_Gadgets_as.Ply_Gadgets_as",
+                        // (the pistol's and crossbow's hold: their tweaks' `m_PawnItemAnimSets`)
+                        "Ply_Guns_as.Ply_Guns_as",
                         "Ply_Crossbow_as.Ply_Crossbow_as",
                         "Ply_Pistol_as.Ply_Pistol_as",
                         "Ply_Gadgets_Heart_as.Ply_Gadgets_Heart_as",

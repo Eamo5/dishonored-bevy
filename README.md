@@ -467,7 +467,14 @@ are in the settings file, `pad_binding_set` 0-3):
   (`Powers_Switch`); a gadget taken up or put away (or a power from or to the empty hand), the
   hand goes down with the old (`Gadgets_Ready_Unequip`, `Powers_Ready_Unequip`) and comes up with
   the new once it is down (`Gadgets_Ready_Equip`, `Powers_Ready_Equip`), the pistol or crossbow
-  changing hands out of sight. The left hand's clips (casts, throws, the guns) move the left arm
+  changing hands out of sight. The pistol and crossbow have a hold of their own, `Ply_Guns_as` (their
+  tweaks' `m_PawnItemAnimSets`): idle, walk, sprint, leap, landing, taking up, putting away, and the
+  sword's slashes (`Guns_Idle`, `Guns_Walk`, `Guns_Ready_Equip`...), the back of the hand up and the
+  barrel ahead, as in a capture of the original. Before, the set was never cooked, and both lay in the
+  gadgets' open palm, pointing up. (What they hang from, `handAttachment_L_jnt`, is held as the
+  sword's idle turns it, our reading: the guns' idle and walk don't key it, and on the move the body's
+  clip turned the gun out of the hand. Daud's wristbow keeps its own idle. Maps cooked before need
+  cooking again for it.) The left hand's clips (casts, throws, the guns) move the left arm
   alone, as the original's arm tree filters them (`LeftArmFilter`, from `Collarbone_L_Jnt`);
   the sword arm keeps its own pose. On the move, the hand with a power or gadget has its own
   walk, sprint and leap (`Powers_Walk`, `Powers_Jump`, `Gadgets_Walk`, `Gadgets_Sprint`,

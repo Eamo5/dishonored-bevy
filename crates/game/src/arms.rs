@@ -237,7 +237,7 @@ struct ArmClips {
     /// gadget's in it, its take-off and its landing (`Powers_JumpIn`, `_JumpLandSmall`,
     /// `Gadgets_JumpIn`...)
     jump_in: Option<ClipId>,
-    left_jump: [[Option<ClipId>; 2]; 2],
+    left_jump: [[Option<ClipId>; 2]; 3],
     /// landing (`DisTweaks_PlayerPawn_NavigationActions`: `m_Action_JumpLandSmall_Ready` /
     /// `_Sneak`, and `m_Action_JumpLandBig` past `m_fFall_Stun_Vel`)
     land: Option<ClipId>,
@@ -296,13 +296,15 @@ struct ArmClips {
     tentacle: [Option<ClipId>; 3],
     // left arm
     powers_idle: Option<ClipId>,
-    /// the left hand on the move with a power, with a gadget: walking, sprinting, in the air
-    /// (`Powers_Walk`, `Powers_Jump`, `Gadgets_Walk`, `Gadgets_Sprint`, `Gadgets_Jump`)
-    left_loco: [[Option<ClipId>; 3]; 2],
-    /// the left hand with a power, with a gadget, as the sword slashes from the right, from
+    /// the left hand on the move with a power, a gadget, a gun (`LEFT_HOLDS`): walking, sprinting,
+    /// in the air (`Powers_Walk`, `Powers_Jump`, `Gadgets_Walk`, `Guns_Sprint`, `Guns_Jump`)
+    left_loco: [[Option<ClipId>; 3]; 3],
+    /// the left hand with a power, a gadget, a gun, as the sword slashes from the right, from
     /// the left (`Powers_SwordSlash_Right`, `Gadgets_SwordSlash_Left`)
-    left_slash: [[Option<ClipId>; 2]; 2],
+    left_slash: [[Option<ClipId>; 2]; 3],
     gadgets_idle: Option<ClipId>,
+    /// the pistol's and crossbow's hold (`Ply_Guns_as`)
+    guns_idle: Option<ClipId>,
     /// the Heart's grip: its fingers about it (`Ply_Gadgets_Heart_as`, on the left hand's
     /// fingers over the gadgets' hold)
     heart_fingers: Option<ClipId>,
@@ -314,9 +316,9 @@ struct ArmClips {
     windblast: Option<ClipId>,
     bend_time: Option<ClipId>,
     switch: Option<ClipId>,
-    /// the left hand taking up and putting away a power or a gadget (`Powers_Ready_Equip`,
-    /// `_Unequip`; `Gadgets_Ready_Equip`, `_Unequip`)
-    left_equip: [[Option<ClipId>; 2]; 2],
+    /// the left hand taking up and putting away a power, a gadget, a gun (`Powers_Ready_Equip`,
+    /// `_Unequip`; `Gadgets_Ready_Equip`, `_Unequip`; `Guns_Ready_Equip`, `_Unequip`)
+    left_equip: [[Option<ClipId>; 2]; 3],
     crossbow_fire: Option<ClipId>,
     /// the crossbow's shot reloading as it goes, with its reload upgrade
     /// (`m_FireReloadFastCrossbow`: `Crossbow_Fire_FastReload`, at 1.5)
@@ -388,7 +390,27 @@ struct ArmClips {
     bob_breath: Option<ClipId>,
 }
 
+/// The left hand's holds, each with its own clips: a power's, a gadget's (the Heart's with them),
+/// a gun's (`Ply_Powers_as`, `Ply_Gadgets_as`, `Ply_Guns_as`).
+const LEFT_HOLDS: [&str; 3] = ["Powers", "Gadgets", "Guns"];
+
+/// A hold's clip; a gun's, on a map cooked without them, the gadgets'.
+fn left_clip(lib: &CharAnims, hold: &str, what: &str) -> Option<ClipId> {
+    lib.find(&format!("{hold}_{what}")).or_else(|| if hold == "Guns" { lib.find(&format!("Gadgets_{what}")) } else { None })
+}
+
 impl ArmClips {
+    /// Which of `LEFT_HOLDS` something is held in. (Daud's wristbow is no gun in the hand: a
+    /// gadget's.)
+    fn left_hold(&self, p: Power) -> usize {
+        let pistol = matches!(p, Power::Pistol | Power::ExplosiveBullet);
+        if p.is_ranged() && (pistol || self.wristbow_idle.is_none()) {
+            2
+        } else {
+            p.is_gadget() as usize
+        }
+    }
+
     fn resolve(lib: &CharAnims) -> Option<ArmClips> {
         let c = ArmClips {
             idle: lib.find("Sword_Ready_Idle"),
@@ -404,7 +426,7 @@ impl ArmClips {
             sneak_run: lib.find("Sword_Sneak_Run"),
             jump: lib.find("Sword_Ready_Jump"),
             jump_in: lib.find("Sword_Ready_JumpIn"),
-            left_jump: ["Powers", "Gadgets"].map(|s| ["JumpIn", "JumpLandSmall"].map(|w| lib.find(&format!("{s}_{w}")))),
+            left_jump: LEFT_HOLDS.map(|s| ["JumpIn", "JumpLandSmall"].map(|w| left_clip(lib, s, w))),
             land: lib.find("Sword_Ready_JumpLandSmall"),
             land_sneak: lib.find("Sword_Sneak_JumpLandSmall"),
             land_big: lib.find("Generic_JumpLandBig"),
@@ -464,9 +486,10 @@ impl ArmClips {
             ],
             swim: [lib.find("Empty_SwimN"), lib.find("Empty_SwimE"), lib.find("Empty_SwimS"), lib.find("Empty_SwimW")],
             powers_idle: lib.find("Powers_Idle"),
-            left_loco: ["Powers", "Gadgets"].map(|s| ["Walk", "Sprint", "Jump"].map(|w| lib.find(&format!("{s}_{w}")))),
-            left_slash: ["Powers", "Gadgets"].map(|s| ["Right", "Left"].map(|w| lib.find(&format!("{s}_SwordSlash_{w}")))),
+            left_loco: LEFT_HOLDS.map(|s| ["Walk", "Sprint", "Jump"].map(|w| left_clip(lib, s, w))),
+            left_slash: LEFT_HOLDS.map(|s| ["Right", "Left"].map(|w| left_clip(lib, s, &format!("SwordSlash_{w}")))),
             gadgets_idle: lib.find("Gadgets_Idle"),
+            guns_idle: left_clip(lib, "Guns", "Idle"),
             heart_fingers: lib.first(&["Gadgets_Heart_Fingers_Idle", "Gadgets_Heart_Fingers_Default"]),
             blink: lib.find("Powers_Cast_Blink_Out"),
             blink_aim: [lib.find("Powers_Cast_Blink_In"), lib.find("Powers_Cast_Blink_Loop")],
@@ -474,7 +497,7 @@ impl ArmClips {
             windblast: lib.find("Powers_Cast_Windblast"),
             bend_time: lib.find("Powers_Cast_BendTime"),
             switch: lib.find("Powers_Switch"),
-            left_equip: ["Powers", "Gadgets"].map(|s| ["Equip", "Unequip"].map(|e| lib.find(&format!("{s}_Ready_{e}")))),
+            left_equip: LEFT_HOLDS.map(|s| ["Equip", "Unequip"].map(|e| left_clip(lib, s, &format!("Ready_{e}")))),
             crossbow_fire: lib.find("Crossbow_Fire").or_else(|| lib.find("Wristbow_Fire")),
             crossbow_fire_fast: lib.find("Crossbow_Fire_FastReload"),
             summon: lib.find("Powers_Cast_SummonAssassin_Out"),
@@ -510,6 +533,9 @@ struct ArmsAnim {
     clips: Arc<ArmClips>,
     /// the left hand's finger joints (a held item's grip)
     fingers_l: Arc<Vec<usize>>,
+    /// the joint a gun hangs from in the left hand, as the sword's idle turns it: the guns' own
+    /// clips leave it, and on the move the body's turn it out of the hand
+    gun_mount: Option<(usize, Quat)>,
     /// the left arm (`Collarbone_L_Jnt` and all below it): what the left hand's clips move
     left_arm: Arc<Vec<bool>>,
     /// camera_jnt's bind transform relative to the camera
@@ -876,12 +902,14 @@ fn spawn_arms(
             }
         }
         let level_marks = level.as_ref().map(|l| lib.marks(&l.scene)).unwrap_or_default();
+        let gun_mount = find("handAttachment_L_jnt").and_then(|j| Some((j, lib.first_turn(clips.idle?, j)?)));
         let animator = Animator::new(lib, &vis.skeleton, joints.clone());
         let eye = root_t * animator.bind_model(cam_j);
         commands.entity(root).insert((
             animator,
             ArmsAnim {
                 clips: Arc::new(clips),
+                gun_mount,
                 fingers_l: Arc::new(
                     bones
                         .iter()
@@ -1577,6 +1605,7 @@ fn animate_arms(
             if *v != want { *v = want; }
         }
     }
+    anim.held_joint = st.gun_mount.filter(|_| !full_body && st.shown != Power::Empty && st.clips.left_hold(st.shown) == 2);
     if full_body {
         if std::env::var("DH_ARMS_LOG").is_ok() {
             info!("arms: full body {:?} base {}", scene_arms.0.as_ref().map(|s| s.0.clone()), anim.current().map(|p| anim.lib.clip(p.clip).name.clone()).unwrap_or_default());
@@ -1603,8 +1632,8 @@ fn animate_arms(
     }
     // the sword slashing: the left hand with a power or gadget goes with it
     if let Some(side) = st.slash.take() {
-        let set = (powers.selected == Power::Heart || ranged) as usize;
-        let busy = powers.aiming || powers.cooking.is_some() || zoom.level > 0 || !(anim.overlay_finished() || anim.overlay_is(c.powers_idle) || anim.overlay_is(c.gadgets_idle) || c.left_loco.iter().flatten().any(|l| anim.overlay_is(*l)));
+        let set = c.left_hold(powers.selected);
+        let busy = powers.aiming || powers.cooking.is_some() || zoom.level > 0 || !(anim.overlay_finished() || anim.overlay_is(c.powers_idle) || anim.overlay_is(c.gadgets_idle) || anim.overlay_is(c.guns_idle) || c.left_loco.iter().flatten().any(|l| anim.overlay_is(*l)));
         if let Some(cl) = c.left_slash[set][side as usize].filter(|_| powers.selected != Power::Empty && !busy) {
             anim.restart_overlay(cl, false, 1.0, 0.08);
         }
@@ -1659,7 +1688,7 @@ fn animate_arms(
         // from a power to a power, the mark's switch (`Powers_Switch`); a gadget taken up or put
         // away (or a power from or to the empty hand), the hand goes down with the old
         // (`*_Ready_Unequip`) and comes up with the new (`*_Ready_Equip`) once it is down
-        let set = |p: Power| if p == Power::Empty { None } else { Some(p.is_gadget() as usize) };
+        let set = |p: Power| if p == Power::Empty { None } else { Some(c.left_hold(p)) };
         let (old, new) = (set(st.shown), set(powers.selected));
         if old == Some(0) && new == Some(0) && st.swap.is_none() {
             st.shown = powers.selected;
@@ -1688,7 +1717,7 @@ fn animate_arms(
         if !down || anim.overlay_finished() {
             st.swap = None;
             st.shown = to;
-            let set = (to != Power::Empty).then(|| to.is_gadget() as usize);
+            let set = (to != Power::Empty).then(|| c.left_hold(to));
             if let Some(cl) = set.and_then(|n| c.left_equip[n][0]) {
                 anim.restart_overlay(cl, false, 1.0, 0.08);
                 st.started.push(anim.lib.clip(cl).name.clone());
@@ -1698,7 +1727,8 @@ fn animate_arms(
     if powers.selected != st.selected {
         st.selected = powers.selected;
     }
-    let bow = matches!(powers.selected, Power::Crossbow | Power::SleepDart | Power::IncendiaryBolt | Power::ExplosiveBolt);
+    // (Daud's, on his wrist: its own idle, and no more)
+    let bow = c.wristbow_idle.is_some() && matches!(powers.selected, Power::Crossbow | Power::SleepDart | Power::IncendiaryBolt | Power::ExplosiveBolt);
     // the left hand's clips move the left arm alone (`Ply_Player_at`'s `LeftArmFilter`, a
     // blend per bone from `Collarbone_L_Jnt`: its casts, throws and guns, while the sword arm
     // keeps its own); possession takes the whole body (its `FullBodyStatePicker`)
@@ -1711,8 +1741,10 @@ fn animate_arms(
         None
     } else if heart {
         c.gadgets_idle.or(c.powers_idle)
+    } else if bow {
+        c.wristbow_idle
     } else if ranged {
-        if bow { c.wristbow_idle.or(c.gadgets_idle) } else { c.gadgets_idle }
+        if c.left_hold(powers.selected) == 2 { c.guns_idle } else { c.gadgets_idle }
     } else {
         c.powers_idle
     };
@@ -1720,7 +1752,7 @@ fn animate_arms(
     // in step with the body's clip (UE3's sync group: the same part of its cycle); crouched,
     // or with the wrist bow, the idle
     let speed = Vec2::new(p.velocity.x, p.velocity.z).length();
-    let set = (heart || ranged) as usize;
+    let set = c.left_hold(powers.selected);
     let loco = if idle.is_none() || bow || st.blocking || st.choking || swim.swimming() {
         None
     } else if !p.grounded {
