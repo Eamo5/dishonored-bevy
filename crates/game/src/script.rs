@@ -1167,9 +1167,26 @@ fn run_script(
                 for c in none.iter().take(12) {
                     info!("script: no floor at {c:.2}");
                 }
-                for (c, e) in tight.iter().take(12) {
-                    info!("script: no room at {c:.2} for {e}");
-                }
+                // (told by what is in the way, the commonest first)
+                commands.queue(move |w: &mut World| {
+                    use std::collections::HashMap;
+                    let mut own: HashMap<Entity, u32> = HashMap::new();
+                    for (li, c) in w.query::<(&crate::level::LevelInstance, &crate::level::InstanceCollider)>().iter(w) {
+                        own.insert(c.0, li.index);
+                    }
+                    let Some(level) = w.get_resource::<crate::level::LevelInfo>() else { return };
+                    let mut by: HashMap<String, Vec<Vec3>> = HashMap::new();
+                    for (c, e) in tight {
+                        let i = own.get(&e).and_then(|i| level.scene.instances.get(*i as usize));
+                        let name = i.map(|i| format!("{} {}", i.class, level.scene.meshes.get(i.mesh as usize).map(|m| m.name.as_str()).unwrap_or("?"))).unwrap_or_else(|| "(no instance)".into());
+                        by.entry(name).or_default().push(c);
+                    }
+                    let mut by: Vec<_> = by.into_iter().collect();
+                    by.sort_by_key(|b| std::cmp::Reverse(b.1.len()));
+                    for (name, at) in by.iter().take(12) {
+                        info!("script: no room: {} for {name}, at {:.2}", at.len(), at[0]);
+                    }
+                });
             }
         }
         "card" => {

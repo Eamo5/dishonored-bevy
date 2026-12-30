@@ -108,6 +108,8 @@ pub struct MatineeState {
     /// the characters whose hands a scene fills, and the shots fired (op, group, key)
     hands: HashSet<Entity>,
     fired: HashSet<(u32, usize, usize)>,
+    /// how many of a toggle track's keys have passed (op, group, track, actor)
+    toggled: HashMap<(u32, u32, u32, u32), usize>,
 }
 
 /// Corvo's look in a scene: the way it faces him, and how far from it he may turn and look up
@@ -701,6 +703,7 @@ fn play_matinees(
         st.ride_yaw = None;
         st.mat_last.clear();
         st.fired.clear();
+        st.toggled.clear();
         st.npc_walk.clear();
         st.staged.clear();
         st.ride_base.clear();
@@ -881,13 +884,11 @@ fn play_matinees(
                 let grown = grown.map(|v| ue_to_bevy(init * Mat4::from_scale(Vec3::from(v) / Vec3::from(ka.scale.unwrap_or([1.0; 3]))) * init.inverse())).filter(|g| g.is_finite());
                 if let Some(delta) = delta.or(grown.map(|_| Mat4::IDENTITY)) {
                     // carried effects (smoke on a cigarette)
-                    if rides.contains_key(gi) {
-                        if !ka.particles.is_empty() {
-                            for (pe, mut em) in &mut emitters {
-                                if ka.particles.contains(&em.index) {
-                                    let base = *st.base.entry(pe).or_insert_with(|| Transform::from_matrix(em.xf()));
-                                    em.set_xf(delta * base.to_matrix());
-                                }
+                    if !ka.particles.is_empty() || !ka.fx_riders.is_empty() {
+                        for (pe, mut em) in &mut emitters {
+                            if ka.particles.contains(&em.index) || ka.fx_riders.contains(&em.index) {
+                                let base = *st.base.entry(pe).or_insert_with(|| Transform::from_matrix(em.xf()));
+                                em.set_xf(delta * base.to_matrix());
                             }
                         }
                     }
@@ -928,7 +929,7 @@ fn play_matinees(
                         }
                     }
                 }
-                for tr in &group.tracks {
+                for (ti, tr) in group.tracks.iter().enumerate() {
                     match tr {
                         KTrack::Visibility(keys) => {
                             if let Some(show) = latest(keys, t) {
@@ -948,10 +949,13 @@ fn play_matinees(
                                         *vis = if on { Visibility::Inherited } else { Visibility::Hidden };
                                     }
                                 }
+                                // (each "On" and "Trigger" sets it off afresh: a smoker's puffs)
+                                let past = keys.iter().filter(|k| k.0 <= t + 1e-4).count();
+                                let again = st.toggled.insert((op, *gi, ti as u32, a), past).unwrap_or(0) < past;
                                 let set: HashSet<u32> = ka.particles.iter().copied().collect();
                                 for (_, mut em) in &mut emitters {
-                                    if set.contains(&em.index) && em.active != on {
-                                        em.active = on;
+                                    if set.contains(&em.index) && (em.active != on || on && again) {
+                                        em.switch(Some(on));
                                     }
                                 }
                             }

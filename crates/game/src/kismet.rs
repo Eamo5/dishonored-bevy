@@ -10062,6 +10062,13 @@ pub fn apply_effects(
                         *vis = if hide { Visibility::Hidden } else { Visibility::Inherited };
                     }
                 }
+                if !a.particles.is_empty() {
+                    for mut em in &mut emitters {
+                        if a.particles.contains(&em.index) {
+                            em.hidden = h.unwrap_or(!em.hidden);
+                        }
+                    }
+                }
             }
             Effect::Destroy(v) => {
                 let Some(a) = actor(&v) else { continue };
@@ -10089,6 +10096,7 @@ pub fn apply_effects(
                     for mut em in &mut emitters {
                         if a.particles.contains(&em.index) {
                             em.active = false;
+                            em.hidden = true;
                         }
                     }
                 }
@@ -10155,7 +10163,7 @@ pub fn apply_effects(
                 if !a.particles.is_empty() {
                     for mut em in &mut emitters {
                         if a.particles.contains(&em.index) {
-                            em.active = on.unwrap_or(!em.active);
+                            em.switch(on);
                         }
                     }
                 }
@@ -10252,7 +10260,9 @@ pub fn apply_effects(
                 // its things appear (their colliders with them) or go
                 for (li, mut vis, _) in &mut instances {
                     if li.index >= l.instances.0 && li.index < l.instances.1 {
-                        *vis = if load { Visibility::Inherited } else { Visibility::Hidden };
+                        // (those hidden in the level itself stay so)
+                        let shown = level.as_ref().and_then(|lv| lv.scene.instances.get(li.index as usize)).is_none_or(|i| i.visible);
+                        *vis = if load && shown { Visibility::Inherited } else { Visibility::Hidden };
                     }
                 }
                 for (li, col) in &stream_cols {

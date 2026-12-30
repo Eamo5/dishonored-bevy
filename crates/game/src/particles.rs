@@ -25,12 +25,15 @@ impl Plugin for ParticlePlugin {
             .init_resource::<LensDone>()
             .init_resource::<LensFov>()
             .add_systems(OnEnter(GameState::InGame), spawn_emitters.after(LevelSpawnSet))
-            .add_systems(Update, (lens_fov, lens_effects, fall_speed_fx, spawn_effects, simulate).chain().after(crate::kismet::apply_effects).run_if(in_state(GameState::InGame)));
+            .add_systems(Update, (lens_fov, lens_effects, fall_speed_fx, spawn_effects, stream_fx, simulate).chain().after(crate::kismet::apply_effects).run_if(in_state(GameState::InGame)));
     }
 }
 
-/// Emitters farther than this (or their own draw distance) are not simulated.
+/// Gameplay's effects farther than this are not simulated (the levels' have their own draw
+/// distance, or none).
 const SIM_RANGE: f32 = 45.0;
+/// From here on an effect moves 30 times a second at most.
+const FAR: f32 = 45.0;
 /// An axis lock: the sprite's plane (up and right), or the axis it turns about.
 #[derive(Clone, Copy)]
 enum Lock {
@@ -42,7 +45,8 @@ static SLOW: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
 
 /// Particles per emitter at most.
 const MAX_PARTICLES: usize = 400;
-/// Seconds simulated when an emitter comes into range, so it starts in its steady state.
+/// Seconds simulated when an emitter comes into range, so it starts in its steady state (more
+/// where its own `WarmupTime` is longer).
 const WARMUP: f32 = 2.0;
 
 /// A placed particle system.
@@ -51,8 +55,22 @@ pub struct ParticleEmitter {
     /// index into `scene.particles`
     pub index: u32,
     pub active: bool,
+    /// hidden by the level or its scripts; in a sublevel streamed out
+    pub hidden: bool,
+    out: bool,
+    /// as `active` was last frame: set off afresh when it comes on
+    was: bool,
+    /// seconds it still waits (`Delay`)
+    hold: f32,
+    /// time not yet run (`FAR`)
+    owed: f32,
+    /// how fast its time runs, how far along it starts
+    pace: f32,
+    warmup: f32,
     system: u32,
     xf: Mat4,
+    /// where it was last drawn from
+    seen: Mat4,
     scale: f32,
     range: f32,
     awake: bool,
@@ -256,8 +274,16 @@ fn lens_effects(
             ParticleEmitter {
                 index: u32::MAX,
                 active: true,
+                hidden: false,
+                out: false,
+                was: true,
+                hold: held(sys),
+                owed: 0.0,
+                pace: 1.0,
+                warmup: sys.warmup,
                 system,
                 xf,
+                seen: xf,
                 scale: LENS_SCALE,
                 range: SIM_RANGE,
                 awake: true,
@@ -277,6 +303,15 @@ fn lens_effects(
 }
 
 impl ParticleEmitter {
+    /// Switched on (from its start again though it ran already, as `ActivateSystem` rewinds one),
+    /// off, or over.
+    pub fn switch(&mut self, on: Option<bool>) {
+        self.active = on.unwrap_or(!self.active);
+        if self.active {
+            self.was = false;
+        }
+    }
+
     /// End a gameplay effect now.
     pub fn stop(&mut self) {
         self.life = Some(0.0);
@@ -367,7 +402,7 @@ fn emitter_states(commands: &mut Commands, sys: &dhcook::format::ParticleSystemD
             }
             _ => (commands.spawn((Transform::IDENTITY, Visibility::Hidden, DespawnOnExit(GameState::InGame))).id(), None),
         };
-        states.push(EmitterState { entity, mesh, pool: Vec::new(), particles: Vec::new(), accum: 0.0, time: 0.0, loops: 0, bursts: vec![false; e.bursts.len()] });
+        states.push(EmitterState { entity, mesh, pool: Vec::new(), particles: Vec::new(), accum: 0.0, time: 0.0, loops: 0, wait: 0.0, length: 0.0, set: false, bursts: vec![false; e.bursts.len()] });
     }
     states
 }
@@ -412,8 +447,16 @@ fn spawn_effects(
             ParticleEmitter {
                 index: u32::MAX,
                 active: true,
+                hidden: false,
+                out: false,
+                was: true,
+                hold: held(sys),
+                owed: 0.0,
+                pace: 1.0,
+                warmup: sys.warmup,
                 system,
                 xf,
+                seen: xf,
                 scale: 1.0,
                 range: SIM_RANGE,
                 awake: true,
@@ -442,9 +485,109 @@ struct EmitterState {
     pool: Vec<Entity>,
     particles: Vec<Particle>,
     accum: f32,
+    /// seconds into its loop, its wait included
     time: f32,
     loops: u32,
+    /// this loop's wait and length (`EmitterDelay`, `EmitterDuration`, each of its range where it
+    /// has one), once drawn
+    wait: f32,
+    length: f32,
+    set: bool,
     bursts: Vec<bool>,
+}
+
+impl EmitterState {
+    /// From the start again, what it has made left to live out.
+    fn restart(&mut self) {
+        self.time = 0.0;
+        self.accum = 0.0;
+        self.loops = 0;
+        self.set = false;
+        self.bursts.iter_mut().for_each(|b| *b = false);
+    }
+
+    /// Its time moved on by `dt`: seconds into the loop once its wait is over (what its spawning
+    /// curves are read at, as UE3's `EmitterTime`), and whether it still makes any. Each loop
+    /// waits first, or the first alone (`bDelayFirstLoopOnly`); a range is drawn once, or for each
+    /// loop (`bDurationRecalcEachLoop`). (No length: it never loops.)
+    fn clock(&mut self, req: &ModuleDef, dt: f32) -> (f32, bool) {
+        let ranged = |on: &str, low: &str, high: f32| if flag(req, on, false) { let l = value(req, low, 0.0); l + (high - l) * rand::random::<f32>() } else { high };
+        if !self.set {
+            self.set = true;
+            self.wait = ranged("bEmitterDelayUseRange", "EmitterDelayLow", value(req, "EmitterDelay", 0.0)).max(0.0);
+            self.length = ranged("bEmitterDurationUseRange", "EmitterDurationLow", value(req, "EmitterDuration", 1.0)).max(0.0);
+        }
+        self.time += dt;
+        let first_only = flag(req, "bDelayFirstLoopOnly", false);
+        let mut wait = if self.loops > 0 && first_only { 0.0 } else { self.wait };
+        if self.length > 0.0 && self.time >= wait + self.length {
+            self.time = (self.time - wait - self.length).min(self.length);
+            self.loops += 1;
+            self.bursts.iter_mut().for_each(|b| *b = false);
+            if flag(req, "bDurationRecalcEachLoop", false) {
+                self.set = false;
+                return self.clock(req, 0.0);
+            }
+            wait = if first_only { 0.0 } else { self.wait };
+        }
+        let loops = value(req, "EmitterLoops", 0.0) as u32;
+        let t = self.time - wait;
+        (t.max(0.0), t >= 0.0 && (loops == 0 || self.loops < loops))
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    fn run(values: &[(&str, f32)], secs: f32) -> (EmitterState, Vec<f32>) {
+        let req = ModuleDef { values: values.iter().map(|(k, v)| (k.to_string(), *v)).collect(), ..Default::default() };
+        let mut st = EmitterState { entity: Entity::PLACEHOLDER, mesh: None, pool: Vec::new(), particles: Vec::new(), accum: 0.0, time: 0.0, loops: 0, wait: 0.0, length: 0.0, set: false, bursts: vec![true] };
+        // (when it makes some, by the hundredth of a second)
+        let on = (1..=(secs * 100.0) as u32).filter(|_| st.clock(&req, 0.01).1).count() as f32 / 100.0;
+        (st, vec![on])
+    }
+
+    /// An emitter's loops each wait first, or the first alone, and end after their number; its
+    /// time is in seconds into the loop.
+    #[test]
+    fn loops_wait_and_end() {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.06;
+        // 2 s off, 1 s on, for ever
+        let (st, on) = run(&[("EmitterDelay", 2.0), ("EmitterDuration", 1.0)], 9.0);
+        assert!(near(on[0], 3.0) && st.loops >= 2, "{} {}", on[0], st.loops);
+        let (_, on) = run(&[("EmitterDelay", 2.0), ("EmitterDuration", 1.0), ("bDelayFirstLoopOnly", 1.0)], 9.0);
+        assert!(near(on[0], 7.0), "{}", on[0]);
+        let (st, on) = run(&[("EmitterDelay", 0.5), ("EmitterDuration", 1.0), ("EmitterLoops", 2.0)], 9.0);
+        assert!(near(on[0], 2.0) && !st.bursts[0], "{}", on[0]);
+        // no length: it never loops, its time runs on
+        let req = ModuleDef { values: [("EmitterDuration".to_string(), 0.0)].into_iter().collect(), ..Default::default() };
+        let (mut st, _) = run(&[("EmitterDuration", 0.0)], 3.0);
+        let (t, going) = st.clock(&req, 0.0);
+        assert!(near(t, 3.0) && going && st.loops == 0);
+        st.restart();
+        assert!(st.clock(&req, 0.0).0 == 0.0 && !st.bursts[0]);
+    }
+}
+
+/// How long a system waits once set off (`Delay`, `DelayLow`).
+fn held(sys: &dhcook::format::ParticleSystemDef) -> f32 {
+    sys.delay[0] + (sys.delay[1] - sys.delay[0]) * rand::random::<f32>()
+}
+
+/// A place in a sphere's or a cylinder's cube (`ParticleModuleLocationPrimitiveBase`): -1 to 1
+/// along each axis, on the sides it may be on (`Positive_X`, `Negative_X`, ...).
+fn unit_place(m: &ModuleDef) -> Vec3 {
+    let along = |axis: &str| {
+        let r = rand::random::<f32>();
+        match (flag(m, &format!("Positive_{axis}"), true), flag(m, &format!("Negative_{axis}"), true)) {
+            (true, true) => r * 2.0 - 1.0,
+            (true, false) => r,
+            (false, true) => -r,
+            (false, false) => 0.0,
+        }
+    };
+    Vec3::new(along("X"), along("Y"), along("Z"))
 }
 
 #[derive(Clone, Default)]
@@ -477,6 +620,9 @@ struct Particle {
     /// collisions left before it ends (`ParticleModuleCollision`), and its damping
     collisions: i32,
     damping: Vec3,
+    /// ... its spin's, and the share of its life it first meets nothing in
+    spin_damping: Vec3,
+    meets_from: f32,
     /// stopped where it struck (`EPCC_Freeze`)
     frozen: bool,
     /// lying on a surface (a decal): its normal
@@ -626,8 +772,10 @@ pub fn natural_secs(sys: &dhcook::format::ParticleSystemDef, tail: f32) -> Optio
         if loops <= 0.0 && duration > 0.0 {
             return None;
         }
-        Some(acc.max(value(r, "EmitterDelay", 0.0) + duration * loops.max(1.0)))
-    }).map(|s| s + tail)
+        let (wait, loops) = (value(r, "EmitterDelay", 0.0), loops.max(1.0));
+        let waits = if flag(r, "bDelayFirstLoopOnly", false) { 1.0 } else { loops };
+        Some(acc.max(wait * waits + duration * loops))
+    }).map(|s| s + sys.delay[1] + tail)
 }
 
 fn rand3() -> [f32; 3] {
@@ -653,10 +801,18 @@ fn spawn_emitters(mut commands: Commands, level: Option<Res<LevelInfo>>, assets:
             ParticleEmitter {
                 index: i as u32,
                 active: inst.active,
+                hidden: inst.hidden,
+                out: false,
+                was: inst.active,
+                hold: 0.0,
+                owed: 0.0,
+                pace: inst.pace,
+                warmup: inst.warmup.unwrap_or(sys.warmup),
                 system: inst.system,
                 xf,
+                seen: xf,
                 scale: scale.x.abs().max(1e-3),
-                range: if inst.max_draw > 0.0 { inst.max_draw.min(SIM_RANGE) } else { SIM_RANGE },
+                range: if inst.max_draw > 0.0 { inst.max_draw } else { f32::INFINITY },
                 awake: false,
                 emitters: states,
                 life: None,
@@ -788,19 +944,43 @@ fn spawn_one(e: &EmitterDef, xf: &Mat4, scale: f32, t_em: f32, origin: Vec3, spo
             "ParticleModuleLocation" => local += f3(m, "StartLocation", t_em, rand3(), Vec3::ZERO),
             "ParticleModuleLocationPrimitiveSphere" => {
                 let radius = f1(m, "StartRadius", t_em, rand3(), 50.0);
-                let d = Vec3::new(rand::random::<f32>() - 0.5, rand::random::<f32>() - 0.5, rand::random::<f32>() - 0.5).normalize_or_zero();
+                // (only on the sides it may be: spray off the ground, not from under it)
+                let d = unit_place(m).normalize_or_zero();
                 let rr = if flag(m, "SurfaceOnly", false) { 1.0 } else { rand::random::<f32>().cbrt() };
-                local += d * radius * rr;
+                let off = d * radius * rr;
+                local += off;
                 if flag(m, "Velocity", false) {
-                    local_vel += d * radius * f1(m, "VelocityScale", t_em, rand3(), 1.0);
+                    local_vel += off * f1(m, "VelocityScale", t_em, rand3(), 1.0);
                 }
             }
             "ParticleModuleLocationPrimitiveCylinder" => {
                 let radius = f1(m, "StartRadius", t_em, rand3(), 50.0);
                 let height = f1(m, "StartHeight", t_em, rand3(), 50.0);
-                let a = rand::random::<f32>() * std::f32::consts::TAU;
-                let rr = radius * rand::random::<f32>().sqrt();
-                local += Vec3::new(a.cos() * rr, a.sin() * rr, (rand::random::<f32>() - 0.5) * height);
+                // (across its axis, then along it: `HeightAxis`)
+                let axis = m.names.get("HeightAxis").map(|s| s.as_str()).unwrap_or("PMLPC_HEIGHTAXIS_Z");
+                let split = |v: Vec3| match axis {
+                    "PMLPC_HEIGHTAXIS_X" => (Vec2::new(v.y, v.z), v.x),
+                    "PMLPC_HEIGHTAXIS_Y" => (Vec2::new(v.x, v.z), v.y),
+                    _ => (Vec2::new(v.x, v.y), v.z),
+                };
+                let (mut across, mut along) = split(unit_place(m));
+                for _ in 0..10 {
+                    if across.length_squared() <= 1.0 {
+                        break;
+                    }
+                    (across, along) = split(unit_place(m));
+                }
+                across = if flag(m, "SurfaceOnly", false) { across.normalize_or_zero() } else { across.clamp_length_max(1.0) } * radius;
+                along *= height * 0.5;
+                let join = |a: Vec2, h: f32| match axis {
+                    "PMLPC_HEIGHTAXIS_X" => Vec3::new(h, a.x, a.y),
+                    "PMLPC_HEIGHTAXIS_Y" => Vec3::new(a.x, h, a.y),
+                    _ => Vec3::new(a.x, a.y, h),
+                };
+                local += join(across, along);
+                if flag(m, "Velocity", false) {
+                    local_vel += join(across, if flag(m, "RadialVelocity", true) { 0.0 } else { along }) * f1(m, "VelocityScale", t_em, rand3(), 1.0);
+                }
             }
             "ParticleModuleRotation" => p.rot = f1(m, "StartRotation", t_em, rand3(), 0.0) * std::f32::consts::TAU,
             "ParticleModuleRotationRate" => p.rot_rate = f1(m, "StartRotationRate", t_em, rand3(), 0.0) * std::f32::consts::TAU,
@@ -820,6 +1000,8 @@ fn spawn_one(e: &EmitterDef, xf: &Mat4, scale: f32, t_em: f32, origin: Vec3, spo
             "ParticleModuleCollision" => {
                 p.collisions = f1(m, "MaxCollisions", t_em, rand3(), 1.0).max(1.0) as i32;
                 p.damping = f3(m, "DampingFactor", t_em, rand3(), Vec3::ZERO);
+                p.spin_damping = f3(m, "DampingFactorRotation", t_em, rand3(), Vec3::ONE);
+                p.meets_from = f1(m, "DelayAmount", t_em, rand3(), 0.0);
             }
             _ => {}
         }
@@ -853,21 +1035,8 @@ fn spawn_one(e: &EmitterDef, xf: &Mat4, scale: f32, t_em: f32, origin: Vec3, spo
 #[allow(clippy::too_many_arguments)]
 fn step(e: &EmitterDef, st: &mut EmitterState, xf: &Mat4, scale: f32, dt: f32, halt: bool, mut forced: Option<&mut Vec<Spot>>, cx: &StepCtx, events: &mut Vec<PfxEvent>) -> (u32, u32) {
     let req = &e.required;
-    // a zero duration never loops (bursts at time 0 fire once)
-    let duration = value(req, "EmitterDuration", 1.0);
-    let looping = duration > 0.0;
-    let duration = duration.max(0.01);
-    let loops = value(req, "EmitterLoops", 0.0) as u32;
-    let delay = value(req, "EmitterDelay", 0.0);
-    st.time += dt;
-    let t_em = if looping { ((st.time - delay).max(0.0) % duration) / duration } else { 0.0 };
-    if looping && st.time - delay > duration * (st.loops + 1) as f32 {
-        st.loops += 1;
-        for b in st.bursts.iter_mut() {
-            *b = false;
-        }
-    }
-    let spawning = !halt && st.time >= delay && (loops == 0 || st.loops < loops);
+    let (t_em, going) = st.clock(req, dt);
+    let spawning = !halt && going;
     let mut new = 0u32;
     if spawning {
         let rate = pf1(&e.spawn, "Rate", t_em, rand3(), 0.0, cx.params) * pf1(&e.spawn, "RateScale", t_em, rand3(), 1.0, cx.params);
@@ -876,9 +1045,9 @@ fn step(e: &EmitterDef, st: &mut EmitterState, xf: &Mat4, scale: f32, dt: f32, h
         new += st.accum.floor() as u32;
         st.accum -= st.accum.floor();
         for (k, b) in e.bursts.iter().enumerate() {
-            if !st.bursts[k] && t_em * duration >= b.0 {
+            if !st.bursts[k] && t_em >= b.0 {
                 st.bursts[k] = true;
-                new += b.1;
+                new += rand::random_range(b.1..=b.2);
             }
         }
     }
@@ -928,6 +1097,7 @@ fn step(e: &EmitterDef, st: &mut EmitterState, xf: &Mat4, scale: f32, dt: f32, h
         }
         let t = (p.age / p.life).clamp(0.0, 1.0);
         // accelerations, steady and over its life, and the attractor's pull
+        let mut drawn: Option<(Vec3, bool)> = None;
         let mut acc = p.acc;
         if let Some(m) = aol {
             let a = f3(m, "AccelOverLife", t, p.r, Vec3::ZERO);
@@ -944,10 +1114,17 @@ fn step(e: &EmitterDef, st: &mut EmitterState, xf: &Mat4, scale: f32, dt: f32, h
                     k *= 1.0 - d / range;
                 }
                 let pull = to.normalize_or_zero() * k;
+                // (kept, or for this moment alone: `bAffectBaseVelocity`)
+                let kept = flag(m, "bAffectBaseVelocity", false);
                 if flag(m, "bOverrideVelocity", false) {
-                    p.vel_base = pull;
-                } else {
+                    if kept {
+                        p.vel_base = pull;
+                    }
+                    drawn = Some((pull, true));
+                } else if kept {
                     p.vel_base += pull * dt;
+                } else {
+                    drawn = Some((pull * dt, false));
                 }
             }
         }
@@ -966,6 +1143,11 @@ fn step(e: &EmitterDef, st: &mut EmitterState, xf: &Mat4, scale: f32, dt: f32, h
             }
             None => p.vel_base,
         };
+        match drawn {
+            Some((v, true)) => p.vel = v,
+            Some((v, false)) => p.vel += v,
+            None => {}
+        }
         if let Some(m) = rrml {
             p.rot_rate = p.rot_rate_base * f1(m, "LifeMultiplier", t, p.r, 1.0);
         }
@@ -982,7 +1164,8 @@ fn step(e: &EmitterDef, st: &mut EmitterState, xf: &Mat4, scale: f32, dt: f32, h
         }
         // what it strikes: it bounces (damped), and after its collisions it ends, stops, or
         // passes on (`CollisionCompletionOption`)
-        if let (Some(_), Some(ray), true) = (coll, cx.ray, p.collisions > 0) {
+        // (not yet in the first of its life: `DelayAmount`)
+        if let (Some(cm), Some(ray), true) = (coll, cx.ray, p.collisions > 0 && t >= p.meets_from) {
             let d = p.pos - from;
             let len = d.length();
             if len > 1e-4 {
@@ -990,7 +1173,12 @@ fn step(e: &EmitterDef, st: &mut EmitterState, xf: &Mat4, scale: f32, dt: f32, h
                     for name in ev(2) {
                         events.push(PfxEvent { kind: 2, name: name.clone(), pos: at, vel: p.vel, normal: Some(n) });
                     }
-                    p.collisions -= 1;
+                    // (only floors count: `bOnlyVerticalNormalsDecrementCount`)
+                    if !flag(cm, "bOnlyVerticalNormalsDecrementCount", false) || n.y.abs() + value(cm, "VerticalFudgeFactor", 0.1) >= 1.0 {
+                        p.collisions -= 1;
+                    }
+                    p.rot3_rate *= p.spin_damping;
+                    p.rot3_rate_base *= p.spin_damping;
                     let damp = Vec3::new(p.damping.x, p.damping.z, p.damping.y);
                     p.vel_base = (p.vel_base - 2.0 * p.vel_base.dot(n) * n) * damp;
                     p.vel = p.vel_base;
@@ -1092,6 +1280,59 @@ fn over_life(e: &EmitterDef, p: &Particle) -> (Vec3, f32, Vec3) {
     (color, alpha, size)
 }
 
+/// Run an emitter on by `secs` at once.
+fn warm_step(def: &EmitterDef, st: &mut EmitterState, xf: &Mat4, scale: f32, secs: f32, cx: &StepCtx) {
+    let n = (secs / 0.1).round().max(0.0) as u32;
+    for _ in 0..n.min(200) {
+        step(def, st, xf, scale, 0.1, false, None, cx, &mut Vec::new());
+    }
+}
+
+/// ... and a whole effect's.
+fn warm_up(sys: &dhcook::format::ParticleSystemDef, em: &mut ParticleEmitter, secs: f32) {
+    let (xf, scale, beam_to, params) = (em.xf, em.scale, em.beam_to, em.params.clone());
+    let cx = StepCtx { ray: None, emitter_vel: Vec3::ZERO, beam_to, params: &params };
+    for (def, st) in sys.emitters.iter().zip(em.emitters.iter_mut()) {
+        warm_step(def, st, &xf, scale, secs, &cx);
+    }
+}
+
+/// The effects and lights of the sublevels come and go with them.
+fn stream_fx(
+    level: Option<Res<LevelInfo>>,
+    vm: Option<Res<crate::kismet::Vm>>,
+    mut last: Local<Option<Vec<bool>>>,
+    mut emitters: Query<&mut ParticleEmitter>,
+    mut lights: Query<(&crate::level::LevelLight, &mut Visibility)>,
+) {
+    let (Some(level), Some(vm)) = (level, vm) else { return };
+    let scene = &level.scene;
+    let out: Vec<bool> = scene.levels.iter().map(|l| l.streamed && vm.level_out(&l.name)).collect();
+    if level.is_added() {
+        *last = None;
+    }
+    let before = last.clone();
+    if before.as_ref() == Some(&out) {
+        return;
+    }
+    let is_out = |i: u32, range: fn(&dhcook::format::LevelRange) -> (u32, u32), of: &[bool]| scene.levels.iter().zip(of).any(|(l, o)| *o && i >= range(l).0 && i < range(l).1);
+    for mut em in &mut emitters {
+        if em.index != u32::MAX {
+            let o = is_out(em.index, |l| l.particles, &out);
+            if em.out != o {
+                em.out = o;
+            }
+        }
+    }
+    for (l, mut vis) in &mut lights {
+        let now = is_out(l.0, |l| l.lights, &out);
+        if before.as_ref().map(|b| is_out(l.0, |l| l.lights, b)).unwrap_or(false) != now {
+            *vis = if now { Visibility::Hidden } else { Visibility::Inherited };
+        }
+    }
+    *last = Some(out);
+}
+
 fn simulate(
     time: Res<Time>,
     data: Option<Res<ParticleData>>,
@@ -1103,7 +1344,7 @@ fn simulate(
     mut meshes: ResMut<Assets<Mesh>>,
     mut vis: Query<&mut Visibility>,
     mut transforms: Query<&mut Transform>,
-    mut log_timer: Local<f32>,
+    (mut log_timer, mut cost): (Local<f32>, Local<(f32, f32)>),
     mut lens_done: ResMut<LensDone>,
     rain: Res<crate::rain::Rain>,
     lens_fov: Res<LensFov>,
@@ -1122,6 +1363,7 @@ fn simulate(
         c.cast_ray_and_get_normal(from, dir, len, true, world).map(|(_, hit)| (hit.point, hit.normal))
     };
     let lens_k = lens_fov.0;
+    let begun = std::time::Instant::now();
     let (Some(data), Some(assets), Ok(cam)) = (data, assets, cam.single()) else { return };
     // (`DH_PFX_SLOW=<factor>`: effects in slow motion, to see the briefest)
     let slow = *SLOW.get_or_init(|| std::env::var("DH_PFX_SLOW").ok().and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0).unwrap_or(1.0));
@@ -1168,7 +1410,8 @@ fn simulate(
         rows.sort_by(|a, b| b.0.cmp(&a.0));
         let total: usize = rows.iter().map(|r| r.0).sum();
         let pooled: usize = rows.iter().map(|r| r.1).sum();
-        info!("pfx stats: {total} particles, {pooled} mesh instances; top {:?}", &rows[..rows.len().min(8)]);
+        info!("pfx stats: {total} particles, {pooled} mesh instances, {:.2} ms a frame; top {:?}", cost.1 / cost.0.max(1.0), &rows[..rows.len().min(8)]);
+        *cost = (0.0, 0.0);
     }
     if std::env::var("DH_PFX_STATS").is_ok() && *log_timer <= 0.0 {
         *log_timer = 2.0;
@@ -1245,6 +1488,26 @@ fn simulate(
                 Err(_) => em.life = Some(0.0),
             }
         }
+        // (moved by a matinee, or with what a script moves: its local-space particles go along,
+        // and it is drawn from where it is)
+        if em.follow.is_none() && em.lens.is_none() && em.xf != em.seen {
+            if let Some(sys) = data.scene.particle_systems.get(em.system as usize) {
+                let delta = em.xf * em.seen.inverse();
+                for (def, st) in sys.emitters.iter().zip(em.emitters.iter_mut()) {
+                    if flag(&def.required, "bUseLocalSpace", false) {
+                        for p in &mut st.particles {
+                            p.pos = delta.transform_point3(p.pos);
+                            p.vel = delta.transform_vector3(p.vel);
+                            p.vel_base = delta.transform_vector3(p.vel_base);
+                        }
+                    }
+                    if let Ok(mut t) = transforms.get_mut(st.entity) {
+                        t.translation = em.xf.w_axis.truncate();
+                    }
+                }
+            }
+        }
+        em.seen = em.xf;
         if let Some(life) = em.life.as_mut() {
             *life -= dt;
             if *life <= 0.0 {
@@ -1286,7 +1549,29 @@ fn simulate(
             }
         }
         let pos = em.xf.transform_point3(Vec3::ZERO);
-        let near = em.active && pos.distance_squared(eye) < em.range * em.range;
+        let dist = pos.distance(eye);
+        // (set off by the scripts: from its start, after its wait; put out: what it has made lives
+        // on, but for the emitters whose own goes with them, `bKillOnDeactivate`)
+        if em.active != em.was {
+            em.was = em.active;
+            if em.active {
+                em.hold = held(sys);
+                em.emitters.iter_mut().for_each(|st| st.restart());
+                if !em.awake {
+                    em.awake = true;
+                    warm_up(sys, em, em.warmup);
+                }
+            } else {
+                for (def, st) in sys.emitters.iter().zip(em.emitters.iter_mut()) {
+                    if flag(&def.required, "bKillOnDeactivate", false) {
+                        st.particles.clear();
+                    }
+                    st.particles.retain(|p| p.life.is_finite());
+                }
+            }
+        }
+        let dying = !em.active && em.awake && em.index != u32::MAX && em.emitters.iter().any(|st| !st.particles.is_empty());
+        let near = (em.active || dying) && !em.hidden && !em.out && dist < em.range;
         if !near {
             // (a gameplay effect isn't put to sleep and warmed up again: it plays from its start,
             // as a marker spawned before its carrier's place is known must)
@@ -1297,8 +1582,7 @@ fn simulate(
                 em.awake = false;
                 for st in &mut em.emitters {
                     st.particles.clear();
-                    st.time = 0.0;
-                    st.loops = 0;
+                    st.restart();
                     if let Ok(mut v) = vis.get_mut(st.entity) {
                         *v = Visibility::Hidden;
                     }
@@ -1311,8 +1595,23 @@ fn simulate(
             }
             continue;
         }
+        // (behind the view nothing moves, as UE3 leaves what isn't drawn; what the scripts listen
+        // to goes on)
+        let placed = em.index != u32::MAX;
+        if placed && em.awake && !rain_box && dist > 20.0 && (pos - eye).dot(cam.forward().as_vec3()) < -12.0 && sys.emitters.iter().all(|e| e.events.is_empty()) {
+            continue;
+        }
+        em.owed += dt * em.pace;
+        if placed && em.awake && dist > FAR && em.owed < 1.0 / 30.0 {
+            continue;
+        }
+        let dt = std::mem::take(&mut em.owed).min(0.1);
+        if em.hold > 0.0 {
+            em.hold -= dt;
+            continue;
+        }
         let (xf, scale) = (em.xf, em.scale);
-        let halt = em.lens.as_ref().is_some_and(|l| l.stopping);
+        let halt = em.lens.as_ref().is_some_and(|l| l.stopping) || dying;
         let rain_box = rain_box && em.index != u32::MAX;
         let mut impacts: Vec<Vec3> = Vec::new();
         // the emitter's own velocity (what it rides on), for `VelocityInheritParent`
@@ -1324,13 +1623,10 @@ fn simulate(
         let mut sys_events: Vec<PfxEvent> = Vec::new();
         if !em.awake {
             em.awake = true;
-            // start in the steady state
+            // start in the steady state (one that ends by itself: from its start)
+            let secs = if natural_secs(sys, 0.0).is_none() { em.warmup.max(WARMUP) } else { em.warmup };
             for (def, st) in sys.emitters.iter().zip(em.emitters.iter_mut()) {
-                let mut t = 0.0;
-                while t < WARMUP {
-                    step(def, st, &xf, scale, 0.1, false, None, &quiet, &mut Vec::new());
-                    t += 0.1;
-                }
+                warm_step(def, st, &xf, scale, secs, &quiet);
             }
         }
         // particles of the system's emitters by name, for those spawning at them
@@ -1493,8 +1789,9 @@ fn simulate(
             let mut colors = Vec::with_capacity(n * 4);
             let mut tangents = Vec::with_capacity(n * 4);
             let mut indices = Vec::with_capacity(n * 6);
-            // back to front
-            let mut order: Vec<usize> = (0..n).collect();
+            // back to front (`MaxDrawCount`: the first so many alone)
+            let most = if flag(req, "bUseMaxDrawCount", true) { value(req, "MaxDrawCount", 500.0).max(0.0) as usize } else { n };
+            let mut order: Vec<usize> = (0..n.min(most)).collect();
             order.sort_by(|&a, &b| st.particles[b].pos.distance_squared(eye).total_cmp(&st.particles[a].pos.distance_squared(eye)));
             let noise = beam_noise(def);
             // a flipbook over the particle's life (`ParticleModuleSubUV`), decals lying on what
@@ -1661,4 +1958,6 @@ fn simulate(
             }
         }
     }
+    cost.0 += 1.0;
+    cost.1 += begun.elapsed().as_secs_f32() * 1000.0;
 }

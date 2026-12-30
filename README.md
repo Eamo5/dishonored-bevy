@@ -2963,6 +2963,35 @@ fields no longer show their stand-in "WW" behind the title.
 - **Effects**: the original Cascade particle systems, placed in the levels and spawned by
   gameplay (explosions, immolation, springrazor shrapnel, Shadow Kill ash, muzzle flashes),
   drawn with their translated shaders.
+  - The levels' play as far off as the level draws them (`CachedMaxDrawDistance`, which holds the cull
+    distance volumes'; half of the 7,800 have none): the chimneys' smoke over the rooftops, the fires
+    and mist down the river, the fireworks over the Boyles' party. Before, all of them ended 45 m from
+    Corvo. Past that they move 30 times a second, and behind the view not at all.
+  - An emitter's time is in seconds into its loop, as UE3's `EmitterTime`: the curves its rate, sizes
+    and speeds follow (a severed limb's blood failing over 2.5 s, a muzzle's smoke thinning over 2) run
+    their length. Before, a loop's share told, so every curve longer than a second stopped short in its
+    first part and every shorter loop's ran on past its end.
+  - Each loop waits first (`EmitterDelay`; the first alone with `bDelayFirstLoopOnly`), its wait and
+    length drawn from their ranges (`bEmitterDelayUseRange`, `bEmitterDurationUseRange`), afresh for
+    each with `bDurationRecalcEachLoop`: gusts, drips and sparks come now and then. Before, the first
+    wait was the only one, and the drips came without a pause. A system may wait whole (`Delay`,
+    `DelayLow`), a burst throw fewer (`CountLow`), an effect run slower (`CustomTimeDilation`).
+  - One set off by the scripts plays from its start, one far along by the level (`WarmupTime`, up to
+    20 s) starts so. Before, both were 2 s along: a puff, a blast or a splash the scripts set off was
+    over before it showed. One put out lets what it has made live on, but for those told to take it with
+    them (`bKillOnDeactivate`). Before, smoke and fire were gone in a frame.
+    Told "Turn On" again, or by each key of a scene's toggle track, one plays afresh: a smoker's every
+    puff, not the first alone.
+  - What rides on something the scenes move goes with it (`Emitter`'s `Base`: 279 of them: the boats'
+    wakes and spray, the trains' sparks, the drawbridge's dust, the gulls about the menu's whaler), as
+    do those the scenes move themselves. Before, they stayed where the level put them; and one carried
+    (a cigarette's smoke) was drawn from there too, its particles as far off as it had been carried.
+  - Spray thrown from a half sphere or a cylinder (`Positive_Z`, `Negative_Z`..., `HeightAxis`,
+    `SurfaceOnly`, `RadialVelocity`) keeps to its side; what may strike something does only after its
+    time (`DelayAmount`), slows its spin (`DampingFactorRotation`) and may count the floors alone
+    (`bOnlyVerticalNormalsDecrementCount`).
+  - The scripts hide and show them (`SeqAct_ToggleHidden`), and a sublevel's effects and lights come
+    and go with it. Before, every variant's burned at once: four laboratories' lamps in the endings.
 - **Dialogue**: the original dialogue trees (the one-shot dialogue actors' and each
   character's, through its voice): Kismet inputs, the player approaching, lingering or
   talking to a character (their name over the HUD's "[F] Talk", `m_InteractionTexts[29]`; any

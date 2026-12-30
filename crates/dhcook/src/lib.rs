@@ -661,6 +661,7 @@ pub fn cook_map(assets: &Assets, map: &str, root: &Path, opts: CookOptions, prog
     for (i, p) in levels.iter().enumerate() {
         progress(0.05 + 0.35 * i as f32 / n as f32, &format!("Reading level {}", p.name));
         let before = (c.scene.instances.len() as u32, c.scene.spawners.len() as u32, c.scene.pickups.len() as u32, c.scene.volumes.len() as u32, c.scene.traps.len() as u32);
+        let (fx, lights) = (c.scene.particles.len() as u32, c.scene.lights.len() as u32);
         if let Err(e) = c.process_level(p) {
             log::warn!("level {} failed: {e:#}", p.name);
         }
@@ -673,6 +674,8 @@ pub fn cook_map(assets: &Assets, map: &str, root: &Path, opts: CookOptions, prog
             ops: (0, 0),
             volumes: (before.3, c.scene.volumes.len() as u32),
             traps: (before.4, c.scene.traps.len() as u32),
+            particles: (fx, c.scene.particles.len() as u32),
+            lights: (lights, c.scene.lights.len() as u32),
         });
     }
     // Daud's summoned assassins on his stories' maps
@@ -725,11 +728,18 @@ pub fn cook_map(assets: &Assets, map: &str, root: &Path, opts: CookOptions, prog
         }
         c.scene.security[wall].spark_particles = parts;
     }
-    // what rides on another actor moves with it
-    for (rider, base) in std::mem::take(&mut c.actor_base) {
-        let Some(insts) = c.actor_refs.get(&rider).map(|r| r.instances.clone()).filter(|i| !i.is_empty()) else { continue };
-        if let Some(b) = c.actor_refs.get_mut(&base) {
-            b.riders.extend(insts);
+    // what rides on another actor moves with it, and with what that rides on
+    let bases = std::mem::take(&mut c.actor_base);
+    for (rider, base) in &bases {
+        let Some((insts, fx)) = c.actor_refs.get(rider).map(|r| (r.instances.clone(), r.particles.clone())).filter(|(i, p)| !i.is_empty() || !p.is_empty()) else { continue };
+        let mut on = Some(base);
+        for _ in 0..8 {
+            let Some(b) = on else { break };
+            if let Some(b) = c.actor_refs.get_mut(b) {
+                b.riders.extend(&insts);
+                b.fx_riders.extend(&fx);
+            }
+            on = bases.get(b);
         }
     }
     c.scene.kismet = kismet::cook(&levels, &c.actor_refs);
@@ -8184,11 +8194,13 @@ impl<'a> Cooker<'a> {
         let Some(template) = cch.obj(self.assets, "Template") else { return Ok(()) };
         let Some(system) = self.particle_system(&template) else { return Ok(()) };
         let ach = self.chain(actor);
-        let active = cch.bool("bAutoActivate").unwrap_or(true) && !ach.bool("bHidden").unwrap_or(false) && !cch.bool("HiddenGame").unwrap_or(false);
-        let max_draw = cch.float("MaxDrawDistance").unwrap_or(0.0) * UNIT;
+        let active = cch.bool("bAutoActivate").unwrap_or(true);
+        let hidden = ach.bool("bHidden").unwrap_or(false) || cch.bool("HiddenGame").unwrap_or(false);
+        // (`CachedMaxDrawDistance`: its own and the cull distance volumes' it lies in)
+        let max_draw = cch.float("CachedMaxDrawDistance").filter(|d| *d > 0.0).or(cch.float("MaxDrawDistance")).unwrap_or(0.0) * UNIT;
         let index = self.scene.particles.len() as u32;
         self.actor_ref(actor).particles.push(index);
-        self.scene.particles.push(ParticleInstance { system, transform: ue_to_bevy(ue_world).to_cols_array(), active, max_draw, rank: sort_rank(&cch) });
+        self.scene.particles.push(ParticleInstance { system, transform: ue_to_bevy(ue_world).to_cols_array(), active, max_draw, rank: sort_rank(&cch), warmup: cch.float("WarmupTime"), pace: cch.float("CustomTimeDilation").unwrap_or(1.0), hidden });
         Ok(())
     }
 
@@ -8208,8 +8220,11 @@ impl<'a> Cooker<'a> {
 
     fn cook_particle_system(&mut self, ps: &Obj) -> Result<Option<u32>> {
         let props = ps.props()?;
-        let rank = sort_rank(&self.chain(ps)).unwrap_or(crate::format::RANK_ABOVE_WATER);
-        let mut def = ParticleSystemDef { name: ps.path(), emitters: Vec::new(), rank };
+        let pch = self.chain(ps);
+        let rank = sort_rank(&pch).unwrap_or(crate::format::RANK_ABOVE_WATER);
+        let wait = pch.float("Delay").unwrap_or(0.0);
+        let least = if pch.bool("bUseDelayRange").unwrap_or(false) { pch.float("DelayLow").unwrap_or(0.0) } else { wait };
+        let mut def = ParticleSystemDef { name: ps.path(), emitters: Vec::new(), rank, warmup: pch.float("WarmupTime").unwrap_or(0.0), delay: [least, wait] };
         for e in object_array(&ps.pkg, &props, "Emitters") {
             let Some(em) = self.assets.resolve(&ps.pkg, e) else { continue };
             if !em.class().contains("Emitter") {
@@ -8239,11 +8254,14 @@ impl<'a> Cooker<'a> {
                 if let Ok(sp) = sp_obj.props() {
                     if let Some((c, off, sz)) = sp.array("BurstList") {
                         for b in parse_struct_array(&sp_obj.pkg, off, sz, c).unwrap_or_default() {
-                            let count = match b.get("Count") {
-                                Some(Value::Int(i)) => *i,
-                                _ => 0,
+                            let int = |k: &str| match b.get(k) {
+                                Some(Value::Int(i)) => Some(*i),
+                                _ => None,
                             };
-                            emitter.bursts.push((b.float("Time").unwrap_or(0.0), count.max(0) as u32));
+                            let count = int("Count").unwrap_or(0).max(0);
+                            // (none below zero: always `Count`)
+                            let low = int("CountLow").filter(|l| *l >= 0).unwrap_or(count);
+                            emitter.bursts.push((b.float("Time").unwrap_or(0.0), low.min(count) as u32, low.max(count) as u32));
                         }
                     }
                 }

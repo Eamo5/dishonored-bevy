@@ -314,6 +314,12 @@ pub struct ParticleSystemDef {
     /// where it is drawn among what is translucent (`DisTranslucencySortPriority`): `RANK_*`
     #[serde(default = "above_water")]
     pub rank: i8,
+    /// already this far along as it starts (`WarmupTime`, s)
+    #[serde(default)]
+    pub warmup: f32,
+    /// how long it waits once set off (`Delay`, from `DelayLow` with `bUseDelayRange`, s)
+    #[serde(default)]
+    pub delay: [f32; 2],
 }
 
 /// The orders translucent things are drawn in (`EDisTranslucencySortPriority`), by their place
@@ -390,8 +396,8 @@ pub struct EmitterDef {
     pub mesh_rotation: Option<[f32; 4]>,
     pub required: ModuleDef,
     pub spawn: ModuleDef,
-    /// (time, count) bursts
-    pub bursts: Vec<(f32, u32)>,
+    /// bursts: when (s into the loop), the fewest and the most
+    pub bursts: Vec<(f32, u32, u32)>,
     pub modules: Vec<ModuleDef>,
     /// the events it sends the level scripts (`ParticleModuleEventGenerator`: 0 a particle
     /// spawned, 1 one died, 2 one hit something) by name (`SeqEvent_ParticleEvent`'s outputs)
@@ -410,6 +416,15 @@ pub struct ParticleInstance {
     /// its own place in the drawing order, else its system's (`ParticleSystemDef::rank`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<i8>,
+    /// its own warmup, else its system's
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmup: Option<f32>,
+    /// how fast its time runs (`CustomTimeDilation`)
+    #[serde(default = "one")]
+    pub pace: f32,
+    /// not to be seen till the scripts show it (`bHidden`, `HiddenGame`)
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 /// Arkane post-process parameters (defaults from `Default__WorldInfo`).
@@ -527,6 +542,11 @@ pub struct LevelRange {
     /// its tripwires and launchers (`scene.traps`)
     #[serde(default)]
     pub traps: (u32, u32),
+    /// its placed particle systems (`scene.particles`) and lights
+    #[serde(default)]
+    pub particles: (u32, u32),
+    #[serde(default)]
+    pub lights: (u32, u32),
 }
 
 /// Kismet sequence graphs: ops (events, actions, conditions, sub-sequences) and variables,
@@ -1244,6 +1264,9 @@ pub struct KActor {
     /// the instances of actors attached to it (`Base`), which move with it: a gate's crusher
     #[serde(default)]
     pub riders: Vec<u32>,
+    /// ... and the particle systems (`scene.particles`): a boat's wake
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fx_riders: Vec<u32>,
     /// a usable object that starts locked (its own `m_bLocked`: the Golden Cat's VIP door)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<ActorLock>,
