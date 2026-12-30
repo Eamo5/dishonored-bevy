@@ -66,6 +66,11 @@ pub struct GraphPass;
 const REFERENCE: Vec2 = Vec2::new(1280.0, 720.0);
 /// `ArkPpNodeBlur_0`'s `m_MotionBlurConfig.m_LengthStrength`
 const LENGTH_STRENGTH: f32 = 1.0;
+/// Its `m_PassCount` (the class's default): each pass blurs the one before's image in steps a
+/// quarter as long, filling in between its four samples; the field's offset is the first's alone
+/// (0x00921990).
+const BLUR_PASSES: usize = 2;
+const PASS_STEP: f32 = 0.25;
 /// The vector fields' target (`"1/4RES 64bits"`: the scene colour's float format)
 const VECTOR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// `ue3prog::build_post`'s parameter slots, textures and node inputs
@@ -112,7 +117,12 @@ impl GraphShaders {
                 let lib = crate::ue3mat::library()?;
                 let m = lib.maps.get(map as usize)?;
                 let code = lib.code.get(&m.shader("FLocalVertexFactory", "TPpMaterialPixelShader<FPpMaterialLinearSpaceMeshPolicy>")?)?;
-                match dhcook::ue3prog::build_post(m, code) {
+                let built = dhcook::ue3prog::build_post(m, code);
+                if let (Ok(p), true) = (&built, std::env::var("DH_UE3_DUMP").is_ok()) {
+                    let _ = std::fs::write(std::env::temp_dir().join(format!("ue3_post_{map}.wgsl")), &p.wgsl);
+                    info!("post-process material {map}: {}", m.name);
+                }
+                match built {
                     Ok(p) => Some(shaders.add(Shader::from_wgsl(p.wgsl, format!("ue3/post_{map}.wgsl")))),
                     Err(e) => {
                         warn!("post-process material {}: {e:#}", m.name);
@@ -128,7 +138,12 @@ impl GraphShaders {
             .get_or_insert_with(|| {
                 let lib = crate::ue3mat::library()?;
                 let code = lib.globals.get("FArkPpMotionBlur2PixelShader")?;
-                match dhcook::ue3prog::build_global(code) {
+                let built = dhcook::ue3prog::build_global(code);
+                if let (Ok((wgsl, samplers, consts)), true) = (&built, std::env::var("DH_UE3_DUMP").is_ok()) {
+                    let _ = std::fs::write(std::env::temp_dir().join("ue3_post_blur.wgsl"), wgsl);
+                    info!("motion blur: samplers {samplers:?} constants {consts:?}");
+                }
+                match built {
                     Ok((wgsl, _, _)) => Some(shaders.add(Shader::from_wgsl(wgsl, "ue3/post_motion_blur.wgsl"))),
                     Err(e) => {
                         warn!("motion blur shader: {e:#}");
@@ -171,6 +186,19 @@ struct Timelines {
     /// frame
     mask_on: Option<f32>,
     mask_asked: bool,
+    /// how far the optics' lens has come in (0..1)
+    lens: f32,
+}
+
+/// Seconds the optics' lens comes in and goes out over (0x00BEE930), and its blur: what it
+/// settles at, and the swing it settles from.
+const LENS_TIME: f32 = 0.5;
+const LENS_BLUR: f32 = 130.0;
+const LENS_SWING: f32 = 190.0;
+
+/// The lens's blur as it comes in: a swing of a turn and a bit, ending at `LENS_BLUR`.
+fn lens_blur(k: f32) -> f32 {
+    LENS_SWING * k * ((std::f32::consts::TAU + (LENS_BLUR / LENS_SWING).asin()) * k).sin()
 }
 
 /// A time-varying material's parameters at `t` seconds, and whether it is still playing.
@@ -231,6 +259,9 @@ fn stage(assets: &GameAssets, shaders: &mut GraphShaders, shader_assets: &mut As
                 params[i] = *v;
             }
         }
+    }
+    if std::env::var("DH_UE3_DUMP").is_ok() {
+        debug!("post-process stage {name} (map {}): {:?} textures {:?}", m.map, m.param_names.iter().zip(&params).collect::<Vec<_>>(), m.textures.iter().flatten().map(|h| h.path().map(|p| p.to_string())).collect::<Vec<_>>());
     }
     Some(GraphStage { shader, params, textures: m.textures.clone() })
 }
@@ -408,8 +439,10 @@ fn update_graph(
         nodes.push("PlagueVectors");
     }
     // the mask's optics (`ZoomLensSwitch`): the lens's ring blurred and bent, then its frame
-    // (`ZoomLensCompose`), as the zoom comes in
-    let lens = ((zoom.factor - 1.0) / 1.0).clamp(0.0, 1.0);
+    // (`ZoomLensCompose`), on a clock of its own, whatever the magnification has come to
+    let step = time.delta_secs() / LENS_TIME;
+    tl.lens = (tl.lens + if zoom.level > 0 { step } else { -step }).clamp(0.0, 1.0);
+    let lens = tl.lens;
     let mut post_stages = Vec::new();
     // a searchlight in the eyes (`TEST_PPG_Blinded_INST`, its node's white-out grading)
     if blinding.0 > 0.01 {
@@ -432,10 +465,11 @@ fn update_graph(
         stages.extend(s("lens_vectors", &[("EffectStrength", strength)]));
         nodes.push("LensVectors");
         post_stages.extend(s("lens_compose", &[("MaskOpacity", Vec4::splat(frame))]));
-    } else if lens > 0.01 {
-        stages.extend(s("lens_vectors", &[("EffectStrength", Vec4::new(130.0 * lens, 1.0, 0.38, 0.55))]));
+    } else if lens > 0.0 {
+        let radii = (data.pawn("m_fZoomLensEffectMinRadius", 0.38), data.pawn("m_fZoomLensEffectMaxRadius", 0.55));
+        stages.extend(s("lens_vectors", &[("EffectStrength", Vec4::new(lens_blur(lens), lens, radii.0, radii.1))]));
         nodes.push("LensVectors");
-        post_stages.extend(s("lens_compose", &[("MaskOpacity", Vec4::splat(0.5 * lens))]));
+        post_stages.extend(s("lens_compose", &[("MaskOpacity", Vec4::splat(lens))]));
     }
     let mut ko = None;
     if tl.ko > 0.0 {
@@ -775,21 +809,25 @@ fn draw_field(
     }
     // the image along it
     let field = &targets[(graph.stages.len() - 1) % 2].default_view;
-    let mut c = [Vec4::ZERO; 16];
-    c[0] = graph.scales;
-    let mut uniform = UniformBuffer::from(GlobalUniform { c });
-    uniform.write_buffer(device, queue);
-    let Some(binding) = uniform.binding() else { return };
-    let post = target.post_process_write();
-    let entries = [
-        BindGroupEntry { binding: 0, resource: binding },
-        BindGroupEntry { binding: 1, resource: BindingResource::Sampler(&pipelines.clamp) },
-        BindGroupEntry { binding: 2, resource: BindingResource::TextureView(post.source) },
-        BindGroupEntry { binding: 3, resource: BindingResource::Sampler(&pipelines.clamp) },
-        BindGroupEntry { binding: 4, resource: BindingResource::TextureView(field) },
-    ];
-    let bg = device.create_bind_group("ppg_motion_blur", &pipeline_cache.get_bind_group_layout(&pipelines.blur_layout), &entries);
-    full_screen(ctx, "ppg motion blur", post.destination, blur_pipeline, &bg);
+    for pass in 0..BLUR_PASSES {
+        let step = PASS_STEP.powi(pass as i32);
+        let offset = if pass == 0 { 1.0 } else { 0.0 };
+        let mut c = [Vec4::ZERO; 16];
+        c[0] = graph.scales * Vec4::new(step, step, offset, offset);
+        let mut uniform = UniformBuffer::from(GlobalUniform { c });
+        uniform.write_buffer(device, queue);
+        let Some(binding) = uniform.binding() else { return };
+        let post = target.post_process_write();
+        let entries = [
+            BindGroupEntry { binding: 0, resource: binding },
+            BindGroupEntry { binding: 1, resource: BindingResource::Sampler(&pipelines.clamp) },
+            BindGroupEntry { binding: 2, resource: BindingResource::TextureView(post.source) },
+            BindGroupEntry { binding: 3, resource: BindingResource::Sampler(&pipelines.clamp) },
+            BindGroupEntry { binding: 4, resource: BindingResource::TextureView(field) },
+        ];
+        let bg = device.create_bind_group("ppg_motion_blur", &pipeline_cache.get_bind_group_layout(&pipelines.blur_layout), &entries);
+        full_screen(ctx, "ppg motion blur", post.destination, blur_pipeline, &bg);
+    }
     // knocked out: this frame with the last one (`BlendLastFrame`), then this one kept
     // (`BackupLastFrame`)
     let Some((combine, backup)) = graph.ko.as_ref() else { return };

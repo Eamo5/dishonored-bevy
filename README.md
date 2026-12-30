@@ -194,7 +194,10 @@ are in the settings file, `pad_binding_set` 0-3):
   translated at load (`ue3prog::build_post`), drawn in turn into a quarter-resolution float
   field the way the graph's switches chain them, then the original motion blur
   (`FArkPpMotionBlur2PixelShader`, `ue3prog::build_global`) shifts the image by the field's
-  offset and smears it along its vectors. Bend Time warms up into a radial zoom and noisy
+  offset and smears it along its vectors, in the blur node's two passes (`m_PassCount`), the second
+  over the first's image in steps a quarter as long and without the offset (0x00921990): sixteen
+  samples along each vector. Before, only the first was drawn, and its four showed as separate
+  copies of the image. Bend Time warms up into a radial zoom and noisy
   edges with its node's grading (post desaturation 0.95) over `Twk_BendTime`'s post effect
   warm-up and cool-down; Blink's aim bulges the lens with `Twk_Blink`'s warm-up wobble, the
   move zooms (`m_fMoveBlurMaxStrength`) and the arrival wobbles away
@@ -3036,8 +3039,12 @@ fields no longer show their stand-in "WW" behind the title.
   first optics upgrade, as the post-process graph's zoom lens draws it: `PPG_LensVectors` blurs
   and bends the lens's outer ring into the motion blur's field, `PPG_LensCompose` darkens the
   frame by `AltScreen_Effects.SpyGlass_Lens_01_m` (`MaskOpacity`), and the node's grading
-  (neutral colour balance) comes in with the magnification; the second
-  adds a stronger lens ([Use] while zoomed) and a distance read-out (`SpyglassDistance`).
+  (neutral colour balance) comes in with it. The lens opens and closes over half a second on a clock
+  of its own, turning back from where it is (0x00BEE930): its bend and its frame grow with it, the
+  frame to full black, while the blur swings (190 at its widest) and settles at 130, between the
+  pawn's `m_fZoomLensEffectMinRadius` and `MaxRadius`. Before, it followed the magnification, bent
+  fully from the start, and its frame stopped half dark, the room showing in the corners. The second
+  upgrade adds a stronger lens ([Use] while zoomed) and a distance read-out (`SpyglassDistance`).
   The lenses narrow the view to their own fields of view, whatever the options' field of view: the
   first to the empty hand's `m_fZoomFOV` (30 degrees), the second to the second upgrade's
   `ZoomLevel2` (10, read as its field of view: our reading); before, they magnified a fixed 2 and 4
