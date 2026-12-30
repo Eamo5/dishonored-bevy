@@ -5189,7 +5189,19 @@ impl Vm {
                 // that kills him if Corvo hurts him, died at the dock and the mission stalled)
                 let by_player = self.read(op, "Instigator").iter().any(|v| matches!(v, Val::Player));
                 let class = self.ps(op, "DamageType").map(|d| d.rsplit('.').next().unwrap_or("").to_string()).unwrap_or_else(|| "DamageType".into());
+                // (round its instigator, `bRadial`: none past its `Radius`, and with `bFalloff` less the
+                // further off, evenly, our reading)
+                let round = (self.pb(op, "bRadial") == Some(true))
+                    .then(|| Some((self.read(op, "Instigator").iter().find_map(|v| self.position_of(v))?, self.pf(op, "Radius").filter(|r| *r > 0.0)? / 100.0)))
+                    .flatten();
+                let falloff = self.pb(op, "bFalloff") == Some(true);
                 for t in self.read(op, "Target") {
+                    let off = round.and_then(|(at, radius)| Some(self.position_of(&t)?.distance(at) / radius));
+                    let amount = match off {
+                        Some(k) if k >= 1.0 => continue,
+                        Some(k) if falloff => amount * (1.0 - k),
+                        _ => amount,
+                    };
                     if let Val::Actor(a) = &t {
                         if let Some(s) = g.actors.get(*a as usize).and_then(|ka| ka.spawner).filter(|_| !heal && !sleep) {
                             // (the dead take none, as UE3's `Pawn.TakeDamage`: Billie Lurk's
