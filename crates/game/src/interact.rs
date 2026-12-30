@@ -668,6 +668,47 @@ fn pickup_bounds(entities: &[Entity], bounds: &Query<(&bevy::camera::primitives:
     out
 }
 
+/// How far Corvo can use what he looks at (`Twk_Pawn_PlayerInput`'s `m_fUsableObjectDist`, 300 uu),
+/// and how far beside it he may look (`m_fUsableObjectExtentBroad`, 10 uu).
+pub const USE_REACH: f32 = 3.0;
+pub const USE_WIDE: f32 = 0.1;
+
+/// Where a ray from `from` along `dir` (unit) enters any of an entity's meshes' boxes, turned as
+/// they are, `pad` wider all round.
+fn ray_meshes(from: Vec3, dir: Vec3, e: Entity, pad: f32, bounds: &Query<(&bevy::camera::primitives::Aabb, &GlobalTransform)>, kids: &Query<&Children>) -> Option<f32> {
+    std::iter::once(e)
+        .chain(kids.iter_descendants(e))
+        .filter_map(|e| bounds.get(e).ok())
+        .filter_map(|(b, gt)| {
+            let back = gt.affine().inverse();
+            let (c, h) = (Vec3::from(b.center), Vec3::from(b.half_extents) + Vec3::splat(pad));
+            // (the boxes aren't scaled: a distance in them is one in the world)
+            ray_box(back.transform_point3(from), back.transform_vector3(dir), c - h, c + h)
+        })
+        .min_by(f32::total_cmp)
+}
+
+/// Where a ray enters an upright cylinder (a character).
+fn ray_column(from: Vec3, dir: Vec3, at: Vec3, radius: f32, half: f32) -> Option<f32> {
+    let (o, d) = ((from - at).xz(), dir.xz());
+    let (a, b, c) = (d.length_squared(), o.dot(d), o.length_squared() - radius * radius);
+    let t = if c <= 0.0 {
+        0.0
+    } else {
+        let disc = b * b - a * c;
+        if a < 1e-6 || disc < 0.0 || b > 0.0 {
+            return None;
+        }
+        (-b - disc.sqrt()) / a
+    };
+    ((from + dir * t).y - at.y).abs().le(&half).then_some(t)
+}
+
+/// How far a point lies beside where Corvo looks.
+pub fn beside(to: Vec3, fwd: Vec3) -> f32 {
+    if to.dot(fwd) <= 0.0 { f32::MAX } else { to.cross(fwd).length() }
+}
+
 /// Where a ray from `from` along `dir` (unit) enters a box (0 from inside), if it does.
 fn ray_box(from: Vec3, dir: Vec3, lo: Vec3, hi: Vec3) -> Option<f32> {
     let inv = dir.recip();
@@ -747,7 +788,7 @@ fn find_focus(
         }
         let to = t.translation - eye;
         let d = to.length();
-        if d > 2.4 + 0.5 {
+        if d > USE_REACH + 0.5 {
             continue;
         }
         // in someone's pocket: from behind and unseen, or from the body
@@ -756,7 +797,7 @@ fn find_focus(
         }
         let score = if pocket.is_some() {
             let c = to.normalize_or_zero().dot(fwd);
-            if c < 0.82 || d > 2.4 {
+            if c < 0.82 || d > USE_REACH {
                 continue;
             }
             d * (2.0 - c) - 0.3
@@ -773,7 +814,7 @@ fn find_focus(
                     let size = (hi - lo).max_element();
                     let pad = (0.12 - size * 0.25).clamp(0.06, 0.12);
                     let Some(hit) = ray_box(eye, fwd, lo - Vec3::splat(pad), hi + Vec3::splat(pad)) else { continue };
-                    if hit > 2.4 || blocked(fwd * hit.max(0.36)) {
+                    if hit > USE_REACH || blocked(fwd * hit.max(0.36)) {
                         continue;
                     }
                     if std::env::var_os("DH_FOCUS_LOG").is_some() {
@@ -784,7 +825,7 @@ fn find_focus(
                 None => {
                     // (no meshes: its place, nearly dead ahead)
                     let c = to.normalize_or_zero().dot(fwd);
-                    if c < 0.97 || d > 2.4 || blocked(to) {
+                    if c < 0.97 || d > USE_REACH || blocked(to) {
                         continue;
                     }
                     d * (2.0 - c) - 0.3
@@ -805,7 +846,7 @@ fn find_focus(
         let to = t.translation - eye;
         let d = to.length();
         let c = to.normalize_or_zero().dot(fwd);
-        if d > 2.4 || c < 0.82 || !p.reachable(&owners, eye) {
+        if d > USE_REACH || c < 0.82 || !p.reachable(&owners, eye) {
             continue;
         }
         // (before what is in his pockets: it's what Daud came for)
@@ -819,16 +860,13 @@ fn find_focus(
         if door.broken {
             continue;
         }
-        let to = gt.translation() + Vec3::Y * 1.0 - eye;
-        let d = to.length();
-        if d > 2.6 {
+        if (gt.translation() - eye).length() > USE_REACH + 3.0 {
             continue;
         }
-        let c = to.normalize_or_zero().dot(fwd);
-        if c < 0.6 {
-            continue;
-        }
-        let score = d * (2.0 - c) + 0.3;
+        // (the crosshair on its panel, nothing before it; before, anywhere within 53 degrees of a
+        // point a metre over its foot, the wall beside it as well)
+        let Some(hit) = ray_meshes(eye, fwd, e, USE_WIDE, &bounds, &kids).filter(|h| *h <= USE_REACH && !blocked(fwd * h.max(0.36))) else { continue };
+        let score = hit + 0.3;
         if best.as_ref().map(|b| score < b.0).unwrap_or(true) {
             // the door's own words (its tweak's: "Open", "Close", "Unlock"; locked, its
             // `m_FocusLockedMessage`: "Blocked from the other side", "`k needed"), its name above
@@ -865,11 +903,11 @@ fn find_focus(
         let to = t.translation - eye;
         let d = to.length();
         // (one with a mesh: the crosshair on it, nothing before it; else its place ahead)
-        let on_mesh = bounds.and_then(|b| ray_box(eye, fwd, b.0 - Vec3::splat(0.05), b.1 + Vec3::splat(0.05))).filter(|hit| *hit <= 2.4 && !blocked(fwd * hit.max(0.36)));
+        let on_mesh = bounds.and_then(|b| ray_box(eye, fwd, b.0 - Vec3::splat(0.05), b.1 + Vec3::splat(0.05))).filter(|hit| *hit <= USE_REACH && !blocked(fwd * hit.max(0.36)));
         // (a trigger's cylinder the crosshair passes through, before what holds it: the gear in
         // Daud's open chest is taken, "Equip Gear", not the chest's lid closed on it)
         let in_cylinder = need.filter(|n| n.radius > 0.0 && bounds.is_none()).and_then(|n| {
-            let s = to.dot(fwd).clamp(0.0, 2.4);
+            let s = to.dot(fwd).clamp(0.0, USE_REACH);
             let q = eye + fwd * s - t.translation;
             let entry = s - n.radius;
             (q.xz().length() <= n.radius && q.y.abs() <= 1.0 && (entry <= 0.36 || !blocked(fwd * entry))).then_some(s)
@@ -879,14 +917,20 @@ fn find_focus(
         } else if let Some(hit) = on_mesh {
             hit + 0.1
         } else {
-            if d > 2.4 {
-                continue;
+            // (a character: the crosshair on it)
+            if let Ok((_, t)) = owners.get(e) {
+                match ray_column(eye, fwd, t.translation, 0.4 + USE_WIDE, 1.0).filter(|h| *h <= USE_REACH && !blocked(fwd * h.max(0.36))) {
+                    Some(hit) => hit + 0.1,
+                    None => continue,
+                }
+            } else {
+                // (a place: its trigger's cylinder's width beside the crosshair, or, close by, ahead)
+                let c = to.normalize_or_zero().dot(fwd);
+                if d > USE_REACH || beside(to, fwd) > 0.4 + USE_WIDE && (c < 0.8 || d > 2.0) || blocked(to) {
+                    continue;
+                }
+                d * (2.0 - c) + 0.1
             }
-            let c = to.normalize_or_zero().dot(fwd);
-            if c < 0.75 || blocked(to) {
-                continue;
-            }
-            d * (2.0 - c) + 0.1
         };
         if best.as_ref().map(|b| score < b.0).unwrap_or(true) {
             // (one of the scripts' own, locked: the door's word for it)
@@ -913,11 +957,8 @@ fn find_focus(
         }
         let to = t.translation - Vec3::Y * 0.75 - eye;
         let d = to.length();
-        if d > 2.4 {
-            continue;
-        }
         let c = to.normalize_or_zero().dot(fwd);
-        if c < 0.8 || blocked(to) {
+        if d > USE_REACH || beside(to, fwd) > 0.6 && (c < 0.8 || d > 2.0) || blocked(to) {
             continue;
         }
         let score = d * (2.0 - c) + 0.2;
@@ -1524,5 +1565,21 @@ fn break_doors(
             crate::props::break_pieces(&mut commands, &assets, b, t, &mut sfx, &mut noise, &mut fx);
         }
         info!("door {} breaks", li.actor);
+    }
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use super::*;
+
+    #[test]
+    fn the_crosshair_finds_a_character_where_he_stands() {
+        let at = Vec3::new(0.0, 1.0, -2.0);
+        let hit = ray_column(Vec3::Y * 1.6, Vec3::NEG_Z, at, 0.4, 1.0).unwrap();
+        assert!((hit - 1.6).abs() < 1e-4);
+        // (over his head, beside him, behind)
+        assert!(ray_column(Vec3::Y * 2.5, Vec3::NEG_Z, at, 0.4, 1.0).is_none());
+        assert!(ray_column(Vec3::new(0.5, 1.6, 0.0), Vec3::NEG_Z, at, 0.4, 1.0).is_none());
+        assert!(ray_column(Vec3::Y * 1.6, Vec3::Z, at, 0.4, 1.0).is_none());
     }
 }

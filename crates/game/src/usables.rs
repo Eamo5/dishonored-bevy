@@ -44,7 +44,7 @@ pub struct UsableLog {
 }
 
 /// How near Corvo uses one (m).
-const REACH: f32 = 2.0;
+const REACH: f32 = crate::interact::USE_REACH;
 
 /// A hold under way's progress, for the HUD's interaction gauge (0..1).
 #[derive(Resource, Default)]
@@ -337,7 +337,7 @@ fn usable_focus(
         let to = r.center - eye;
         // (not in a sublevel streamed out: a Hound Pits variant's)
         // (nor one the scripts turned off)
-        !r.done && r.actor.is_none_or(|a| !vm.as_ref().is_some_and(|vm| vm.usable_off(a))) && v.is_none_or(|v| v.get()) && to.length() < REACH && to.normalize_or_zero().dot(fwd) > 0.8
+        !r.done && r.actor.is_none_or(|a| !vm.as_ref().is_some_and(|vm| vm.usable_off(a))) && v.is_none_or(|v| v.get()) && to.length() < REACH && to.normalize_or_zero().dot(fwd) > 0.8 && (to.length() < 2.0 || crate::interact::beside(to, fwd) < 0.8)
     };
     // (an open box whose next move is to close, with something else in it: its doors are out of
     // the way, and what it holds is what's looked at: a security panel's circuitry)

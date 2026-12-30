@@ -772,7 +772,7 @@ pub(crate) fn prop_focus(
     // what Corvo looks at, within reach
     let Ok(ctx) = rapier.single() else { return };
     let filter = QueryFilter::default().exclude_collider(pe).groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP | GROUP_NPC));
-    let Some((hit, toi)) = ctx.cast_ray(c.translation(), c.forward().as_vec3(), 2.2, true, filter) else { return };
+    let Some((hit, toi)) = ctx.cast_ray(c.translation(), c.forward().as_vec3(), crate::interact::USE_REACH, true, filter) else { return };
     if std::env::var("DH_PROP_LOG").is_ok() && bind.just_pressed(Act::Use) {
         info!("prop focus: ray hits {hit} at {toi:.2} (strikeable {:?})", strikeables.get(hit).ok().map(|s| s.0));
     }

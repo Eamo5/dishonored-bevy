@@ -42,7 +42,7 @@ impl Plugin for TrapsPlugin {
 /// The original's gravity (1500 uu/s²), which the shots' `m_fGravityMultiplier` scales.
 pub(crate) const GRAVITY: f32 = 15.0;
 /// How near Corvo disarms a launcher (m).
-const REACH: f32 = 2.0;
+const REACH: f32 = crate::interact::USE_REACH;
 
 /// What became of the level's traps (for saves): sprung (1) or disarmed (2).
 #[derive(Resource, Default)]

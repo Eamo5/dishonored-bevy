@@ -21,7 +21,7 @@ impl Plugin for WaterPlugin {
 }
 
 /// How near Corvo uses a tap (m).
-const REACH: f32 = 1.7;
+const REACH: f32 = crate::interact::USE_REACH;
 
 #[derive(Component)]
 struct Tap {
@@ -99,7 +99,7 @@ fn tap_focus(
         .iter_mut()
         .filter(|(_, t)| {
             let to = t.translation - eye;
-            to.length() < REACH && to.normalize_or_zero().dot(fwd) > 0.85
+            to.length() < REACH && crate::interact::beside(to, fwd) < 0.4
         })
         .min_by(|a, b| a.1.translation.distance(eye).total_cmp(&b.1.translation.distance(eye)));
     let Some((mut tap, tt)) = near else { return };

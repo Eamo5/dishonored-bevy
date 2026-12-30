@@ -549,7 +549,7 @@ fn insert_tank(
     let seat = devices
         .seats
         .iter()
-        .filter(|(r, at, _)| !devices.list[*r].has_tank && at.distance(eye) < 2.4 && (*at - eye).normalize_or_zero().dot(fwd) > 0.75)
+        .filter(|(r, at, _)| !devices.list[*r].has_tank && at.distance(eye) < crate::interact::USE_REACH && (*at - eye).normalize_or_zero().dot(fwd) > 0.75)
         .min_by(|a, b| a.1.distance(eye).total_cmp(&b.1.distance(eye)))
         .copied();
     let Some((_, at, rot)) = seat else { return };

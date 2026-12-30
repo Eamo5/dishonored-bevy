@@ -1305,7 +1305,7 @@ pub(crate) fn mine_focus(
             }
             let to = t.translation - eye;
             let d = to.length();
-            if d > 2.4 || d < 0.05 || to.dot(dir) / d < 0.94 || ctx.cast_ray(eye, to / d, (d - 0.12).max(0.0), true, filter).is_some() {
+            if d > crate::interact::USE_REACH || d < 0.05 || to.dot(dir) / d < 0.94 || ctx.cast_ray(eye, to / d, (d - 0.12).max(0.0), true, filter).is_some() {
                 return None;
             }
             Some((e, kind, d))

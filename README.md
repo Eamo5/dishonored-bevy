@@ -2524,6 +2524,12 @@ fields no longer show their stand-in "WW" behind the title.
     171 of them); touch volumes leave out Corvo or his host while he possesses someone
     (`m_bIgnorePossessingPawn`, `m_bIgnorePossessedPawn`); a tutorial has the pad's own words
     (`m_TutorialMessage_Gamepad`) with one in hand.
+- **How far Corvo reaches** (`Twk_Pawn_PlayerInput`'s `m_fUsableObjectDist`, 300 uu, and
+  `m_fUsableObjectExtentBroad`, 10 uu; `interact::USE_REACH`, `USE_WIDE`): everything he uses, takes,
+  carries, talks to, disarms or drinks from answers up to 3 m from his eyes, under the crosshair or
+  10 cm beside it: a door on its panel however it stands open, a character on its body, a trigger on
+  its cylinder. Before, each had a reach of its own from 1.7 to 2.6 m, a door answered anywhere within
+  53 degrees of a point over its foot (the wall and the drawer beside it too), and people within 41.
 - **Corvo's hands put away and drawn** (`hands.rs`): holding Use with nothing before him to use puts
   away the sword and what is in the left hand (`Twk_Pawn_PlayerInput`'s `m_fUnequipButtonTime`,
   0.3 s; `Sword_Ready_UnEquip`, `Powers_Ready_Unequip`): he walks a tenth faster, sees more, and the

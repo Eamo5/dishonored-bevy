@@ -769,7 +769,7 @@ pub(crate) fn bolt_focus(
     let nearest = bolts.iter().filter(|(_, b, _)| b.recoverable).filter_map(|(e, bolt, t)| {
         let to = t.translation - eye;
         let distance = to.length();
-        if distance > 2.4 || distance < 0.05 || to.dot(direction) / distance < 0.94 { return None; }
+        if distance > crate::interact::USE_REACH || distance < 0.05 || to.dot(direction) / distance < 0.94 { return None; }
         let not_host = |collider| bolt.attachment.is_none_or(|a| collider != a.npc);
         let filter = QueryFilter::default().exclude_collider(pe).predicate(&not_host).groups(CollisionGroups::new(Group::ALL, GROUP_WORLD | GROUP_PROP | GROUP_NPC));
         if ctx.cast_ray(eye, to / distance, (distance - 0.08).max(0.0), true, filter).is_some() { return None; }
