@@ -508,7 +508,9 @@ are in the settings file, `pad_binding_set` 0-3):
   one such limit and two waiting conversations come through a load as they were. Characters marked to
   vanish once out of sight (`DisSeqAct_NPCMarkForVanish`: 55 ops in 18 maps) keep their mark and how
   long they have been unseen; before, a load left them there for good. Seen in the slaughterhouse: one
-  saved a second into it is gone after loading. Dialogue branches keep whose turn it is, and timed
+  saved a second into it is gone after loading. Those told to keep their eyes on someone
+  (`DisSeqAct_NPCTrackTarget`: 124 ops) go on doing so, seen in the slaughterhouse's yard; before, a
+  load ended it. Dialogue branches keep whose turn it is, and timed
   ones when they last led somewhere, so a load no longer starts their lines over.
 - **Characters the scripts take everything from** (`DisSeqAct_RemoveInventoryItem` of
   `DishonoredInventoryItem`, the base of all items: two workers in the slaughterhouse) lose their

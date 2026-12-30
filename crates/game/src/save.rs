@@ -235,6 +235,9 @@ pub struct NpcSave {
     /// marked to vanish once out of sight (`script_world::Vanishing`): by which op, unseen so long
     #[serde(default)]
     vanishing: Option<(u32, f32)>,
+    /// whom the scripts have it keep its eyes on (`script_world::Tracking`)
+    #[serde(default)]
+    tracking: Option<(Option<u32>, bool, (u8, f32))>,
     /// the scripts let it always know where Corvo is, and where these are (`Npc::psychic`)
     #[serde(default)]
     psychic: bool,
@@ -662,7 +665,7 @@ pub(crate) fn save_game(
     mut slots: ResMut<SaveSlots>,
     mut msgs: ResMut<HudMessages>,
     player: Query<(&Transform, &Player)>,
-    npcs: Query<(Entity, &Npc, &FromSpawner, &Transform, Option<&crate::gore::Severed>, Option<&crate::carry::Falling>, Has<crate::npc::ConsumedBody>, Option<&crate::script_world::Vanishing>)>,
+    npcs: Query<(Entity, &Npc, &FromSpawner, &Transform, Option<&crate::gore::Severed>, Option<&crate::carry::Falling>, Has<crate::npc::ConsumedBody>, Option<&crate::script_world::Vanishing>, Option<&crate::script_world::Tracking>)>,
     pickups: Query<(&Pickup, &Transform, Option<&crate::interact::ScriptActor>)>,
     instances: Query<(&LevelInstance, &Visibility, &Transform, Option<&Door>)>,
     lights: Query<(&LevelLight, &Visibility)>,
@@ -775,7 +778,7 @@ pub(crate) fn save_game(
         },
         npcs: npcs
             .iter()
-            .map(|(entity, n, f, t, sev, falling, consumed, vanishing)| NpcSave {
+            .map(|(entity, n, f, t, sev, falling, consumed, vanishing, tracking)| NpcSave {
                 spawner: f.0,
                 position: t.translation.to_array(),
                 yaw: n.yaw,
@@ -790,6 +793,7 @@ pub(crate) fn save_game(
                 patrol: Some(n.patrol.clone()),
                 follow: n.follow,
                 vanishing: vanishing.map(|v| (v.op, v.unseen)),
+                tracking: tracking.map(|t| (t.0, t.1, t.2)),
                 psychic: n.psychic,
                 psychic_foes: n.psychic_foes.clone(),
                 orders: Some(Orders { home: n.home.to_array(), sword: n.has_sword, ranged: n.ranged, flags: n.brain_flags, ash: n.ash_on_death }),
@@ -1255,6 +1259,9 @@ pub(crate) fn restore_npcs(mut commands: Commands, mut q: Query<(Entity, &Restor
         n.follow = s.follow;
         if let Some((op, unseen)) = s.vanishing {
             commands.entity(e).try_insert(crate::script_world::Vanishing { op, unseen });
+        }
+        if let Some((whom, turn, how)) = s.tracking {
+            commands.entity(e).try_insert(crate::script_world::Tracking(whom, turn, how));
         }
         n.psychic |= s.psychic;
         if !s.psychic_foes.is_empty() {
