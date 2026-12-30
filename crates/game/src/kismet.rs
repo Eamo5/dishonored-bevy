@@ -1453,6 +1453,52 @@ mod conversation_tests {
         assert!(vm.convs.is_empty());
     }
 
+    /// Talk the scripts begin goes on through a fight unless it holds its speakers or is told to
+    /// stop; a bark's ends.
+    #[test]
+    fn a_fight_ends_scripted_talk_only_where_it_holds_its_speakers_or_says_so() {
+        use dhcook::format::{KDialogNode, KDialogNodeKind as K};
+        for (hook, blocking, told, ends) in [
+            ("DDH_KISMET_ACTIVATED", false, false, false),
+            ("DDH_KISMET_ACTIVATED", true, false, true),
+            ("DDH_KISMET_ACTIVATED", false, true, true),
+            ("DDH_PATROL_MISC", false, false, true),
+        ] {
+            let mut vm = speaker(None);
+            let t = &mut Arc::get_mut(&mut vm.g).unwrap().dialog_trees[0];
+            t.nodes = vec![KDialogNode { kind: K::Hook { hook: hook.into(), inputs: Vec::new(), poll: None }, outs: vec![1] }, KDialogNode { kind: K::Conversation(0), outs: vec![] }];
+            (t.conversations[0].blocking, t.conversations[0].stop_for_combat) = (blocking, told);
+            vm.start_conversation(0, 0, 0);
+            vm.tick_conversations(0.1);
+            assert_eq!(said(&mut vm), ["one"]);
+            vm.speaker_busy.insert(0, Busy::Fighting);
+            vm.tick_conversations(0.1);
+            assert_eq!(said(&mut vm).contains(&"interrupted".to_string()), ends, "{hook} {blocking} {told}");
+        }
+    }
+
+    /// The scene a conversation plays breaks off with it, unless it is told not to.
+    #[test]
+    fn a_conversation_breaking_off_takes_its_scene_with_it() {
+        use dhcook::format::KMatinee;
+        for keep in [false, true] {
+            let mut vm = speaker(None);
+            let g = Arc::get_mut(&mut vm.g).unwrap();
+            let op = g.ops.len() as u32;
+            let props = keep.then(|| ("m_bShouldNotBeInterruptedByDialog".to_string(), KVal::Bool(true))).into_iter().collect();
+            g.ops.push(dhcook::format::KOp { class: "SeqAct_Interp".into(), props, ..Default::default() });
+            g.matinees.push(KMatinee { length: 30.0, ..Default::default() });
+            vm.start_conversation(0, 0, 0);
+            vm.tick_conversations(0.1);
+            vm.latent.push(Latent::Interp { op, t: 5.0, len: 30.0, rate: 1.0, looping: false, paused: false, matinee: Some(0), binds: Vec::new(), released: Vec::new(), loops: Vec::new() });
+            vm.conv_soiree.insert(0, vec![op]);
+            vm.speaker_busy.insert(0, Busy::Fighting);
+            vm.tick_conversations(0.1);
+            assert_eq!(vm.latent.iter().any(|l| matches!(l, Latent::Interp { op: o, .. } if *o == op)), keep);
+            assert_eq!(said(&mut vm).last().map(String::as_str), Some("interrupted"));
+        }
+    }
+
     #[test]
     fn a_speaker_killed_says_nothing_more() {
         let mut vm = speaker(None);
@@ -1786,6 +1832,8 @@ pub fn collision_blocks(ct: &str) -> bool {
 /// and down); how long it has been turning, and from where.
 pub struct PlayerTrack {
     pub target: Vec<Val>,
+    /// the bone of it looked at (`m_TrackedBone`)
+    pub bone: Option<String>,
     pub blend: f32,
     pub hold: bool,
     pub free: [f32; 2],
@@ -4411,8 +4459,11 @@ impl Vm {
             }
             "DisSeqAct_AIDoFollow" => {
                 let (targets, leader) = (self.read(op, "Target"), self.read(op, "BehaviorTarget"));
-                self.ai_fx.push(crate::script_world::AiFx::Follow { targets, leader, stop: input == 1 });
-                self.fire(op, 0);
+                self.ai_fx.push(crate::script_world::AiFx::Follow { op, targets, leader, stop: input == 1 });
+                // ("Aborted" and "Failed" as they come)
+                if input != 1 {
+                    self.fire(op, 0);
+                }
             }
             "DisSeqAct_GameOver" => {
                 let reason = self.ps(op, "m_Reason").unwrap_or_default();
@@ -4867,6 +4918,7 @@ impl Vm {
                     let target = self.read(op, "TrackedTarget");
                     (!target.is_empty()).then(|| PlayerTrack {
                         target,
+                        bone: self.ps(op, "m_TrackedBone").map(|b| b.to_string()),
                         // (unset: at once)
                         blend: self.pf(op, "m_fBlendTime").unwrap_or(0.0),
                         hold: self.pb(op, "m_bHoldUntilStopped").unwrap_or(false),
@@ -6775,7 +6827,7 @@ impl Vm {
                 let reason = match busy.filter(|_| changed) {
                     Some(Busy::Down) if in_scene => None,
                     Some(Busy::Down) => Some("death"),
-                    Some(Busy::Fighting) => Some("behaviour change"),
+                    Some(Busy::Fighting) if cv.blocking || cv.stop_for_combat || !scripted_talk(&g.dialog_trees[c.1], c.2 as u32) => Some("behaviour change"),
                     Some(Busy::Noticing) if !cv.blocking || cv.stop_for_notice => Some("behaviour change"),
                     _ => None,
                 };
@@ -6791,6 +6843,7 @@ impl Vm {
                     }
                     c.3 = w as usize;
                     c.4 = 0.0;
+                    self.interrupt_scenes(c.0);
                 } else if let Some(reason) = reason.or(away.then_some("player walked away")) {
                     if self.trace {
                         info!("kismet: conversation {} interrupted ({reason})", cv.label);
@@ -6798,6 +6851,7 @@ impl Vm {
                     self.conv_ending.insert(c.0);
                     c.3 = cv.interrupted.map(|b| b as usize).unwrap_or(steps.len());
                     c.4 = 0.0;
+                    self.interrupt_scenes(c.0);
                 }
             }
             // (breaking off, its "Interrupted" way runs to its first line, which plays out; a
@@ -7193,6 +7247,33 @@ impl Vm {
     /// Start a conversation of a tree, spoken by `actor`. One of its speakers in another that ranks
     /// as high (`m_Priority`) isn't free for it, and it isn't had; from lower ones it takes them, and
     /// those end (the speakers' availability, 0x00C9D1F0, as roshan's r614/blink research decoded it).
+    /// The scenes a conversation plays break off with it (`Interrupted`; 0x00CA9640), but for
+    /// those told not to (`m_bShouldNotBeInterruptedByDialog`, 0x00612A60).
+    fn interrupt_scenes(&mut self, actor: u32) {
+        let g = self.g.clone();
+        for op in self.conv_soiree.remove(&actor).unwrap_or_default() {
+            if matches!(g.ops[op as usize].props.get("m_bShouldNotBeInterruptedByDialog"), Some(KVal::Bool(true))) {
+                continue;
+            }
+            let Some(i) = self.latent.iter().position(|l| matches!(l, Latent::Interp { op: o, .. } if *o == op)) else { continue };
+            let Latent::Interp { t, matinee, binds, .. } = self.latent.remove(i) else { continue };
+            if self.trace {
+                info!("kismet: scene {}#{op} breaks off with its conversation at {t:.1}", g.ops[op as usize].name);
+            }
+            self.interp_pos.insert(op, t);
+            // (its things hidden, or let fall)
+            for (gi, gr) in matinee.and_then(|m| g.matinees.get(m as usize)).iter().flat_map(|m| m.groups.iter().enumerate()).filter(|(_, gr)| gr.left > 0) {
+                for a in binds.iter().filter(|b| b.0 == gi as u32).flat_map(|b| &b.1) {
+                    match gr.left {
+                        1 => self.effects.push(Effect::Hide(Val::Actor(*a), Some(true))),
+                        _ => self.set_physics.push((vec![Val::Actor(*a)], "PHYS_RigidBody".into())),
+                    }
+                }
+            }
+            self.fire_desc(op, "Interrupted");
+        }
+    }
+
     fn start_conversation(&mut self, actor: u32, tree: usize, conv: u32) {
         let g = self.g.clone();
         if let Some(cv) = g.dialog_trees.get(tree).and_then(|t| t.conversations.get(conv as usize)) {
@@ -7216,6 +7297,9 @@ impl Vm {
                 taken.push(c.0);
             }
             self.convs.retain(|c| !taken.contains(&c.0));
+            for a in taken {
+                self.interrupt_scenes(a);
+            }
         }
         self.conv_ending.remove(&actor);
         self.walked_away.remove(&actor);
@@ -10019,6 +10103,27 @@ pub struct Call {
     pub taken: bool,
     /// its brain holds scenes above its fighting (`TweaksBehavior_Soiree_Comply`)
     pub comply: bool,
+}
+
+/// Whether a conversation is one the scripts or the player begin (the hooks of the
+/// `GameplayImportant` fire group, 0x00C8D820): a speaker turning to fight ends it only where it
+/// holds its speakers or is told so (0x00CA4DE0).
+fn scripted_talk(tree: &dhcook::format::KDialogTree, conv: u32) -> bool {
+    use dhcook::format::KDialogNodeKind as K;
+    const HOOKS: [&str; 4] = ["DDH_KISMET_ACTIVATED", "DDH_PLAYER_USED", "DDH_PLAYER_APPROACHES", "DDH_PLAYER_APPROACHES_RADIAL"];
+    let mut todo: Vec<usize> = tree.nodes.iter().enumerate().filter(|(_, n)| matches!(&n.kind, K::Hook { hook, .. } if HOOKS.contains(&hook.as_str()))).map(|(i, _)| i).collect();
+    let mut seen = HashSet::new();
+    while let Some(i) = todo.pop() {
+        if !seen.insert(i) {
+            continue;
+        }
+        let Some(n) = tree.nodes.get(i) else { continue };
+        if matches!(n.kind, K::Conversation(c) if c as u32 == conv) {
+            return true;
+        }
+        todo.extend(n.outs.iter().filter(|o| **o >= 0).map(|o| *o as usize));
+    }
+    false
 }
 
 /// Whether a scene's characters are called from it: its behaviour sits in the slot of its

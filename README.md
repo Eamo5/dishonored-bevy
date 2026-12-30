@@ -485,6 +485,15 @@ are in the settings file, `pad_binding_set` 0-3):
   (`Gadgets_Grenade_Cooking_In`, `_Idle`), is thrown (`Gadgets_Grenade_Deploy`, out of the hand
   half way through), and the next is taken from the belt (`_Reload`), or with none left the hand
   comes back empty (`_OutOfAmmo`).
+- **How a scripted follow ends** (`DisSeqAct_AIDoFollow`: six of the maps' 46 have something wired to
+  it): told to stop, one who was following tells its op "Aborted"; one whose leader is killed or
+  knocked out follows no more and tells it "Failed" (our reading, from what the maps wire there).
+  Before, only "Out" ever came: with the general killed in Timsh's estate, the soldier following him
+  never went back to his patrol, as he now does.
+- **The bone a scripted look follows** (`DisSeqAct_PlayerTrackTarget`'s `m_TrackedBone`: 4 of its 29
+  uses, `head_jnt`): the view turns to that bone of a character, wherever his pose has it. Before, it
+  turned to a set height above his middle: as Coldridge's other assassin arrives by the sewer, that
+  was 38 cm above his head.
 - **Scenes that go on from where the last left off** (`bNoResetOnRewind` with `bRewindOnPlay`:
   Coldridge's cell doors, opened by one scene and shut by another): their moves start from where the
   door now is, also after a save is loaded. Before, they started from where the level put it: the
@@ -3294,11 +3303,19 @@ fields no longer show their stand-in "WW" behind the title.
   A conversation breaks off when its speaker is killed or knocked out, turns to fighting or
   fleeing, or, unless the conversation holds it (`m_bIsBlocking` without
   `m_bStopBlockingForAINotice`), goes to look into something. Its "Interrupted" way then runs to
-  its first line, which plays out (a speaker down says nothing). One that wants the player near
+  its first line, which plays out (a speaker down says nothing). The scene it was playing (a matinee
+  step: 688 of them) breaks off with it, as it does when the player walks away or a conversation that
+  ranks above it takes its speakers (0x00CA9640), but for those told not to
+  (`m_bShouldNotBeInterruptedByDialog`). Before, the scene played on without it: in Timsh's streets
+  the two thugs on the roof kept to their first scene as the one where they turn on Daud began. One
+  that wants the player near
   (`m_bPlayerMustBeNear`, `m_fPlayerNearRadius`, 5 m by the class) doesn't start farther off, and
   once a conversation, unless it holds the player (`m_bIsBlocking_Player`), the player walking
   away takes its "Player Walked Away" way, or breaks it off. One marked
-  `m_bNotWhenPlayerIsInCombat` doesn't start while Corvo fights. A conversation playing its own
+  `m_bNotWhenPlayerIsInCombat` doesn't start while Corvo fights. Talk begun by the scripts or by the
+  player (the hooks of the `GameplayImportant` fire group, 0x00C8D820) that doesn't hold its speakers
+  goes on as one of them turns to fight, unless it is told to stop (`m_bAlwaysInterruptForCombat`: 93
+  conversations; 0x00CA4DE0). Before, a fight ended all talk alike. A conversation playing its own
   scene (a matinee step) isn't broken off by its speaker going down in it: The Brigmore Witches'
   opening ("IntroLow") puts its speaking assassin to sleep as Corvo walks in, and before, the
   conversation broke off there, its "IntroFinishedLow" never came, and the fight with Corvo never

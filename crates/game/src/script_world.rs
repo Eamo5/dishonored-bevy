@@ -81,7 +81,7 @@ pub enum AiFx {
     ClearAttention { targets: Vec<Val>, from: Vec<Val>, secs: f32 },
     /// the targets know where someone is (nobody given: Corvo), wherever they are
     Psychic { targets: Vec<Val>, at: Vec<Val>, on: bool },
-    Follow { targets: Vec<Val>, leader: Vec<Val>, stop: bool },
+    Follow { op: u32, targets: Vec<Val>, leader: Vec<Val>, stop: bool },
     /// a level swarm goes to a place (`DisSeqAct_SetRatSwarmCustomBehavior`)
     RatsGo { swarms: Vec<Val>, to: Vec<Val> },
     /// characters shoot at someone (`DisSeqAct_AIShoot`): shots, accuracy
@@ -857,17 +857,22 @@ fn apply_ai_fx(
                     }
                 }
             }
-            AiFx::Follow { targets, leader, stop } => {
+            AiFx::Follow { op, targets, leader, stop } => {
                 let sp = spawners(&targets);
                 let who = leader.iter().find_map(|v| match v {
                     Val::Player => Some(u32::MAX),
                     Val::Actor(a) => g.actors.get(*a as usize).and_then(|a| a.spawner),
                     _ => None,
                 });
+                let mut aborted = false;
                 for (mut n, from, _) in &mut npcs {
                     if sp.contains(&from.0) {
-                        n.follow = if stop { None } else { who };
+                        let was = std::mem::replace(&mut n.follow, if stop { None } else { who.map(|w| (w, op)) });
+                        aborted |= stop && was.is_some();
                     }
+                }
+                if aborted {
+                    vm.signal(op, 1);
                 }
             }
             AiFx::SpawnStealable { pickup, targets } => {
@@ -1768,18 +1773,28 @@ fn behaviors(
 /// blend time, then let go, or, held till stopped, no farther off it than its freedom
 /// (`m_bHoldUntilStopped`, `m_fRotationFreedomYaw`, `_Pitch`, as roshan's r614/blink research
 /// decoded them; before, held fast on it till stopped, or for good).
-fn player_track(vm: Option<ResMut<Vm>>, time: Res<Time<Real>>, mut player: Query<(&Transform, &mut crate::player::Player)>, npcs: Query<(&FromSpawner, &Transform), With<Npc>>) {
+fn player_track(vm: Option<ResMut<Vm>>, time: Res<Time<Real>>, mut player: Query<(&Transform, &mut crate::player::Player)>, npcs: Query<(&FromSpawner, &Transform, Option<&crate::npc::NpcRig>), With<Npc>>, joints: Query<&GlobalTransform>) {
     let Some(mut vm) = vm else { return };
     let Some(track) = &vm.player_track else { return };
     let Ok((t, mut p)) = player.single_mut() else { return };
     let at = track.target.iter().find_map(|v| match v {
-        Val::Actor(a) => vm.g.actors.get(*a as usize).map(|ka| match ka.spawner.and_then(|s| npcs.iter().find(|(f, _)| f.0 == s)) {
-            Some((_, nt)) => nt.translation + Vec3::Y * 0.7,
+        Val::Actor(a) => vm.g.actors.get(*a as usize).map(|ka| match ka.spawner.and_then(|s| npcs.iter().find(|(f, ..)| f.0 == s)) {
+            // (the bone it names, wherever he sits or kneels: Coldridge's other assassin)
+            Some((_, nt, rig)) => track
+                .bone
+                .as_deref()
+                .and_then(|b| rig?.joint(b))
+                .and_then(|j| joints.get(j).ok())
+                .map_or(nt.translation + Vec3::Y * 0.7, |j| j.translation()),
             None => Vec3::from(ka.position),
         }),
         _ => None,
     });
     let Some(at) = at else { return };
+    if track.t == 0.0 && std::env::var_os("DH_SCRIPT_WORLD_LOG").is_some() {
+        let body = track.target.iter().find_map(|v| if let Val::Actor(a) = v { vm.g.actors.get(*a as usize)?.spawner } else { None }).and_then(|s| npcs.iter().find(|(f, ..)| f.0 == s)).map(|(_, nt, _)| nt.translation);
+        info!("script world: the view turns to {at:.2} (bone {:?}, its body at {body:.2?})", track.bone);
+    }
     let eye = t.translation + Vec3::Y * p.eye_height;
     let to = at - eye;
     if to.length() < 0.2 {
@@ -1913,14 +1928,25 @@ fn went(vm: Option<ResMut<Vm>>, mut done: MessageReader<crate::npc::Went>) {
 
 /// Those the scripts have following someone keep up with them; the psychic always know where
 /// Corvo is (and set on him, but for while a cinematic holds him).
-fn follow_and_sense(mut npcs: Query<(&mut Npc, &Transform, &FromSpawner)>, player: Query<&Transform, (With<crate::player::Player>, Without<Npc>)>, cine: Res<Cinematic>) {
+/// One whose leader is killed or knocked out follows no more: its op's "Failed" (our reading, as
+/// the maps have it: Timsh's guest and the Overseers go back to their patrols).
+fn follow_and_sense(vm: Option<ResMut<Vm>>, mut npcs: Query<(&mut Npc, &Transform, &FromSpawner)>, player: Query<&Transform, (With<crate::player::Player>, Without<Npc>)>, cine: Res<Cinematic>) {
     let ppos = player.single().map(|t| t.translation).ok();
+    let down: Vec<u32> = npcs.iter().filter(|(n, _, _)| n.is_down()).map(|(_, _, f)| f.0).collect();
+    let mut failed: Vec<u32> = Vec::new();
     let leaders: Vec<(u32, Vec3)> = npcs.iter().filter(|(n, _, _)| !n.is_down()).map(|(_, t, f)| (f.0, t.translation)).collect();
     for (mut n, t, _) in &mut npcs {
         if n.is_down() {
             continue;
         }
-        if let Some(who) = n.follow.filter(|_| n.go.is_none()) {
+        if let Some((_, op)) = n.follow.filter(|(who, _)| down.contains(who)) {
+            n.follow = None;
+            n.target = None;
+            if !failed.contains(&op) {
+                failed.push(op);
+            }
+        }
+        if let Some((who, _)) = n.follow.filter(|_| n.go.is_none()) {
             let lead = if who == u32::MAX { ppos } else { leaders.iter().find(|l| l.0 == who).map(|l| l.1) };
             if let Some(l) = lead {
                 if n.mode != Mode::Combat {
@@ -1936,6 +1962,11 @@ fn follow_and_sense(mut npcs: Query<(&mut Npc, &Transform, &FromSpawner)>, playe
                     n.set_mode(Mode::Combat);
                 }
             }
+        }
+    }
+    if let Some(mut vm) = vm.filter(|_| !failed.is_empty()) {
+        for op in failed {
+            vm.signal(op, 2);
         }
     }
 }

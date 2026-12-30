@@ -563,8 +563,9 @@ pub struct Npc {
     pub min_health: f32,
     /// its path over the navigation mesh
     pub nav: crate::navmesh::NavState,
-    /// the scripts have it follow someone (a spawner's character; `u32::MAX` Corvo)
-    pub follow: Option<u32>,
+    /// the scripts have it follow someone (a spawner's character; `u32::MAX` Corvo), and the op
+    /// that says so
+    pub follow: Option<(u32, u32)>,
     /// the scripts let it always know where Corvo is (`DisSeqAct_AIPsychicAttention`), and where
     /// others are (their spawners)
     pub psychic: bool,
