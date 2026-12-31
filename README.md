@@ -547,6 +547,13 @@ are in the settings file, `pad_binding_set` 0-3):
   (Daud's lieutenant's misses turn aside up to 75 degrees: from the data, not yet seen in game). The
   shot sounds once, by its clip (`AI_Assassin_Ranged_Attack_Fire`); before, the tallboys' bow
   sounded over it.
+- **Guards at their posts turn to who comes near** (`DisSeqAct_AIGuard`'s `m_fGuardAwarenessRadius`:
+  5 m, 8 for the distillery's; `DisBehaviorGuard`, 0x00AF2682, decoded for this rewrite): one he has
+  noticed within it has a guard's attention for 3 s (`m_fAttentionSpan`), and again while they stay.
+  Here that is Corvo alone, and the line he may say is not in yet. Before, a guard sent to a point
+  on the floor never counted as come to it, his own middle being a metre above, and turned to no
+  one: by the Tower's terrace one only moved his head as Corvo went from one side of him to the
+  other, and now turns to him. The radius is kept in saves (not yet tried by loading one).
 - **Every pickup its own sound** (its tweak's `m_pPickupSoundEvent`, now cooked; 4616 of the 4617 in
   the maps name one): a painting, a map, a bone charm and a book each sound as themselves, a cider is
   drunk aloud. Before, a sound went by the kind of thing: a painting chinked like coins, a bone charm

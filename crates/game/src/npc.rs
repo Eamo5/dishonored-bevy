@@ -175,6 +175,10 @@ fn body_heights(name: &str, bones: &[dhcook::format::BoneDef]) -> (f32, f32) {
     (lift, head.unwrap_or(lift))
 }
 
+/// How long someone near a guarded post has the guard's attention (s: `DisTweaks_AIBehavior_Guard`'s
+/// `m_fAttentionSpan`).
+const GUARD_ATTENTION: f32 = 3.0;
+
 /// A head this far above a man's is a rider's (m).
 const RIDER: f32 = 2.0;
 /// A body whose centre lies this far below a man's is a low one (m: a hound's, Emily's).
@@ -347,6 +351,9 @@ pub struct Npc {
     pub grounded: bool,
     pub home: Vec3,
     pub home_yaw: f32,
+    /// ordered to guard its post: how near someone it sees has its attention (m,
+    /// `m_fGuardAwarenessRadius`; none: 0), and how long it still has it (s)
+    pub guard: (f32, f32),
     /// its patrol (`patrol`): the route it walks, where on it, what it guards
     pub patrol: crate::patrol::Patrol,
     pub wait: f32,
@@ -3124,6 +3131,7 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
         grounded: false,
         home: pos,
         home_yaw: sp.yaw,
+        guard: (0.0, 0.0),
         patrol,
         wait: rand::random::<f32>() * 2.0,
         target: None,
@@ -5686,8 +5694,21 @@ pub(crate) fn npc_brain(
         match npc.mode {
             Mode::Idle => {
                 // (stopped short with its stop's clip, it is there)
-                let away = pos.distance(npc.home);
+                // (along the ground: a post is often a point on the floor, a body's middle a metre
+                // over it, and it never came to it)
+                let to = npc.home - pos;
+                let away = if to.y.abs() < 1.5 { to.with_y(0.0).length() } else { to.length() };
                 npc.target = if away > if npc.exact { 0.25 } else { 0.6 } && !(npc.halted && !npc.exact && away < UNACCURACY) { Some(npc.home) } else { None };
+                // (a guard at its post turns to who comes near it, `DisBehaviorGuard` 0x00AF2682,
+                // decoded for this rewrite: for `m_fAttentionSpan`, 3 s, and again while they
+                // stay; here Corvo alone)
+                npc.guard.1 = (npc.guard.1 - dt).max(0.0);
+                if npc.target.is_none() && npc.guard.1 <= 0.0 && npc.sees_player && pos.distance(ppos) < npc.guard.0 {
+                    npc.guard.1 = GUARD_ATTENTION;
+                    if std::env::var_os("DH_NPC_LOG").is_some() {
+                        info!("{} ({}) turns from its post to Corvo, {:.1} m off (within {:.0} m)", npc.name, npc.pawn, pos.distance(ppos), npc.guard.0);
+                    }
+                }
                 if npc.target.is_none() {
                     // occasionally glance around
                     npc.look = (npc.mode_timer * 0.4).sin() * 0.6;
@@ -7325,6 +7346,7 @@ pub(crate) fn npc_move(
                 let side = ((-d.x).atan2(-d.z) - (h + PI) + PI).rem_euclid(TAU) - PI;
                 Quat::from_rotation_y(h + PI + FRAC_PI_2.copysign(side)) * Vec3::NEG_Z
             }),
+            (Mode::Idle, Some(p)) if npc.target.is_none() && npc.guard.1 > 0.0 => Some((p - pos).with_y(0.0)),
             (Mode::Idle, _) if npc.target.is_none() => Some(Quat::from_rotation_y(npc.home_yaw) * Vec3::NEG_Z),
             // (guarding a point of its route: the point's way)
             (Mode::Patrol, _) if npc.target.is_none() => npc.patrol.face.map(|y| Quat::from_rotation_y(y) * Vec3::NEG_Z),

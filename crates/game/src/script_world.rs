@@ -70,7 +70,7 @@ pub enum AiFx {
     Suspicion { targets: Vec<Val>, suspecting: bool },
     Search { targets: Vec<Val>, around: Vec<Val>, abort: bool },
     /// stand guard at a place (or go back to patrolling)
-    Guard { targets: Vec<Val>, home: Vec<Val>, stop: bool },
+    Guard { targets: Vec<Val>, home: Vec<Val>, stop: bool, radius: f32 },
     /// Whalers' Teleport Spell to a place (`DisSeqAct_NPCDoTeleportSpell`), nowhere for so long on
     /// the way (`m_fReappearanceDelay`), and the op told how it went; called off
     /// (`spot`: a spawner named is a place, not its character; `unbent`: whatever slows the world)
@@ -762,12 +762,16 @@ fn apply_ai_fx(
                     }
                 }
             }
-            AiFx::Guard { targets, home, stop } => {
+            AiFx::Guard { targets, home, stop, radius } => {
                 let sp = spawners(&targets);
                 let at = home.iter().find_map(|v| place(v));
                 for (mut n, from, _) in &mut npcs {
                     if !sp.contains(&from.0) || n.is_down() {
                         continue;
+                    }
+                    n.guard = (if stop { 0.0 } else { radius }, 0.0);
+                    if std::env::var_os("DH_NPC_LOG").is_some() {
+                        info!("guard order{}: {} ({}, spawner {}) at {:?}, heeds within {radius:.0} m, {:?}", if stop { " ended" } else { "" }, n.name, n.pawn, from.0, at, n.mode);
                     }
                     if stop {
                         // (a guard order ended: idle, its patrol gone with it)

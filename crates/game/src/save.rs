@@ -203,6 +203,9 @@ const VERSION: u32 = 1;
 #[derive(Serialize, Deserialize, Clone)]
 struct Orders {
     home: [f32; 3],
+    /// how near its post it heeds someone (m; no guard order: 0)
+    #[serde(default)]
+    guard: f32,
     sword: bool,
     ranged: u8,
     flags: u8,
@@ -796,7 +799,7 @@ pub(crate) fn save_game(
                 tracking: tracking.map(|t| (t.0, t.1, t.2)),
                 psychic: n.psychic,
                 psychic_foes: n.psychic_foes.clone(),
-                orders: Some(Orders { home: n.home.to_array(), sword: n.has_sword, ranged: n.ranged, flags: n.brain_flags, ash: n.ash_on_death }),
+                orders: Some(Orders { home: n.home.to_array(), guard: n.guard.0, sword: n.has_sword, ranged: n.ranged, flags: n.brain_flags, ash: n.ash_on_death }),
                 severed: sev.map(|s| s.0.clone()).unwrap_or_default(),
                 falling: falling.cloned(),
                 consumed,
@@ -1254,6 +1257,7 @@ pub(crate) fn restore_npcs(mut commands: Commands, mut q: Query<(Entity, &Restor
         }
         if let Some(o) = &s.orders {
             n.home = Vec3::from(o.home);
+        n.guard = (o.guard, 0.0);
             (n.has_sword, n.ranged, n.brain_flags, n.ash_on_death) = (o.sword, o.ranged, o.flags, o.ash);
         }
         n.follow = s.follow;

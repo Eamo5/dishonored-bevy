@@ -4555,7 +4555,9 @@ impl Vm {
                 if let Some(KVal::Actor(a)) = self.prop(op, "m_pHomeActor") {
                     home.push(Val::Actor(*a));
                 }
-                self.ai_fx.push(crate::script_world::AiFx::Guard { targets, home, stop: input == 1 });
+                // (the class's own: 500 uu)
+                let radius = self.pf(op, "m_fGuardAwarenessRadius").unwrap_or(500.0) * 0.01;
+                self.ai_fx.push(crate::script_world::AiFx::Guard { targets, home, stop: input == 1, radius });
                 self.fire(op, 0);
             }
             "DisSeqAct_NPCDoTeleportSpell" => {
