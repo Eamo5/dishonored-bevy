@@ -504,6 +504,11 @@ are in the settings file, `pad_binding_set` 0-3):
   rounds one every 5 to 10 s, standing weeping every 0 to 2 s, and a grave hound every 20 to 40 s,
   where the others wait 30 to 60. Before, only the armed made any, so a weeper never did. In a
   minute in the flooded streets two weepers and an infected thug by Corvo made 20 between them.
+- **Characters' own room and nerve**: weepers keep 15 cm about them and hounds 25 as they walk
+  (their own `m_fAvoidanceDefaultRadius`), where the others keep 10; and Daud's lieutenant chokes on
+  choke dust for 1 s (`m_fSmokeGrenadeStunTime`), not the others' 4. Before, all had the common
+  values. The room was seen in the log, in the Overseers' back yard and the flooded streets; the
+  lieutenant's second is from the data alone, not yet seen in game.
 - **How near a character opens a door**: all 222 doors' tweaks have 2.2 m to open one
   (`m_fNPCClosenessToOpen`) and keep it open while a character is within 5 m
   (`m_fNPCClosenessToNotClose`). Before, the class's own 2 and 4 m were used, which no door keeps;

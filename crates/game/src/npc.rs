@@ -3822,7 +3822,9 @@ pub(crate) fn npc_hits(
             }
             // chokedust: choking where they stand a while, unharmed; then after whoever threw it
             HitKind::Chokedust => {
-                npc.stagger = npc.stagger.max(crate::gadgets::CHOKEDUST_STUN);
+                // (Daud's lieutenant is over it in a second: her own `m_fSmokeGrenadeStunTime`)
+                let stun = if npc.pawn.contains("Assassin_Lieut") { 1.0 } else { crate::gadgets::CHOKEDUST_STUN };
+                npc.stagger = npc.stagger.max(stun);
                 npc.dusted = true;
                 npc.attack_t = None;
                 npc.hit_react = 0.35;

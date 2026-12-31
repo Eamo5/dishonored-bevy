@@ -86,6 +86,14 @@ fn avoid(
             continue;
         }
         let dt = if npc.out_of_bend { own } else { world };
+        // (weepers' and hounds' own `m_fAvoidanceDefaultRadius`, 15 and 25)
+        let walk = if npc.faction.contains("Weeper") {
+            15.0 * UU
+        } else if ["wolfhound", "gravehound"].iter().any(|h| npc.pawn.to_ascii_lowercase().contains(h)) {
+            25.0 * UU
+        } else {
+            walk
+        };
         let want = if npc.mode == Mode::Combat { fight } else if npc.running { run } else { walk };
         let force = if npc.pace.is_some() || scripted { carried } else { plain };
         if npc.avoid_r < 0.0 {
@@ -93,6 +101,9 @@ fn avoid(
         }
         npc.avoid_r += (want - npc.avoid_r).clamp(-RADIUS_EASE * dt, RADIUS_EASE * dt);
         npc.avoid_f += (force - npc.avoid_f).clamp(-FORCE_EASE * dt, FORCE_EASE * dt);
+        if std::env::var_os("DH_AVOID_LOG").is_some() && time.elapsed_secs() % 5.0 < dt {
+            info!("avoid: {} ({}) keeps {:.2} m", npc.name, npc.pawn, npc.avoid_r);
+        }
         all.push((Some(e), t.translation, npc.avoid_r, npc.avoid_f));
     }
     let mut push = vec![Vec3::ZERO; all.len()];
