@@ -3942,6 +3942,9 @@ pub(crate) fn npc_hits(
                 // (Daud's lieutenant is over it in a second: her own `m_fSmokeGrenadeStunTime`)
                 let stun = if npc.pawn.contains("Assassin_Lieut") { 1.0 } else { crate::gadgets::CHOKEDUST_STUN };
                 npc.stagger = npc.stagger.max(stun);
+                if std::env::var_os("DH_NPC_LOG").is_some() {
+                    info!("{} ({}) chokes on the dust for {stun:.1} s", npc.name, npc.pawn);
+                }
                 npc.dusted = true;
                 npc.attack_t = None;
                 npc.hit_react = 0.35;
