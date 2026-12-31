@@ -2031,6 +2031,17 @@ pub(crate) struct BranchState {
     order: Vec<usize>,
 }
 
+/// A projectile the scripts fire: from and to where, what (its tweak, in small letters), how fast
+/// (m/s) and for what damage.
+#[derive(Clone, Debug)]
+pub struct ScriptShot {
+    pub from: Vec3,
+    pub to: Vec3,
+    pub what: String,
+    pub speed: f32,
+    pub damage: f32,
+}
+
 #[derive(Resource)]
 pub struct Vm {
     pub g: Arc<Graph>,
@@ -2398,8 +2409,8 @@ pub struct Vm {
     /// characters dressed differently (`DisSeqAct_NPCSetMaterials`): targets, op, set (else
     /// back to their own)
     pub npc_materials: Vec<(Vec<Val>, u32, bool)>,
-    /// projectiles the scripts fire (`DisSeqAct_FireProjectile`): from, to, a flare
-    pub projectiles: Vec<(Vec3, Vec3, bool)>,
+    /// projectiles the scripts fire (`DisSeqAct_FireProjectile`)
+    pub projectiles: Vec<ScriptShot>,
     /// blasts the scripts set off (`DisSeqAct_TriggerExplosion`): where, and the op (its
     /// cooked blast)
     pub explosions: Vec<(Vec3, u32)>,
@@ -4894,8 +4905,11 @@ impl Vm {
                 let from = self.read(op, "Source").iter().find_map(|v| self.pos_of(v));
                 let to = self.read(op, "Target").iter().find_map(|v| self.pos_of(v));
                 if let (Some(a), Some(b)) = (from, to) {
-                    let flare = self.ps(op, "m_pProjectileTweak").is_some_and(|t| t.to_ascii_lowercase().contains("flare"));
-                    self.projectiles.push((a, b, flare));
+                    // (the class's own: 5000 uu/s, 1 damage)
+                    let what = self.ps(op, "m_pProjectileTweak").unwrap_or_default().to_ascii_lowercase();
+                    let speed = self.pf(op, "m_fProjectileSpeed").unwrap_or(5000.0) * 0.01;
+                    let damage = self.pi(op, "m_fProjectileDamage").unwrap_or(1) as f32;
+                    self.projectiles.push(ScriptShot { from: a, to: b, what, speed, damage });
                 }
                 self.fire(op, 0);
             }

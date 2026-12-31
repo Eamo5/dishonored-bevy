@@ -534,7 +534,7 @@ are in the settings file, `pad_binding_set` 0-3):
   killed him. Only Corvo is hurt so far, not others underfoot.
 - **Assassins' bolts fly**: a bolt from the wrist bow crosses the air at 40 m/s
   (`Twk_Inv_AssassinHand`'s `m_fProjectileSpeed`, 4000 uu/s), falls as Corvo's do, and hurts whom it
-  meets first: Corvo, another in its way, or no one, standing in the wall for 5 s. One meant to hit
+  meets first: Corvo, another in its way, or no one, standing in the wall by its head for 5 s. One meant to hit
   is aimed where he will be, one meant to miss turned aside up to 50 degrees
   (`m_fCheatAngleDeviation`). Before, the hit was settled as it was loosed, and only a coloured
   line showed. With Corvo stepping to and fro among them, 8 were loosed and 5 meant to hit: 3 struck
@@ -542,6 +542,12 @@ are in the settings file, `pad_binding_set` 0-3):
   (Daud's lieutenant's misses turn aside up to 75 degrees: from the data, not yet seen in game). The
   shot sounds once, by its clip (`AI_Assassin_Ranged_Attack_Fire`); before, the tallboys' bow
   sounded over it.
+- **The scripts' bolts** (`DisSeqAct_FireProjectile`: its `m_fProjectileSpeed`, 50 m/s where it says
+  nothing, and `m_fProjectileDamage`) fly from their source to their target and stay where they
+  strike, in the dead as well. The flooded streets shoot eight as they start, into the overseers
+  the whalers left: seven now stand in the bodies and one in the floor by another. Before, all
+  that showed was a coloured line. Not seen in game: Slackjaw's streets' three and the sewer's
+  flare. The grenade in Daud's base is still only a line, and these bolts can't be picked up yet.
 - **Glances of their own** (`DisTweaks_AISubProcess_FleetingGaze`, now read from each behaviour of a
   character's brain): on their rounds the suspicious, Slackjaw's men among them, look at Corvo from
   up to 20 m and 120 degrees off for 8 to 15 s, 1 to 3 s apart, and the friendly, Emily among them,

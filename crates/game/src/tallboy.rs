@@ -38,13 +38,21 @@ pub struct Bolt {
     damage: f32,
     speed: f32,
     miss: f32,
+    /// the scripts': straight to its point, and left standing where it strikes; a flare
+    scripted: bool,
+    flare: bool,
 }
 
 impl Bolt {
     /// As its bow looses it (an assassin's, where that says nothing).
     pub fn of(damage: f32, bow: &dhcook::format::FireContext) -> Bolt {
         let or = |v: f32, d: f32| if v > 0.0 { v } else { d };
-        Bolt { damage, speed: or(bow.speed, BOLT_SPEED), miss: or(bow.miss_angle, BOLT_MISS) }
+        Bolt { damage, speed: or(bow.speed, BOLT_SPEED), miss: or(bow.miss_angle, BOLT_MISS), scripted: false, flare: false }
+    }
+
+    /// One the level's scripts fire (`DisSeqAct_FireProjectile`).
+    pub fn scripted(damage: f32, speed: f32, flare: bool) -> Bolt {
+        Bolt { damage, speed: speed.max(0.1), miss: 0.0, scripted: true, flare }
     }
 }
 
@@ -58,6 +66,8 @@ pub(crate) struct Arrow {
     gravity: f32,
     loosed: Vec3,
     stuck: bool,
+    /// left standing where it strikes (the scripts')
+    stays: bool,
 }
 
 impl Arrow {
@@ -81,6 +91,13 @@ const DANGER_AHEAD: f32 = 2.0;
 const GRAVITY: f32 = 9.81 * 0.5;
 /// The most a miss turns aside (`m_fCheatAngleDeviation`).
 const MISS: f32 = 30.0;
+/// A bolt's length, from its tail, where it is placed (m: `Crossbows.bolt_01`), and how deep its
+/// head goes past a bone, and into the world (our reading).
+const BOLT_LENGTH: f32 = 0.445;
+const IN_BODY: f32 = 0.1;
+const IN_WALL: f32 = 0.08;
+/// How near a bone of a body lying dead a scripts' bolt strikes it (m).
+const BODY_DEPTH: f32 = 0.14;
 /// An assassin's bolt (`Twk_Inv_AssassinHand`'s `DisTweaks_NPCFireBow`): its speed
 /// (`m_fProjectileSpeed`, 4000 uu/s), the most a miss turns aside, and how long it stands where it
 /// struck (s, as Corvo's do).
@@ -118,6 +135,7 @@ fn loose(
     player: Query<&Player>,
     assets: Option<Res<GameAssets>>,
     data: Res<crate::gamedata::Data>,
+    mut fx: MessageWriter<crate::particles::SpawnEffect>,
 ) {
     let Ok(ctx) = rapier.single() else { return };
     // (a bolt falls as Corvo's do: `Twk_Proj_Arrow`'s `m_fGravityMultiplier` of the world's)
@@ -127,8 +145,12 @@ fn loose(
     for s in shots.read() {
         // (its sound is the loosing clip's cue, `Empty_Bow_Fire`, a bolt's `Sword_RangedAttack`'s:
         // `npc.rs`)
-        let (speed, gravity) = s.bolt.map_or((SPEED, GRAVITY), |b| (b.speed, fall));
-        let dir = if let Some(b) = s.bolt {
+        // (a flare falls less: `Twk_Proj_Arrow_Flare`'s own multiplier)
+        let flare_fall = fall / data.pawn("arrow.m_fGravityMultiplier", 1.3).max(0.01) * data.pawn("arrow_flare.m_fGravityMultiplier", 0.5).max(0.01);
+        let (speed, gravity) = s.bolt.map_or((SPEED, GRAVITY), |b| (b.speed, if b.flare { flare_fall } else { fall }));
+        let dir = if s.bolt.is_some_and(|b| b.scripted) {
+            arc(s.from, s.at, speed, gravity)
+        } else if let Some(b) = s.bolt {
             // (at his chest, where he will be as it comes)
             let chest = s.at + Vec3::Y * 0.2;
             let at = arc(s.from, chest + lead * (chest.distance(s.from) / speed), speed, gravity);
@@ -142,9 +164,12 @@ fn loose(
             let a = (rand::random::<f32>() * 2.0 - 1.0) * MISS.to_radians();
             Quat::from_rotation_y(a) * aim(s.from, s.at)
         };
-        let mut e = commands.spawn((Arrow { vel: dir * speed, life: 6.0, source: s.source, bolt: s.bolt.map(|b| b.damage), gravity, loosed: s.from, stuck: false }, Transform::from_translation(s.from).looking_to(dir, Vec3::Y), Visibility::default(), DespawnOnExit(GameState::InGame)));
+        let mut e = commands.spawn((Arrow { vel: dir * speed, life: 6.0, source: s.source, bolt: s.bolt.map(|b| b.damage), gravity, loosed: s.from, stuck: false, stays: s.bolt.is_some_and(|b| b.scripted) }, Transform::from_translation(s.from).looking_to(dir, Vec3::Y), Visibility::default(), DespawnOnExit(GameState::InGame)));
         // (the bolt's model stands in for its arrow)
         crate::powers::projectile_model(&mut e, assets.as_deref(), HitKind::Bolt);
+        if s.bolt.is_some_and(|b| b.flare) {
+            fx.write(crate::particles::SpawnEffect { follow: Some(e.id()), secs: 6.0, ..crate::particles::SpawnEffect::at("flare_trail", Vec3::ZERO) });
+        }
     }
 }
 
@@ -160,6 +185,7 @@ fn fly(
     stats: Res<PlayerStats>,
     mut blasts: MessageWriter<crate::gadgets::Explosion>,
     mut zones: ResMut<crate::danger::DangerZones>,
+    (rigs, joints): (Query<(&Npc, &crate::npc::NpcRig)>, Query<&GlobalTransform>),
     (mut hits, mut npc_hits, mut fx, surfaces, level): (
         MessageWriter<crate::gameplay::PlayerHit>,
         MessageWriter<crate::gameplay::NpcHit>,
@@ -216,6 +242,30 @@ fn fly(
                 corvo = true;
             }
         }
+        // (the scripts' stand in the dead the level lays out: the overseers of the flooded streets)
+        if a.stays {
+            let body = rigs
+                .iter()
+                .filter(|(n, _)| n.is_down())
+                .flat_map(|(_, r)| (0..r.len()).filter_map(|i| r.joint_at(i)))
+                .filter_map(|j| joints.get(j).ok())
+                .filter_map(|g| {
+                    let along = (g.translation() - from).dot(dir);
+                    let near = (0.0..=nearest).contains(&along) && (from + dir * along).distance(g.translation()) < BODY_DEPTH;
+                    near.then_some(along)
+                })
+                .min_by(f32::total_cmp);
+            if let Some(d) = body {
+                if std::env::var_os("DH_NPC_LOG").is_some() {
+                    info!("bolt stands in a body at {:.1}, {:.1} m on", from + dir * d, a.loosed.distance(from + dir * d));
+                }
+                // (its head in to the bone, its shaft out where it came in)
+                t.translation = from + dir * (d + IN_BODY - BOLT_LENGTH);
+                a.stuck = true;
+                a.life = f32::INFINITY;
+                continue;
+            }
+        }
         if let (Some(at), Some(damage)) = (hit, a.bolt) {
             if std::env::var_os("DH_NPC_LOG").is_some() {
                 let what = if corvo { "Corvo" } else if who.is_some() { "another" } else { "the world" };
@@ -229,9 +279,10 @@ fn fly(
                 if let (Some(level), Some((_, toi, surface, normal))) = (level.as_ref(), crate::footsteps::ray_surface_normal(&ctx, &surfaces, from, dir, len + 0.1, walls)) {
                     crate::impacts::spawn(&mut fx, &level.scene, crate::impacts::ARROW, crate::impacts::struck(surface), from + dir * toi, normal);
                 }
-                t.translation = from + dir * nearest;
+                // (standing out of it by its tail)
+                t.translation = from + dir * (nearest + IN_WALL - BOLT_LENGTH);
                 a.stuck = true;
-                a.life = BOLT_STUCK;
+                a.life = if a.stays { f32::INFINITY } else { BOLT_STUCK };
                 continue;
             }
             commands.entity(e).despawn();
