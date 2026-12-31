@@ -1768,6 +1768,9 @@ pub struct NpcStats {
     /// how it paces its fight (its combat behaviour's `DisTweaks_AISubProcess_ManageAttacks`)
     #[serde(default)]
     pub pacing: Option<NpcPacing>,
+    /// its glances at someone it has noticed, by behaviour (`Idle`, `Guard`, `Patrol`, `Search`...)
+    #[serde(default)]
+    pub gaze: std::collections::BTreeMap<String, NpcGaze>,
     /// how danger zones steer it, and the one its aim lays
     #[serde(default)]
     pub danger: NpcDanger,
@@ -1934,6 +1937,17 @@ impl Default for NpcDanger {
     fn default() -> Self {
         NpcDanger { steered: true, smooth: 2.0, fade: 2.0, aim_radius: 0.0, walls: 0 }
     }
+}
+
+/// A behaviour's passing glances (`DisTweaks_AISubProcess_FleetingGaze`): how near (m) and how far
+/// off its facing (degrees) what it looks at may be (`m_fGazeRadius`, `m_fGazeAngleDegrees`), the
+/// time between two and how long one lasts (s: `m_GazeInterval`, `m_GazeDuration`).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct NpcGaze {
+    pub radius: f32,
+    pub angle: f32,
+    pub interval: [f32; 2],
+    pub duration: [f32; 2],
 }
 
 /// A fighter's pacing (`DisTweaks_AISubProcess_ManageAttacks`, at normal difficulty): blows a

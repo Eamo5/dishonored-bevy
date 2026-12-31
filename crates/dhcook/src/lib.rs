@@ -4482,6 +4482,43 @@ impl<'a> Cooker<'a> {
         Some(crate::format::NpcSummon { max, squad, interval, whistle, loudness })
     }
 
+    /// A character's passing glances, by behaviour: each of its brain's `m_BehaviorTweak` (at
+    /// normal difficulty) with a `DisTweaks_AISubProcess_FleetingGaze` among its
+    /// `m_SubProcessTweaks`.
+    fn gazes(&mut self, pawn: &Obj) -> std::collections::BTreeMap<String, crate::format::NpcGaze> {
+        let mut out = std::collections::BTreeMap::new();
+        let Some(brain) = self.tweak_obj(pawn, "m_pBrainTweak") else { return out };
+        let Some((pkg, Value::Array { count, offset, size })) = self.tweak_prop(&brain, "m_BehaviorTweak", 0, 0) else { return out };
+        let behaviours: Vec<Obj> = parse_struct_array(&pkg, offset, size, count)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|b| match b.get_idx("m_Difficulty", 1) {
+                Some(Value::Object(o)) if *o != 0 => self.assets.resolve(&pkg, *o),
+                _ => None,
+            })
+            .collect();
+        for b in behaviours {
+            let class = b.class().to_string();
+            let Some(kind) = class.strip_prefix("DisTweaks_AIBehavior_") else { continue };
+            let Some(g) = self.tweak_objs(&b, "m_SubProcessTweaks").into_iter().find(|o| o.class() == "DisTweaks_AISubProcess_FleetingGaze") else { continue };
+            let ranged = |s: &mut Self, n: &str, d: [f32; 2]| match s.tweak_prop(&g, n, 0, 0) {
+                Some((_, Value::Struct(_, r))) => {
+                    let p = Props(r);
+                    [p.float("m_fMinValue").unwrap_or(d[0]), p.float("m_fMaxValue").unwrap_or(d[1])]
+                }
+                _ => d,
+            };
+            let gaze = crate::format::NpcGaze {
+                radius: self.tweak_float(&g, "m_fGazeRadius", 0).unwrap_or(500.0) * 0.01,
+                angle: self.tweak_float(&g, "m_fGazeAngleDegrees", 0).unwrap_or(80.0),
+                interval: ranged(self, "m_GazeInterval", [8.0, 15.0]),
+                duration: ranged(self, "m_GazeDuration", [1.5, 3.0]),
+            };
+            out.entry(kind.to_string()).or_insert(gaze);
+        }
+        out
+    }
+
     /// How a character paces its fight: its combat behaviour's (its brain's `m_BehaviorTweak`,
     /// at normal difficulty) `DisTweaks_AISubProcess_ManageAttacks` among its
     /// `m_SubProcessTweaks`.
@@ -5170,6 +5207,7 @@ impl<'a> Cooker<'a> {
         st.plague = self.npc_plague(pawn);
         st.gravehound = self.gravehound(pawn);
         st.pacing = self.pacing(pawn);
+        st.gaze = self.gazes(pawn);
         st.summon = self.summon_hounds(pawn);
         st.responses = self.responses(pawn);
         // (`DisDLC06Tweaks_VulnerabilityEx`: killable, off balance; unset, both)

@@ -661,6 +661,8 @@ pub struct Arms {
     pub vulnerable: [bool; 2],
     /// how it paces its fight (its combat behaviour's)
     pub pacing: Option<dhcook::format::NpcPacing>,
+    /// its passing glances, by behaviour
+    pub gaze: std::collections::BTreeMap<String, dhcook::format::NpcGaze>,
     /// how danger zones steer it, and the one its aim lays (`danger`)
     pub danger: dhcook::format::NpcDanger,
     /// its brain holds scenes above its fighting
@@ -680,7 +682,7 @@ pub struct Arms {
 
 impl Default for Arms {
     fn default() -> Self {
-        Arms { melee: 15.0, ranged: 20.0, accuracy: [0.35, 0.1], parry: [0.5, 0.25, 3.0], block_break: [0.3, 0.6], regen: [5.0, 5.0, 15.0], big_hit: 10.0, dodge: 0.0, grenades: Vec::new(), moves: Vec::new(), tunes: None, attract: None, fire: None, taunt: None, plague: None, whiskey: None, witch: None, saw: None, summon: None, vulnerable: [true; 2], responses: Vec::new(), pacing: None, danger: Default::default(), scene_comply: false, turning: LocoTurn::default(), throwing: None, outer_only: Vec::new(), outer_place: None, music: None }
+        Arms { melee: 15.0, ranged: 20.0, accuracy: [0.35, 0.1], parry: [0.5, 0.25, 3.0], block_break: [0.3, 0.6], regen: [5.0, 5.0, 15.0], big_hit: 10.0, dodge: 0.0, grenades: Vec::new(), moves: Vec::new(), tunes: None, attract: None, fire: None, taunt: None, plague: None, whiskey: None, witch: None, saw: None, summon: None, vulnerable: [true; 2], responses: Vec::new(), pacing: None, gaze: Default::default(), danger: Default::default(), scene_comply: false, turning: LocoTurn::default(), throwing: None, outer_only: Vec::new(), outer_place: None, music: None }
     }
 }
 
@@ -867,6 +869,7 @@ impl Arms {
         a.music = st.music;
         a.responses = st.responses.clone();
         a.pacing = st.pacing.clone();
+        a.gaze = st.gaze.clone();
         a.danger = st.danger.clone();
         a.scene_comply = st.scene_comply;
         a.turning = LocoTurn::of(&st.loco);
@@ -2076,13 +2079,19 @@ pub struct HeadTrack {
     gaze: (f32, f32),
 }
 
-/// A glance (`TweaksBehavior_Idle_Default`'s `DisTweaks_AISubProcess_FleetingGaze`, the
-/// patrol's, search's and its search patrol's alike): how near (m), how far off its facing
-/// (degrees), how often and how long (s).
-const GAZE_RADIUS: f32 = 5.0;
-const GAZE_ANGLE: f32 = 80.0;
-const GAZE_INTERVAL: [f32; 2] = [8.0, 15.0];
-const GAZE_DURATION: [f32; 2] = [1.5, 3.0];
+/// A glance (`TweaksBehavior_Idle_Default`'s `DisTweaks_AISubProcess_FleetingGaze`), for a
+/// behaviour that names none of its own.
+const GAZE: dhcook::format::NpcGaze = dhcook::format::NpcGaze { radius: 5.0, angle: 80.0, interval: [8.0, 15.0], duration: [1.5, 3.0] };
+
+/// The glances of what a character is doing.
+fn gaze_of(npc: &Npc) -> dhcook::format::NpcGaze {
+    let kinds: &[&str] = match npc.mode {
+        Mode::Idle => &["Idle"],
+        Mode::Search => &["PatrolSearch", "Search"],
+        _ => &["Patrol"],
+    };
+    kinds.iter().find_map(|k| npc.arms.gaze.get(*k)).copied().unwrap_or(GAZE)
+}
 
 /// Personal space (`TweaksBehavior_TakePosition_Default`'s and the search patrol's
 /// `DisTweaks_AISubProcess_PersonalSpace`): how long its warning runs (`m_fWarnDuration`), and
@@ -2309,21 +2318,28 @@ fn head_track(
         let yaw = ((-to.x).atan2(-to.z) - npc.yaw + PI).rem_euclid(TAU) - PI;
         let near = flat < 6.0;
         // now and then a glance at Corvo, not its enemy, seen close by before it
-        // (`DisAISubProcessFleetingGaze`: its top noted proxy within `m_fGazeRadius` 500 uu and
-        // `m_fGazeAngleDegrees` 80 of its facing, every `m_GazeInterval` 8-15 s for
-        // `m_GazeDuration` 1.5-3 s; the player alone, and the angle either side, our reading)
+        // (`DisAISubProcessFleetingGaze`: its top noted proxy within `m_fGazeRadius` and
+        // `m_fGazeAngleDegrees` of its facing, `m_GazeInterval` after the last for
+        // `m_GazeDuration`; the player alone, the angle either side, and the wait from a glance's
+        // end, our reading: the suspicious have 1-3 s between glances of 8-15 s)
+        let gaze = gaze_of(npc);
         track.gaze.0 = (track.gaze.0 - dt).max(0.0);
         track.gaze.1 = (track.gaze.1 - dt).max(0.0);
         let can_gaze = !npc.hostile()
             && npc.sees_player
-            && flat < GAZE_RADIUS
-            && yaw.abs() < GAZE_ANGLE.to_radians()
+            && flat < gaze.radius
+            && yaw.abs() < gaze.angle.to_radians()
             && matches!(npc.mode, Mode::Idle | Mode::Patrol | Mode::Return | Mode::Search)
             && !scripted;
         if !can_gaze {
             track.gaze.1 = 0.0;
         } else if track.gaze.0 <= 0.0 {
-            track.gaze = (GAZE_INTERVAL[0] + rand::random::<f32>() * (GAZE_INTERVAL[1] - GAZE_INTERVAL[0]), GAZE_DURATION[0] + rand::random::<f32>() * (GAZE_DURATION[1] - GAZE_DURATION[0]));
+            let roll = |r: [f32; 2]| r[0] + rand::random::<f32>() * (r[1] - r[0]);
+            let lasts = roll(gaze.duration);
+            track.gaze = (lasts + roll(gaze.interval), lasts);
+            if std::env::var_os("DH_LOOK_LOG").is_some() {
+                info!("glance: {} ({}) {:?} at {flat:.1} m for {lasts:.1} s, the next in {:.1} s", npc.name, npc.pawn, npc.mode, track.gaze.0);
+            }
         }
         let gazing = track.gaze.1 > 0.0;
         // a clip it plays (the body's, the upper body's or a gesture's) turning its look off

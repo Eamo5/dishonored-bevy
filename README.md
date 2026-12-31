@@ -504,6 +504,13 @@ are in the settings file, `pad_binding_set` 0-3):
   rounds one every 5 to 10 s, standing weeping every 0 to 2 s, and a grave hound every 20 to 40 s,
   where the others wait 30 to 60. Before, only the armed made any, so a weeper never did. In a
   minute in the flooded streets two weepers and an infected thug by Corvo made 20 between them.
+- **Glances of their own** (`DisTweaks_AISubProcess_FleetingGaze`, now read from each behaviour of a
+  character's brain): on their rounds the suspicious, Slackjaw's men among them, look at Corvo from
+  up to 20 m and 120 degrees off for 8 to 15 s, 1 to 3 s apart, and the friendly, Emily among them,
+  from up to 10 m for 5 to 8 s. Before, all had the common 5 m, 80 degrees and 1.5 to 3 s. The wait
+  is counted from a glance's end (our reading: the suspicious's would make no sense otherwise). In
+  45 s in the distillery four thugs made 12, from 3.7 to 15.7 m; the friendly ones' are from the
+  data alone, not yet seen in game.
 - **Characters' own room and nerve**: weepers keep 15 cm about them and hounds 25 as they walk
   (their own `m_fAvoidanceDefaultRadius`), where the others keep 10; and Daud's lieutenant chokes on
   choke dust for 1 s (`m_fSmokeGrenadeStunTime`), not the others' 4. Before, all had the common
@@ -1124,7 +1131,7 @@ fields no longer show their stand-in "WW" behind the title.
   research decoded the pause) or speaks with him
   close by (or, not his enemy, now and then catches sight of him within 5 m before it: every
   8-15 s for 1.5-3 s, `DisAISubProcessFleetingGaze`'s `m_GazeInterval` and `m_GazeDuration`, its
-  `m_fGazeRadius` 500 uu and `m_fGazeAngleDegrees` 80 either side, our reading) turns to him with the original's look-at grids (`DisLookatConfig.DefaultLookatConfig`,
+  `m_fGazeRadius` 500 uu and `m_fGazeAngleDegrees` 80 either side, our reading; the suspicious and the friendly have their own, further on) turns to him with the original's look-at grids (`DisLookatConfig.DefaultLookatConfig`,
   an `ArkComponentLookatConfig`, as roshan's r614/blink research read it). Each of its modes, by
   stance (empty-handed, sword drawn, a search's patrol stance: the stance of the clip it plays) and
   gait (idle, walk, run), gives the torso's and the head's reach right, left, up and down (an
