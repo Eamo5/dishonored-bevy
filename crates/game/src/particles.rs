@@ -101,6 +101,11 @@ struct Lens {
     /// no more particles: the last ones run out
     stopping: bool,
     age: f32,
+    /// how strongly it shows, and how fast that rises (a second) or, stopped, falls; none, at once
+    /// (the scripts' `m_fLoopingBlendInTime`, `m_fLoopingBlendOutTime`: 0x009EA7F0, 0x009EA870)
+    strength: f32,
+    rise: Option<f32>,
+    fall: Option<f32>,
 }
 
 /// The Drop Attack trial's fall (`DisSeqAct_DLC05_FallSpeedFX`), while the scripts have it on:
@@ -253,6 +258,7 @@ fn lens_effects(
         for mut em in &mut emitters {
             if let Some(l) = em.lens.as_mut().filter(|l| l.op == op) {
                 l.stopping = true;
+                l.fall = vm.lens_fades.get(&op).map(|f| f[1]).filter(|t| *t > 0.0).map(|t| 1.0 / t);
             }
         }
         let Some((system, looping, life)) = start else { continue };
@@ -270,6 +276,7 @@ fn lens_effects(
         let emitters = emitter_states(&mut commands, sys, None, &assets, &mut meshes, xf.w_axis.truncate(), false);
         // (the effect actor's LifeSpan ends even a looping one)
         let life = if life > 0.0 { Some(life) } else if looping { None } else { Some(20.0) };
+        let rise = vm.lens_fades.get(&op).map(|f| f[0]).filter(|t| *t > 0.0).map(|t| 1.0 / t);
         commands.spawn((
             ParticleEmitter {
                 index: u32::MAX,
@@ -292,7 +299,7 @@ fn lens_effects(
                 follow: Some((ce, Vec3::ZERO)),
                 turn: None,
                 view: false,
-                lens: Some(Lens { op, looping, stopping: false, age: 0.0 }),
+                lens: Some(Lens { op, looping, stopping: false, age: 0.0, strength: if rise.is_some() { 0.0 } else { 1.0 }, rise, fall: None }),
                 last_pos: xf.w_axis.truncate(),
                 beam_to: None,
                 params: Vec::new(),
@@ -1451,12 +1458,21 @@ fn simulate(
             if let Some(sys) = data.scene.particle_systems.get(em.system as usize) {
                 let l = em.lens.as_mut().unwrap();
                 l.age += dt;
+                match (l.stopping, l.rise, l.fall) {
+                    (true, _, Some(r)) => l.strength = (l.strength - r * dt).max(0.0),
+                    (false, Some(r), _) => l.strength = (l.strength + r * dt).min(1.0),
+                    _ => {}
+                }
+                let faded = l.stopping && l.fall.is_some() && l.strength <= 0.0;
+                if (l.rise.is_some() || l.fall.is_some()) && std::env::var_os("DH_PFX_LOG").is_some() {
+                    info!("lens {:#x} at {:.2} s: strength {:.2}{}", l.op, l.age, l.strength, if l.stopping { ", going" } else { "" });
+                }
                 let spent = sys.emitters.iter().zip(em.emitters.iter()).all(|(def, st)| {
                     let loops = value(&def.required, "EmitterLoops", 0.0) as u32;
                     loops > 0 && st.loops >= loops
                 });
                 let empty = em.emitters.iter().all(|st| st.particles.is_empty());
-                if l.age > 0.5 && empty && (l.stopping || (!l.looping && spent)) {
+                if faded || l.age > 0.5 && empty && (l.stopping || (!l.looping && spent)) {
                     em.life = Some(0.0);
                 }
             }
@@ -1614,7 +1630,9 @@ fn simulate(
             continue;
         }
         let (xf, scale) = (em.xf, em.scale);
-        let halt = em.lens.as_ref().is_some_and(|l| l.stopping) || dying;
+        let strength = em.lens.as_ref().map_or(1.0, |l| l.strength);
+        // (one fading out goes on as it dims)
+        let halt = em.lens.as_ref().is_some_and(|l| l.stopping && l.fall.is_none()) || dying;
         let rain_box = rain_box && em.index != u32::MAX;
         let mut impacts: Vec<Vec3> = Vec::new();
         // the emitter's own velocity (what it rides on), for `VelocityInheritParent`
@@ -1724,6 +1742,7 @@ fn simulate(
                     let shown = match st.particles.get(k) {
                         Some(p) => {
                             let (color, alpha, size) = over_life(def, p);
+let alpha = alpha * strength;
                             if let (Some(wl), Ok(mut tag)) = (lighting.as_mut().filter(|_| mat.original()), tags.get_mut(e)) {
                                 let slot = wl.particle_slot(meshed, color.extend(alpha).to_array());
                                 meshed += 1;
@@ -1845,6 +1864,7 @@ fn simulate(
                 }
                 let p = &st.particles[i];
                 let (color, alpha, size) = over_life(def, p);
+let alpha = alpha * strength;
                 // (orbiting about where it is: `ParticleModuleOrbit`, in the emitter's frame)
                 let at = match p.orbit {
                     Some((off, rot, _)) => {

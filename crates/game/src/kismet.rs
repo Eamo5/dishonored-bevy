@@ -2406,6 +2406,8 @@ pub struct Vm {
     /// items put in Corvo's hands (`DisSeqAct_EquipItemType`): targets, item class
     /// (who, what, in the left hand, at once: no clip)
     pub equip: Vec<(Vec<Val>, String, bool, bool)>,
+    /// how long the scripts' lens effects take to come up and to go (s), by op
+    pub lens_fades: HashMap<u32, [f32; 2]>,
     /// camera lens effects (`DisSeqAct_SpawnCameraLensEffect`): op, and to start (particle
     /// system, looping, life span) or else stop looping
     pub lens: Vec<(u32, Option<(u32, bool, f32)>)>,
@@ -2684,6 +2686,7 @@ impl Vm {
             vanish: Vec::new(),
             player_track: None,
             lens: Vec::new(),
+            lens_fades: HashMap::new(),
             fall_fx: Vec::new(),
             equip: Vec::new(),
             rain: None,
@@ -4988,6 +4991,12 @@ impl Vm {
             }
             "DisSeqAct_SpawnCameraLensEffect" => {
                 // spawn (0) / stop looping (1); "Finished" (0) when it is over
+                let fades = ["m_fLoopingBlendInTime", "m_fLoopingBlendOutTime"].map(|k| self.read_f(op, k, k, 0.0));
+                if fades.iter().any(|t| *t > 0.0) {
+                    self.lens_fades.insert(op, fades);
+                } else {
+                    self.lens_fades.remove(&op);
+                }
                 if input == 0 {
                     match self.pi(op, "lens_system") {
                         Some(sys) => {

@@ -489,6 +489,12 @@ are in the settings file, `pad_binding_set` 0-3):
   conversations at the Boyles' party): one doesn't start while a wall stands between its own speaker
   and that one. Before, it wasn't read, and guests on different floors could begin one. Seen in the
   party's log: guests side by side are in sight, those a floor apart or across the house are not.
+- **The scripts' lens effects come up and go over their times** (`DisSeqAct_SpawnCameraLensEffect`'s
+  `m_fLoopingBlendInTime` and `m_fLoopingBlendOutTime`, linked on the Hound Pits' and the Flooded
+  District's sickness): the effect's strength rises to whole over the one and, told to stop, falls to
+  none over the other (0x009EA870), taken as each particle's opacity (our reading); with no time, at
+  once. Before, neither was read: it came on whole, and its last particles ran out. Seen in the log at
+  the Hound Pits: up in 0.7 s, gone in 1.0 s.
 - **Corners at a landing's edge**: a character on its path turns for the next corner half a metre short
   of one only where the straight way on stays on the navigation mesh; elsewhere it goes right up to
   it, or on after 0.6 s if it can't. Before, it always turned early: in the Tower's yard a guard sent
