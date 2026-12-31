@@ -495,6 +495,11 @@ are in the settings file, `pad_binding_set` 0-3):
   Thalia's guard James stood up beside the thugs questioning her and cut them down, breaking off that
   scene 0.6 s in. He lies dead there now and the scene plays on; so do four wolfhounds in the
   Overseers' kennel, and two guards at the Hound Pits lie unconscious.
+- **Bodies still to be found** (`m_bSpawnDead_AlreadyHandled` false; the class's own, true, has the
+  guards pass a placed body by): on the bridge, in the slaughterhouse and in Slackjaw's streets a few
+  bodies lying there from the start count as any other for whoever comes upon them. Before, none did.
+  Tried with one of the bridge's laid on a guard's round: marked so, he finds it from 4.9 m; marked as
+  handled, he walks past it.
 - **"Talk" only where there is something to say**: the prompt shows on a character only while its
   "player used" hook leads on to a conversation that can be had now, or to something for the scripts
   (our reading; a branch counts where any of its ways does). Before, having the hook was enough: at

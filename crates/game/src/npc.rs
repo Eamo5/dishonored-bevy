@@ -469,6 +469,8 @@ pub struct Npc {
     pub saw_body: bool,
     /// Pre-placed corpse: lies dead from the start and doesn't alarm guards.
     pub corpse: bool,
+    /// one still to be found by them (`Spawner::unhandled`)
+    pub unhandled: bool,
     /// killed by the scripts themselves (the Empress), not by anyone
     pub scripted_death: bool,
     /// Ground speeds: walk, alert walk, run, panic run (from the animations' root motion).
@@ -3125,6 +3127,7 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
         trail_idx: 0,
         saw_body: false,
         corpse,
+        unhandled: corpse && sp.unhandled,
         scripted_death: false,
         gait: [WALK, ALERT_WALK, RUN, RUN],
         // (the everyday voice of the same actor as the level's own, where that names one,
@@ -4530,7 +4533,7 @@ pub(crate) fn npc_perception(
     // light, their faction, whether one has looked them over)
     let bodies: Vec<(Entity, Vec3, f32, String, bool)> = npcs
         .iter()
-        .filter(|(e, n, _)| n.is_down() && !n.corpse && carry.body != Some(*e))
+        .filter(|(e, n, _)| n.is_down() && (!n.corpse || n.unhandled) && carry.body != Some(*e))
         .map(|(e, n, t)| (e, t.translation, body_lights.get(e).map_or(0.0, |l| l.0), n.faction.clone(), handled.0.contains(&e)))
         .collect();
     // (the body Corvo carries: whose side it was on)
@@ -5183,7 +5186,7 @@ pub(crate) fn npc_brain(
     // the others, for feuds between factions
     let others: Vec<(Entity, Vec3, String, bool, u32, f32)> = npcs.iter().map(|(e, n, t)| (e, t.translation, n.faction.clone(), n.is_down() || n.kind == Kind::Story, n.spawner, n.health)).collect();
     // (the bodies lying about, for a searcher done looking one over)
-    let downed: Vec<(Entity, Vec3, String)> = npcs.iter().filter(|(_, n, _)| n.is_down() && !n.corpse).map(|(e, n, t)| (e, t.translation, n.faction.clone())).collect();
+    let downed: Vec<(Entity, Vec3, String)> = npcs.iter().filter(|(_, n, _)| n.is_down() && (!n.corpse || n.unhandled)).map(|(e, n, t)| (e, t.translation, n.faction.clone())).collect();
     let factions = level.as_ref().map(|l| &l.scene.factions);
     let wall_filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_SIGHT));
     let way_filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_NPC_WALL));

@@ -3231,6 +3231,10 @@ pub struct Spawner {
     /// the body it makes (`m_bSpawnDead`) is only out cold (`m_bTreatAsKnockedOut`)
     #[serde(default)]
     pub knocked_out: bool,
+    /// the body it makes is still to be found by the guards (`m_bSpawnDead_AlreadyHandled` false;
+    /// the class's own, true, has them pass it by)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unhandled: bool,
 }
 
 fn yes() -> bool {
