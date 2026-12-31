@@ -55,6 +55,8 @@ pub struct NavState {
     pub points: Vec<Vec3>,
     pub next: usize,
     pub age: f32,
+    /// how long it has been close to a corner it can't cut
+    pub cornering: f32,
     /// the way there runs only through walls it may not enter: it waits
     pub barred: bool,
     /// both ends on the mesh, no way between them
@@ -349,6 +351,13 @@ impl NavGrid {
         None
     }
 
+    /// Whether the first steps straight from `from` towards `to` stay on the mesh.
+    fn clear(&self, from: Vec3, to: Vec3) -> bool {
+        let way = to - from;
+        let len = way.with_y(0.0).length();
+        (1..=8).map(|i| i as f32 * 0.2).take_while(|s| *s < len).all(|s| self.on_mesh(from + way * (s / len)))
+    }
+
     /// The corners from feet at `from` to `to` (ending at `to`), or none when either is off the
     /// mesh or they don't connect.
     pub fn path(&self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
@@ -502,7 +511,20 @@ pub fn steer_barred(grid: Option<&NavGrid>, budget: &mut PathBudget, nav: &mut N
     if nav.points.is_empty() {
         return goal;
     }
-    while nav.next + 1 < nav.points.len() && (nav.points[nav.next] - feet).with_y(0.0).length() < 0.5 {
+    // (a corner is cut only where the way on from here stays on the mesh: turning half a metre
+    // short of one at a landing's edge, a guard running ran off it. One not quite got to is let go
+    // after a moment)
+    while nav.next + 1 < nav.points.len() {
+        let off = (nav.points[nav.next] - feet).with_y(0.0).length();
+        if off >= 0.5 {
+            nav.cornering = 0.0;
+            break;
+        }
+        if off >= 0.2 && nav.cornering < 0.6 && !grid.clear(feet, nav.points[nav.next + 1]) {
+            nav.cornering += dt;
+            break;
+        }
+        nav.cornering = 0.0;
         nav.next += 1;
     }
     let p = nav.points[nav.next.min(nav.points.len() - 1)];

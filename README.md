@@ -489,6 +489,11 @@ are in the settings file, `pad_binding_set` 0-3):
   conversations at the Boyles' party): one doesn't start while a wall stands between its own speaker
   and that one. Before, it wasn't read, and guests on different floors could begin one. Seen in the
   party's log: guests side by side are in sight, those a floor apart or across the house are not.
+- **Corners at a landing's edge**: a character on its path turns for the next corner half a metre short
+  of one only where the straight way on stays on the navigation mesh; elsewhere it goes right up to
+  it, or on after 0.6 s if it can't. Before, it always turned early: in the Tower's yard a guard sent
+  running to his post ran off the landing's inside corner into the gap beside the catwalk and stood
+  there, 3.9 m short. He now gets there.
 - **How a scripted follow ends** (`DisSeqAct_AIDoFollow`: six of the maps' 46 have something wired to
   it): told to stop, one who was following tells its op "Aborted"; one whose leader is killed or
   knocked out follows no more and tells it "Failed" (our reading, from what the maps wire there).
