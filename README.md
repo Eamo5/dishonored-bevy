@@ -508,9 +508,15 @@ are in the settings file, `pad_binding_set` 0-3):
   (`m_fCylinderHalfHeight`: a tallboy's 320 uu, a man's 96, most women's 89, Emily's 73, a hound's
   55), so its skeleton's lowest point is its floor. Before, all hung from a man's 0.97 m: tallboys
   stood 2.2 m deep in the ground, their claws and the ends of their stilts buried, and hounds hung
-  0.4 m in the air. A tallboy also sees and aims from its own height now, not from 1.7 m. Seen at
-  the flooded gate (tallboys), in the Overseers' back yard (a hound) and outside the Golden Cat (a
-  courtesan, a guard, his body carried); Emily's 24 cm are from the data, not yet seen in game.
+  0.4 m in the air. Seen at the flooded gate (tallboys), in the Overseers' back yard (a hound) and
+  outside the Golden Cat (a courtesan, a guard, his body carried); Emily's 24 cm are from the data,
+  not yet seen in game.
+- **A tallboy's rider** is a man 5 m up (his `head_jnt` against a man's), and has a body to hit
+  there: bolts and bullets find him, his head and limbs told apart as a man's. Before, only the
+  lowest 1.9 m of a tallboy could be hit, and a bolt at the rider passed through him. At the Hound
+  Pits three bolts took 40 (he was unaware), 20, and, at his head, his life. Everyone's eyes are
+  now at the height of their own head: a tallboy's 6.7 m up, not 1.7, a hound's and Emily's lower
+  than a man's.
 - **A tallboy's tread** (`m_iFootfallDamage` 10, `m_fFootfallDamageRadius` 50 uu, which no other
   character has): a stilt coming down within 50 cm of Corvo's body takes 10 of his health. Before,
   it did nothing. With him put in one's way again and again, 7 of 18 steps landed on him, and

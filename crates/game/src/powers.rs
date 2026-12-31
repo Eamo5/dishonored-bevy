@@ -1609,7 +1609,8 @@ fn use_power(
                 }
                 if let Ok((_, nt, n)) = npcs.get(hit) {
                     // the shot's damage by range, to the head (a kill), on the unaware
-                    let head = at.y - nt.translation.y > HEAD;
+                    let up = n.body_y(at.y - nt.translation.y);
+                    let head = up > HEAD;
                     let damage = attrs.bullet.damage(toi, head, n.alert != crate::npc::Alert::Combat);
                     if head {
                         commands.entity(hit).try_insert(crate::npc::HeadHit);
@@ -1617,7 +1618,7 @@ fn use_power(
                         if attrs.bullet.head_kill && !n.is_down() && n.min_health <= 0.0 {
                             sfx.write(PostEvent::named("Snd_UI_One_Shot_Kill", None));
                         }
-                    } else if at.y - nt.translation.y < LEGS {
+                    } else if up < LEGS {
                         let f = n.forward();
                         commands.entity(hit).try_insert(crate::npc::LegHit((at - nt.translation).dot(Vec3::new(-f.z, 0.0, f.x)) > 0.0));
                     }
@@ -2088,7 +2089,8 @@ pub(crate) fn update_projectiles(
                 if !npc.is_down() || (npc.mode == crate::npc::Mode::Unconscious && matches!(pr.kind, HitKind::Bolt | HitKind::Fire)) {
                     // the region struck: the head, the torso, else a limb (below the hips, or out
                     // to the side of its chest)
-                    let local = t.translation - nt.translation;
+                    let mut local = t.translation - nt.translation;
+                    local.y = npc.body_y(local.y);
                     let f = npc.forward();
                     let side = local.with_y(0.0).dot(Vec3::new(-f.z, 0.0, f.x)).abs();
                     let head = local.y > HEAD;
