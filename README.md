@@ -553,7 +553,9 @@ are in the settings file, `pad_binding_set` 0-3):
   that showed was a coloured line. The one grenade, in Daud's base, is thrown at its own 7 m/s with
   the common grenade's fuse and blast (`Twk_Proj_Grenade`): set off by hand, it cleared the fence
   and burst in the water behind. Not seen in game: Slackjaw's streets' three and the sewer's flare.
-  These bolts can't be picked up yet.
+  Corvo may pick these bolts up (`m_bCanRecoverAmmoInBodies`, `m_bCanRecoverAmmoInEnvironment`):
+  he took one out of an overseer, and with a full quiver was told he can't carry more. They are
+  fixed to the body they stand in, as his own are.
 - **Glances of their own** (`DisTweaks_AISubProcess_FleetingGaze`, now read from each behaviour of a
   character's brain): on their rounds the suspicious, Slackjaw's men among them, look at Corvo from
   up to 20 m and 120 degrees off for 8 to 15 s, 1 to 3 s apart, and the friendly, Emily among them,

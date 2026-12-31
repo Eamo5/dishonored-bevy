@@ -66,8 +66,9 @@ pub(crate) struct Arrow {
     gravity: f32,
     loosed: Vec3,
     stuck: bool,
-    /// left standing where it strikes (the scripts')
+    /// left standing where it strikes (the scripts'), and a flare
     stays: bool,
+    flare: bool,
 }
 
 impl Arrow {
@@ -161,7 +162,7 @@ fn loose(
             let a = (rand::random::<f32>() * 2.0 - 1.0) * MISS.to_radians();
             Quat::from_rotation_y(a) * aim(s.from, s.at)
         };
-        let mut e = commands.spawn((Arrow { vel: dir * speed, life: 6.0, source: s.source, bolt: s.bolt.map(|b| b.damage), gravity, loosed: s.from, stuck: false, stays: s.bolt.is_some_and(|b| b.scripted) }, Transform::from_translation(s.from).looking_to(dir, Vec3::Y), Visibility::default(), DespawnOnExit(GameState::InGame)));
+        let mut e = commands.spawn((Arrow { vel: dir * speed, life: 6.0, source: s.source, bolt: s.bolt.map(|b| b.damage), gravity, loosed: s.from, stuck: false, stays: s.bolt.is_some_and(|b| b.scripted), flare: s.bolt.is_some_and(|b| b.flare) }, Transform::from_translation(s.from).looking_to(dir, Vec3::Y), Visibility::default(), DespawnOnExit(GameState::InGame)));
         // (the bolt's model stands in for its arrow)
         crate::powers::projectile_model(&mut e, assets.as_deref(), HitKind::Bolt);
         if s.bolt.is_some_and(|b| b.flare) {
@@ -182,7 +183,7 @@ fn fly(
     stats: Res<PlayerStats>,
     mut blasts: MessageWriter<crate::gadgets::Explosion>,
     mut zones: ResMut<crate::danger::DangerZones>,
-    (rigs, joints): (Query<(&Npc, &crate::npc::NpcRig)>, Query<&GlobalTransform>),
+    (rigs, joints, assets): (Query<(Entity, &Npc, &crate::npc::NpcRig)>, Query<&GlobalTransform>, Option<Res<GameAssets>>),
     (mut hits, mut npc_hits, mut fx, surfaces, level): (
         MessageWriter<crate::gameplay::PlayerHit>,
         MessageWriter<crate::gameplay::NpcHit>,
@@ -243,21 +244,26 @@ fn fly(
         if a.stays {
             let body = rigs
                 .iter()
-                .filter(|(n, _)| n.is_down())
-                .flat_map(|(_, r)| (0..r.len()).filter_map(|i| r.joint_at(i)))
-                .filter_map(|j| joints.get(j).ok())
-                .filter_map(|g| {
+                .filter(|(_, n, _)| n.is_down())
+                .flat_map(|(ne, _, r)| (0..r.len()).filter_map(move |i| Some((ne, i, r.joint_at(i)?))))
+                .filter_map(|(ne, i, j)| Some((ne, i, *joints.get(j).ok()?)))
+                .filter_map(|(ne, i, g)| {
                     let along = (g.translation() - from).dot(dir);
                     let near = (0.0..=nearest).contains(&along) && (from + dir * along).distance(g.translation()) < BODY_DEPTH;
-                    near.then_some(along)
+                    near.then_some((along, (ne, i, g)))
                 })
-                .min_by(f32::total_cmp);
-            if let Some(d) = body {
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((d, bone)) = body {
                 if std::env::var_os("DH_NPC_LOG").is_some() {
                     info!("bolt stands in a body at {:.1}, {:.1} m on", from + dir * d, a.loosed.distance(from + dir * d));
                 }
                 // (its head in to the bone, its shaft out where it came in)
                 t.translation = from + dir * (d + IN_BODY - crate::powers::BOLT_DEPTH);
+                if !a.flare {
+                    crate::powers::settle_bolt(&mut commands, assets.as_deref(), *t, Some(bone));
+                    commands.entity(e).despawn();
+                    continue;
+                }
                 a.stuck = true;
                 a.life = f32::INFINITY;
                 continue;
@@ -277,6 +283,11 @@ fn fly(
                     crate::impacts::spawn(&mut fx, &level.scene, crate::impacts::ARROW, crate::impacts::struck(surface), from + dir * toi, normal);
                 }
                 t.translation = from + dir * nearest;
+                if a.stays && !a.flare {
+                    crate::powers::settle_bolt(&mut commands, assets.as_deref(), *t, None);
+                    commands.entity(e).despawn();
+                    continue;
+                }
                 a.stuck = true;
                 a.life = if a.stays { f32::INFINITY } else { BOLT_STUCK };
                 continue;

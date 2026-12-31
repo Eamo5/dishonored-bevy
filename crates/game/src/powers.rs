@@ -712,6 +712,25 @@ pub(crate) fn save_projectiles<'a>(projectiles: impl IntoIterator<Item = (&'a Pr
     }).collect()
 }
 
+/// A bolt come to rest that Corvo may pick up (the scripts': `Twk_Proj_ScriptedBolt`'s
+/// `m_bCanRecoverAmmoInEnvironment`, `m_bCanRecoverAmmoInBodies`): where it stands, and the body
+/// it stands in (whose, which bone, where that is).
+pub(crate) fn settle_bolt(commands: &mut Commands, assets: Option<&GameAssets>, at: Transform, body: Option<(Entity, usize, GlobalTransform)>) {
+    let attachment = body.map(|(npc, bone, frame)| BoltAttachment {
+        npc,
+        bone: Some(bone),
+        offset: frame.affine().inverse().transform_point3(at.translation),
+        rotation: frame.compute_transform().rotation.inverse() * at.rotation,
+    });
+    let mut e = commands.spawn((
+        Projectile { vel: Vec3::ZERO, kind: HitKind::Bolt, life: 5.0, stuck: true, recoverable: true, attachment },
+        at,
+        Visibility::default(),
+        DespawnOnExit(GameState::InGame),
+    ));
+    projectile_model(&mut e, assets, HitKind::Bolt);
+}
+
 /// A bolt's length (m: `Crossbows.bolt_01`, modelled forward from its tail), and how deep its head
 /// goes into what it strikes (our reading).
 const BOLT_LENGTH: f32 = 0.445;

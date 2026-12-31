@@ -1028,6 +1028,11 @@ fn run_script(
             let (name, n) = crate::gadgets::give_ammo(&mut stats, &attrs, ty, n);
             info!("script: {name} +{n}");
         }
+        "bolts" => {
+            // (tests) bolts N: his quiver holds N
+            stats.bolts = cmd.get(1).and_then(|v| v.parse().ok()).unwrap_or(0).min(attrs.bolt_capacity);
+            info!("script: bolts {} of {}", stats.bolts, attrs.bolt_capacity);
+        }
         "tutnote" => {
             // (tests) tutnote DTN_NAME: a tutorial note received, as a pickup hands it over
             if let Some(id) = cmd.get(1) {
