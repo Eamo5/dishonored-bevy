@@ -185,6 +185,11 @@ impl Npc {
         if self.head_rise > RIDER && y > RIDER { y - self.head_rise } else { y }
     }
 
+    /// Its crown above its centre (m): a tallboy's is its rider's.
+    pub fn crown(&self) -> f32 {
+        NPC_CENTER + if self.head_rise > RIDER { self.head_rise } else { 0.0 }
+    }
+
     /// The middle of its body nearest to `at`, its centre at `centre`: a tallboy has its rider's
     /// too.
     pub fn near_middle(&self, centre: Vec3, at: Vec3) -> Vec3 {

@@ -410,8 +410,8 @@ fn special_moves(
     // falling onto someone
     if armed && !p.grounded && p.velocity.y < -2.5 {
         let feet = pt.translation - Vec3::Y * (crate::player::STAND_HALF + crate::player::RADIUS);
-        sp.drop = npcs.iter().filter(|(_, n, _)| !n.is_down() && n.kind != crate::npc::Kind::Creature).any(|(_, _, nt)| {
-            let d = nt.translation + Vec3::Y * crate::npc::NPC_CENTER - feet;
+        sp.drop = npcs.iter().filter(|(_, n, _)| !n.is_down() && n.kind != crate::npc::Kind::Creature).any(|(_, n, nt)| {
+            let d = nt.translation + Vec3::Y * n.crown() - feet;
             d.with_y(0.0).length() < 1.6 && d.y < 0.6 && d.y > -6.0
         });
         return;
@@ -1001,8 +1001,8 @@ pub(crate) fn sword_input(
         let below = npcs
             .iter()
             .filter(|(_, n, _)| !n.is_down() && n.kind != crate::npc::Kind::Creature && assassinable(n))
-            .map(|(e, n, nt)| (e, n, nt, nt.translation + Vec3::Y * crate::npc::NPC_CENTER - feet))
-            .filter(|(_, _, nt, d)| d.y < 0.6 && pt.translation.y - (nt.translation.y + crate::npc::NPC_CENTER) <= deepest && (nt.translation + Vec3::Y * crate::npc::NPC_CENTER).distance(eye) < reach)
+            .map(|(e, n, nt)| (e, n, nt, nt.translation + Vec3::Y * n.crown() - feet))
+            .filter(|(_, n, nt, d)| d.y < 0.6 && pt.translation.y - (nt.translation.y + n.crown()) <= deepest && (nt.translation + Vec3::Y * n.crown()).distance(eye) < reach)
             .min_by(|a, b| a.3.length().total_cmp(&b.3.length()));
         if let Some((e, n, nt, _)) = below {
             // the side Corvo came from, as the victim faces

@@ -520,7 +520,10 @@ are in the settings file, `pad_binding_set` 0-3):
   22 of Corvo's health from 11.5 m), and his awareness marker stands over his head. A blast is
   measured to the nearer of his two bodies: one 1.2 m from the rider did 0.4 of its damage before,
   counted from the stilts, and does all of it now. Clouds of acid and choke dust, and the bolts of
-  traps, watchtowers and other tallboys, are measured the same way, not yet tried in game.
+  traps, watchtowers and other tallboys, are measured the same way, not yet tried in game. Falling
+  onto one, Corvo assassinates the rider, as he does a man: before, the drop looked for a man's
+  crown among the stilts and found none. There is no drop clip of a tallboy's own in the maps
+  looked at, so he falls limp.
 - **A tallboy's tread** (`m_iFootfallDamage` 10, `m_fFootfallDamageRadius` 50 uu, which no other
   character has): a stilt coming down within 50 cm of Corvo's body takes 10 of his health. Before,
   it did nothing. With him put in one's way again and again, 7 of 18 steps landed on him, and
