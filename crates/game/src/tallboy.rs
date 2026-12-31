@@ -28,6 +28,8 @@ pub struct TallboyShot {
     pub at: Vec3,
     pub hit: bool,
     pub source: Entity,
+    /// a plain bolt of this damage, not an arrow that bursts (an assassin's wrist bow)
+    pub bolt: Option<f32>,
 }
 
 #[derive(Component)]
@@ -35,12 +37,20 @@ pub(crate) struct Arrow {
     vel: Vec3,
     life: f32,
     source: Entity,
+    bolt: Option<f32>,
+    /// what it falls by (m/s2), where it was loosed, and whether it stands in a wall
+    gravity: f32,
+    loosed: Vec3,
+    stuck: bool,
 }
 
 impl Arrow {
     /// Turned along a Wind Blast: back the way the blast goes, its bow's tallboy no longer
     /// spared.
     pub(crate) fn blown(&mut self, dir: Vec3) {
+        if self.stuck {
+            return;
+        }
         self.vel = dir * self.vel.length().max(SPEED);
         self.source = Entity::PLACEHOLDER;
     }
@@ -55,6 +65,12 @@ const DANGER_AHEAD: f32 = 2.0;
 const GRAVITY: f32 = 9.81 * 0.5;
 /// The most a miss turns aside (`m_fCheatAngleDeviation`).
 const MISS: f32 = 30.0;
+/// An assassin's bolt (`Twk_Inv_AssassinHand`'s `DisTweaks_NPCFireBow`): its speed
+/// (`m_fProjectileSpeed`, 4000 uu/s), the most a miss turns aside, and how long it stands where it
+/// struck (s, as Corvo's do).
+const BOLT_SPEED: f32 = 40.0;
+const BOLT_MISS: f32 = 50.0;
+const BOLT_STUCK: f32 = 5.0;
 /// The burst (`TallboyArrowExplosion_Twk`): damage, full within, nothing past (m).
 const BLAST: (f32, f32, f32) = (40.0, 1.0, 5.0);
 /// How far under Corvo it looks for the ground to aim at (3 m: 300 uu).
@@ -63,13 +79,18 @@ const GROUND: f32 = 3.0;
 /// The launch direction from `from` that brings an arrow at `SPEED` down on `to` (the low arc),
 /// else straight at it raised to 45 degrees.
 pub fn aim(from: Vec3, to: Vec3) -> Vec3 {
+    arc(from, to, SPEED, GRAVITY)
+}
+
+/// The same for any speed and fall.
+fn arc(from: Vec3, to: Vec3, speed: f32, gravity: f32) -> Vec3 {
     let d = to - from;
     let flat = d.with_y(0.0);
     let x = flat.length().max(0.01);
     let y = d.y;
-    let v2 = SPEED * SPEED;
-    let disc = v2 * v2 - GRAVITY * (GRAVITY * x * x + 2.0 * y * v2);
-    let pitch = if disc >= 0.0 { ((v2 - disc.sqrt()) / (GRAVITY * x)).atan() } else { std::f32::consts::FRAC_PI_4 };
+    let v2 = speed * speed;
+    let disc = v2 * v2 - gravity * (gravity * x * x + 2.0 * y * v2);
+    let pitch = if disc >= 0.0 { ((v2 - disc.sqrt()) / (gravity * x)).atan() } else { std::f32::consts::FRAC_PI_4 };
     let h = flat / x;
     (h * pitch.cos() + Vec3::Y * pitch.sin()).normalize_or(Vec3::NEG_Z)
 }
@@ -80,13 +101,24 @@ fn loose(
     rapier: ReadRapierContext,
     player: Query<&Player>,
     assets: Option<Res<GameAssets>>,
+    data: Res<crate::gamedata::Data>,
+    mut sfx: MessageWriter<crate::audio::PostEvent>,
 ) {
     let Ok(ctx) = rapier.single() else { return };
+    // (a bolt falls as Corvo's do: `Twk_Proj_Arrow`'s `m_fGravityMultiplier` of the world's)
+    let fall = data.pawn("world.DefaultGravityZ", -1500.0).abs() * 0.01 * data.pawn("arrow.m_fGravityMultiplier", 1.3).max(0.01);
     let ground = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP));
     let lead = player.single().map(|p| p.velocity.with_y(0.0)).unwrap_or(Vec3::ZERO);
     for s in shots.read() {
         // (its sound is the loosing clip's cue, `Empty_Bow_Fire`: `npc.rs`)
-        let dir = if s.hit {
+        let (speed, gravity) = if s.bolt.is_some() { (BOLT_SPEED, fall) } else { (SPEED, GRAVITY) };
+        let dir = if s.bolt.is_some() {
+            sfx.write(crate::audio::PostEvent::named("Snd_AI_TBoy_Bow_Fire", Some(s.from)));
+            // (at his chest, where he will be as it comes)
+            let chest = s.at + Vec3::Y * 0.2;
+            let at = arc(s.from, chest + lead * (chest.distance(s.from) / speed), speed, gravity);
+            if s.hit { at } else { Quat::from_rotation_y((rand::random::<f32>() * 2.0 - 1.0) * BOLT_MISS.to_radians()) * at }
+        } else if s.hit {
             // the ground under him, where he will be as it comes down
             let floor = ctx.cast_ray(s.at, Vec3::NEG_Y, GROUND, true, ground).map(|(_, t)| s.at - Vec3::Y * t).unwrap_or(s.at - Vec3::Y * 0.9);
             let flight = (floor - s.from).with_y(0.0).length() / SPEED;
@@ -95,7 +127,7 @@ fn loose(
             let a = (rand::random::<f32>() * 2.0 - 1.0) * MISS.to_radians();
             Quat::from_rotation_y(a) * aim(s.from, s.at)
         };
-        let mut e = commands.spawn((Arrow { vel: dir * SPEED, life: 6.0, source: s.source }, Transform::from_translation(s.from).looking_to(dir, Vec3::Y), Visibility::default(), DespawnOnExit(GameState::InGame)));
+        let mut e = commands.spawn((Arrow { vel: dir * speed, life: 6.0, source: s.source, bolt: s.bolt, gravity, loosed: s.from, stuck: false }, Transform::from_translation(s.from).looking_to(dir, Vec3::Y), Visibility::default(), DespawnOnExit(GameState::InGame)));
         // (the bolt's model stands in for its arrow)
         crate::powers::projectile_model(&mut e, assets.as_deref(), HitKind::Bolt);
     }
@@ -113,6 +145,13 @@ fn fly(
     stats: Res<PlayerStats>,
     mut blasts: MessageWriter<crate::gadgets::Explosion>,
     mut zones: ResMut<crate::danger::DangerZones>,
+    (mut hits, mut npc_hits, mut fx, surfaces, level): (
+        MessageWriter<crate::gameplay::PlayerHit>,
+        MessageWriter<crate::gameplay::NpcHit>,
+        MessageWriter<crate::particles::SpawnEffect>,
+        Query<&crate::footsteps::ColliderSurfaces>,
+        Option<Res<crate::level::LevelInfo>>,
+    ),
 ) {
     let dt = time.delta_secs() * tc.projectile_scale();
     let Ok(ctx) = rapier.single() else { return };
@@ -126,11 +165,14 @@ fn fly(
         }
         // in flight, the danger zone along its next while (`danger`: the arrow's tick 0x00C54F00,
         // `TallboyExplosiveArrow_twk`'s capsule 2000 uu across 2 s of its path, lasting 2 s)
-        if dt > 0.0 {
+        if a.stuck {
+            continue;
+        }
+        if dt > 0.0 && a.bolt.is_none() {
             let ahead = t.translation + a.vel * DANGER_AHEAD - Vec3::Y * (0.5 * GRAVITY * DANGER_AHEAD * DANGER_AHEAD);
             zones.capsule(e, DANGER_AHEAD, t.translation, ahead, DANGER_RADIUS);
         }
-        a.vel.y -= GRAVITY * dt;
+        a.vel.y -= a.gravity * dt;
         let step = a.vel * dt;
         let len = step.length();
         if len <= 0.0 {
@@ -141,6 +183,8 @@ fn fly(
         let wall = ctx.cast_ray_and_get_normal(from, dir, len, true, walls);
         let mut nearest = wall.as_ref().map(|(_, h)| h.time_of_impact).unwrap_or(len);
         let mut hit = wall.map(|(_, h)| from + dir * h.time_of_impact + h.normal * 0.1);
+        // (whom it met first: a character, or Corvo)
+        let (mut who, mut corvo) = (None, false);
         for (ne, n, nt) in &npcs {
             if ne == a.source || n.is_down() {
                 continue;
@@ -148,12 +192,35 @@ fn fly(
             if let Some(d) = crate::krust::capsule_ray_hit(from, dir, nearest, n.near_middle(nt.translation, from), crate::npc::NPC_HALF, crate::npc::NPC_RADIUS + 0.05) {
                 nearest = d;
                 hit = Some(from + dir * d);
+                who = Some(ne);
             }
         }
         if let Some((p, body)) = pp.filter(|_| !stats.dead) {
             if let Some(d) = crate::krust::capsule_ray_hit(from, dir, nearest, p, body.half(), body.radius() + 0.05) {
                 hit = Some(from + dir * d);
+                corvo = true;
             }
+        }
+        if let (Some(at), Some(damage)) = (hit, a.bolt) {
+            if std::env::var_os("DH_NPC_LOG").is_some() {
+                let what = if corvo { "Corvo" } else if who.is_some() { "another" } else { "the world" };
+                info!("bolt strikes {what} at {at:.1}, {:.1} m on", a.loosed.distance(at));
+            }
+            if corvo {
+                hits.write(crate::gameplay::PlayerHit { npc: a.source, from: a.loosed, damage, kick: false, big: false, push: false, unblockable: false, missile: false });
+            } else if let Some(npc) = who {
+                npc_hits.write(crate::gameplay::NpcHit { npc, damage, kind: HitKind::ByOthers, from: a.loosed });
+            } else {
+                if let (Some(level), Some((_, toi, surface, normal))) = (level.as_ref(), crate::footsteps::ray_surface_normal(&ctx, &surfaces, from, dir, len + 0.1, walls)) {
+                    crate::impacts::spawn(&mut fx, &level.scene, crate::impacts::ARROW, crate::impacts::struck(surface), from + dir * toi, normal);
+                }
+                t.translation = from + dir * nearest;
+                a.stuck = true;
+                a.life = BOLT_STUCK;
+                continue;
+            }
+            commands.entity(e).despawn();
+            continue;
         }
         match hit {
             Some(at) => {

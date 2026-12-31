@@ -6267,7 +6267,7 @@ pub(crate) fn npc_brain(
                         if npc.ranged == 2 {
                             // a tallboy's arrow flies and bursts where it strikes (`tallboy`), from
                             // the rider's bow
-                            tallboy_shots.write(crate::tallboy::TallboyShot { from: pos + Vec3::Y * (0.5 + npc.head_rise), at: ppos, hit, source: e });
+                            tallboy_shots.write(crate::tallboy::TallboyShot { from: pos + Vec3::Y * (0.5 + npc.head_rise), at: ppos, hit, source: e, bolt: None });
                             if std::env::var_os("DH_NPC_LOG").is_some() {
                                 info!("{} looses an arrow from {:.1} m over its feet, {:.1} m off", npc.name, 0.5 + npc.head_rise + NPC_CENTER, pos.distance(ppos));
                             }
@@ -6593,10 +6593,8 @@ pub(crate) fn npc_brain(
                             if kind == Some(MoveKind::Ranged) {
                                 let hit = npc.sees_player && rand::random::<f32>() < shot_chance(&npc, &fire_context(&npc), d, attrs.npc_arrow_miss);
                                 info!("{} shoots {d:.1} m ({})", npc.name, if hit { "hit" } else { "miss" });
-                                if hit {
-                                    hit_writer.write(PlayerHit { npc: e, from: pos, damage: npc.arms.ranged, kick: false, big: false, push: false, unblockable: false, missile: false });
-                                }
-                                shots.write(NpcShot { from: pos + Vec3::Y * 0.5, to: ppos, bow: true, miss: !hit, saw: false });
+                                // (it flies, and hurts whom it meets: `tallboy`)
+                                tallboy_shots.write(crate::tallboy::TallboyShot { from: pos + Vec3::Y * 0.5, at: ppos, hit, source: e, bolt: Some(npc.arms.ranged) });
                                 npc.shots += 1;
                                 // (a bow has no firing noise, as the crossbow: no
                                 // `m_AINoiseLoudnessWhenFiring`)

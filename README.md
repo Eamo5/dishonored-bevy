@@ -532,6 +532,14 @@ are in the settings file, `pad_binding_set` 0-3):
   character has): a stilt coming down within 50 cm of Corvo's body takes 10 of his health. Before,
   it did nothing. With him put in one's way again and again, 7 of 18 steps landed on him, and
   killed him. Only Corvo is hurt so far, not others underfoot.
+- **Assassins' bolts fly**: a bolt from the wrist bow crosses the air at 40 m/s
+  (`Twk_Inv_AssassinHand`'s `m_fProjectileSpeed`, 4000 uu/s), falls as Corvo's do, and hurts whom it
+  meets first: Corvo, another in its way, or no one, standing in the wall for 5 s. One meant to hit
+  is aimed where he will be, one meant to miss turned aside up to 50 degrees
+  (`m_fCheatAngleDeviation`). Before, the hit was settled as it was loosed, and only a coloured
+  line showed. With Corvo stepping to and fro among them, 8 were loosed and 5 meant to hit: 3 struck
+  him, one another assassin, one the wall he had left. Daud's lieutenant's 75 degrees are not told
+  apart yet, and the sound is still the tallboys' bow's.
 - **Glances of their own** (`DisTweaks_AISubProcess_FleetingGaze`, now read from each behaviour of a
   character's brain): on their rounds the suspicious, Slackjaw's men among them, look at Corvo from
   up to 20 m and 120 degrees off for 8 to 15 s, 1 to 3 s apart, and the friendly, Emily among them,
