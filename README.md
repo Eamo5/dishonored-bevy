@@ -489,6 +489,11 @@ are in the settings file, `pad_binding_set` 0-3):
   conversations at the Boyles' party): one doesn't start while a wall stands between its own speaker
   and that one. Before, it wasn't read, and guests on different floors could begin one. Seen in the
   party's log: guests side by side are in sight, those a floor apart or across the house are not.
+- **"Talk" only where there is something to say**: the prompt shows on a character only while its
+  "player used" hook leads on to a conversation that can be had now, or to something for the scripts
+  (our reading; a branch counts where any of its ways does). Before, having the hook was enough: at
+  the Golden Cat it stayed on the art dealer after his death in the chair, which the scripts stage
+  with him still alive, and on the Madam before she has any words for Corvo, and using it did nothing.
 - **Blades put away to begin with**: a character with a holster starts with its sword in it, and draws
   it once roused. Before, it started with it in hand and sheathed it in its first moments, which one
   taken up by a scene as it came never got to do: Martin knelt locked in the pillory with his sword in

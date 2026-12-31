@@ -1365,6 +1365,24 @@ mod conversation_tests {
         }
     }
 
+    /// "Talk" is offered only where the "player used" hook leads to words now.
+    #[test]
+    fn talk_is_offered_only_where_it_leads_to_words() {
+        use dhcook::format::{KDialogNode, KDialogNodeKind as K};
+        let mut vm = speaker(None);
+        let t = &mut Arc::get_mut(&mut vm.g).unwrap().dialog_trees[0];
+        t.nodes = vec![
+            KDialogNode { kind: K::Hook { hook: "DDH_PLAYER_USED".into(), inputs: Vec::new(), poll: None }, outs: vec![1] },
+            KDialogNode { kind: K::StoryFlag("met".into()), outs: vec![-1, 2] },
+            KDialogNode { kind: K::Conversation(0), outs: vec![] },
+        ];
+        vm.speaker_tree.insert(0, 0);
+        assert!(!vm.talkable(0));
+        vm.flags.insert("met".into(), true);
+        assert!(vm.talkable(0));
+        assert!(vm.convs.is_empty(), "asking starts nothing");
+    }
+
     /// One that must have its speakers in sight of each other doesn't start with a wall between.
     #[test]
     fn a_conversation_waits_for_its_speakers_to_see_each_other() {
@@ -3441,8 +3459,37 @@ impl Vm {
         self.talkers(actor).into_iter().any(|(actor, tree)| {
             let Some(t) = self.g.dialog_trees.get(tree) else { return false };
             !self.convs.iter().any(|c| c.0 == actor)
-                && t.nodes.iter().any(|n| matches!(&n.kind, dhcook::format::KDialogNodeKind::Hook { hook, .. } if hook == "DDH_PLAYER_USED") && n.outs.iter().any(|o| *o >= 0))
+                && t.nodes.iter().any(|n| matches!(&n.kind, dhcook::format::KDialogNodeKind::Hook { hook, .. } if hook == "DDH_PLAYER_USED") && n.outs.iter().any(|o| self.leads(actor, tree, *o, 0)))
         })
+    }
+
+    /// Whether a tree's graph leads anywhere now from a node: to a conversation that can be had, or
+    /// to something for the scripts. (Nothing is changed by the asking; a branch leads where any of
+    /// its ways does.)
+    fn leads(&self, speaker: u32, tree: usize, node: i32, depth: u32) -> bool {
+        use dhcook::format::KDialogNodeKind as K;
+        if node < 0 || depth > 40 {
+            return false;
+        }
+        let Some(t) = self.g.dialog_trees.get(tree) else { return false };
+        let Some(n) = t.nodes.get(node as usize) else { return false };
+        let on = |i: usize| self.leads(speaker, tree, n.outs.get(i).copied().unwrap_or(-1), depth + 1);
+        match &n.kind {
+            K::Conversation(c) => t.conversations.get(*c as usize).is_some_and(|cv| {
+                !(cv.once && self.fired_convs.contains(&cv.path)
+                    || cv.not_in_combat && self.player_combat
+                    || cv.near.is_some_and(|r| !self.player_near(speaker, r))
+                    || self.speaker_down(speaker)
+                    || self.barred(speaker, cv, None))
+            }),
+            K::StoryFlag(f) => on(if self.flag(f) { 1 } else { 0 }),
+            K::Fired(p) => on(if self.fired_convs.contains(p) { 1 } else { 0 }),
+            K::TimeLimit(s) => on(if self.node_time.get(&(tree, node as u32)).is_some_and(|t0| self.time - t0 < *s) { 1 } else { 0 }),
+            K::Darkness(level) => on(darkness_branch(self.darkness, *level)),
+            K::SetStoryFlag(_) | K::Remote(_) => true,
+            K::Fallback => false,
+            K::Branch(_) | K::Hook { .. } | K::Pass => (0..n.outs.len()).any(on),
+        }
     }
 
     /// Whose trees answer a character talked to: the one-shot dialogue it speaks for
