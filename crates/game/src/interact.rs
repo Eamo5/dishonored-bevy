@@ -1349,8 +1349,8 @@ pub fn use_focus(
 }
 
 /// Characters open the unlocked doors in their way (swinging them away, within
-/// `m_fNPCClosenessToOpen`, 200 uu), as the original's path objects let them through; and close
-/// one behind them once through, no one within `m_fNPCClosenessToNotClose` (400 uu) and Corvo
+/// `m_fNPCClosenessToOpen`, 220 uu), as the original's path objects let them through; and close
+/// one behind them once through, no one within `m_fNPCClosenessToNotClose` (500 uu) and Corvo
 /// farther than `m_fPlayerClosenessToNotClose` (400 uu), unless he or a script opened it (the
 /// door's tick as roshan's r614/blink research read it).
 fn npc_doors(
@@ -1372,8 +1372,8 @@ fn npc_doors(
         let face = gt.rotation() * door.normal;
         let through = through || npcs.get(opener).map_or(true, |(_, n, t)| n.is_down() || (face.dot(t.translation - at) > 0.0) != (side > 0.0));
         door.npc_opened = Some((opener, side, through));
-        let near = |p: Vec3| (p - at).with_y(0.0).length() < NOT_CLOSE && (p.y - at.y).abs() < 2.0;
-        if !through || npcs.iter().any(|(_, n, t)| !n.is_down() && near(t.translation)) || pt.is_some_and(near) {
+        let near = |p: Vec3, reach: f32| (p - at).with_y(0.0).length() < reach && (p.y - at.y).abs() < 2.0;
+        if !through || npcs.iter().any(|(_, n, t)| !n.is_down() && near(t.translation, NOT_CLOSE)) || pt.is_some_and(|p| near(p, PLAYER_NOT_CLOSE)) {
             continue;
         }
         door.target = 0.0;
@@ -1408,9 +1408,11 @@ fn npc_doors(
 }
 
 /// A door's reach for characters: to open it (`m_fNPCClosenessToOpen`), and to keep it open
-/// (`m_fNPCClosenessToNotClose`, `m_fPlayerClosenessToNotClose`), m.
-const TO_OPEN: f32 = 2.0;
-const NOT_CLOSE: f32 = 4.0;
+/// (`m_fNPCClosenessToNotClose`, `m_fPlayerClosenessToNotClose`), m: as every shipped door has
+/// them (the class's own are 2 and 4), Corvo's the class's.
+const TO_OPEN: f32 = 2.2;
+const NOT_CLOSE: f32 = 5.0;
+const PLAYER_NOT_CLOSE: f32 = 4.0;
 
 /// Wind Blast's slam and rattle forces (`m_fSlamWindblastForce`, `m_fRattleWindblastForce`: no
 /// shipped door has others), and how long the slam's swing and the rattle take (its

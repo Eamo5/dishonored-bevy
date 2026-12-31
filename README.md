@@ -500,6 +500,10 @@ are in the settings file, `pad_binding_set` 0-3):
   bodies lying there from the start count as any other for whoever comes upon them. Before, none did.
   Tried with one of the bridge's laid on a guard's round: marked so, he finds it from 4.9 m; marked as
   handled, he walks past it.
+- **How near a character opens a door**: all 222 doors' tweaks have 2.2 m to open one
+  (`m_fNPCClosenessToOpen`) and keep it open while a character is within 5 m
+  (`m_fNPCClosenessToNotClose`). Before, the class's own 2 and 4 m were used, which no door keeps;
+  Corvo's 4 m is the class's, and stays.
 - **"Talk" only where there is something to say**: the prompt shows on a character only while its
   "player used" hook leads on to a conversation that can be had now, or to something for the scripts
   (our reading; a branch counts where any of its ways does). Before, having the hook was enough: at
