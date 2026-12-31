@@ -6070,6 +6070,7 @@ impl<'a> Cooker<'a> {
             let pickup = self.scene.pickups.len() as u32;
             let no_host = self.no_host(&tc);
             self.scene.pickups.push(Pickup {
+                sound: tc.obj_path("m_pPickupSoundEvent").map(|p| p.rsplit('.').next().unwrap_or(&p).to_string()).unwrap_or_default(),
                 name,
                 class: tw.class(),
                 kind: tw.path(),
@@ -6661,6 +6662,12 @@ impl<'a> Cooker<'a> {
             let lineage = self.tweak_lineage(&tw);
             self.actor_ref(actor).tweaks = lineage;
         }
+        let mut sound = String::new();
+        if let Some(tw) = TWEAKS.iter().find_map(|n| ch.obj(self.assets, n)) {
+            if let Some(p) = self.chain(&tw).obj_path("m_pPickupSoundEvent") {
+                sound = p.rsplit('.').next().unwrap_or(&p).to_string();
+            }
+        }
         let mut ammo = Vec::new();
         let mut ammo_min = Vec::new();
         let mut food_health = None;
@@ -6739,6 +6746,7 @@ impl<'a> Cooker<'a> {
         let index = self.scene.pickups.len() as u32;
         self.actor_ref(actor).pickup = Some(index);
         self.scene.pickups.push(Pickup {
+            sound,
             no_host,
             key,
             key_item,

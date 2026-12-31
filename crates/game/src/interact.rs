@@ -1071,7 +1071,17 @@ pub fn use_focus(
             PickupKind::Item(_) => "Snd_UI_Ingame_Generic_Pickup",
             PickupKind::Weapon(..) => "Snd_UI_Ingame_Ammo_Pickup",
         };
-        timed.schedule(&[(0.0, sound.to_string())], None);
+        // (its own, `m_pPickupSoundEvent`, before its kind's)
+        let own = level.as_ref().and_then(|l| l.scene.pickups.get(p.index as usize)).map(|sp| sp.sound.clone()).filter(|s| !s.is_empty() && crate::audio::has_event(s));
+        if own.is_none() {
+            timed.schedule(&[(0.0, sound.to_string())], None);
+        }
+        if let Some(s) = own {
+            if std::env::var_os("DH_AUDIO_LOG").is_some() {
+                info!("pickup: {} sounds {s}, its kind's {sound}", p.label);
+            }
+            timed.schedule(&[(0.0, s)], None);
+        }
         let mut remaining_ammo = None;
         match &p.kind {
             PickupKind::Coins(v) | PickupKind::Loot(v) => {

@@ -542,6 +542,11 @@ are in the settings file, `pad_binding_set` 0-3):
   (Daud's lieutenant's misses turn aside up to 75 degrees: from the data, not yet seen in game). The
   shot sounds once, by its clip (`AI_Assassin_Ranged_Attack_Fire`); before, the tallboys' bow
   sounded over it.
+- **Every pickup its own sound** (its tweak's `m_pPickupSoundEvent`, now cooked; 4616 of the 4617 in
+  the maps name one): a painting, a map, a bone charm and a book each sound as themselves, a cider is
+  drunk aloud. Before, a sound went by the kind of thing: a painting chinked like coins, a bone charm
+  had the common sound, and a note only its page opening. Heard in the log with a painting, a cider,
+  a pouch, two notes and a bone charm.
 - **Bolts stand out of what they strike**: a bolt's model (`Crossbows.bolt_01`, 0.445 m, forward from
   its tail) is set with its head 8 cm in (our reading of how deep). Before, its tail was set where it
   struck and the whole of it was sunk in: at the Hound Pits the prompt offered a bolt to pick up from

@@ -3329,6 +3329,9 @@ pub struct Pickup {
     /// Food's original `m_HealthChange`; absent in older cooked maps.
     #[serde(default)]
     pub food_health: Option<u32>,
+    /// its own sound as it is taken (its tweak's `m_pPickupSoundEvent`)
+    #[serde(default)]
+    pub sound: String,
     /// what the prompt calls it (its tweak's interactable `m_Name`: "Tyvian Ore")
     #[serde(default)]
     pub label: String,
