@@ -3663,6 +3663,9 @@ pub(crate) fn npc_hits(
             commands.entity(h.npc).try_remove::<LegHit>();
         }
         let Ok((e, mut npc, t)) = npcs.get_mut(h.npc) else { continue };
+        if std::env::var_os("DH_HEAR_LOG").is_some() {
+            info!("hit: {} (spawner {}) at {:.1} by {:?} from {:.1}, {:.1} of {:.1}", npc.name, npc.spawner, t.translation, h.kind, h.from, h.damage, npc.health);
+        }
         npc.hit_by_player = !matches!(h.kind, HitKind::ByOthers | HitKind::EnemyExplosion | HitKind::Rats | HitKind::EnemyWallOfLight);
         npc.leg_hit = leg;
         npc.small_hit = h.kind == HitKind::Impact;
@@ -5355,6 +5358,9 @@ pub(crate) fn npc_brain(
                     if t_att < 0.55 && t_new >= 0.55 && d < 2.3 {
                         let damage = npc.arms.melee;
                         npc_hits.write(NpcHit { npc: npc.foe.unwrap(), damage, kind: HitKind::ByOthers, from: pos });
+                        if std::env::var_os("DH_HEAR_LOG").is_some() {
+                            info!("feud: {} (spawner {}, {}) strikes at {pos:.1}", npc.name, npc.spawner, npc.faction);
+                        }
                         noise.write(Noise { corvo: false, pos, radius: 8.0, kind: NoiseKind::Threatening });
                     }
                     npc.attack_t = if t_new > 0.95 { None } else { Some(t_new) };

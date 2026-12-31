@@ -3204,7 +3204,8 @@ pub struct Spawner {
     pub start_as_skull: bool,
     /// it comes into the world dead (`m_bSpawnDead`), lying, sitting or hanging as its pose says
     /// (`m_DeadPoseAnimName` of `m_pDeadPoseAnimSet`, which its type's sets take in: a body against a
-    /// wall, `Corpses_DeathPose_OnWall2`; Martin dying at the Lighthouse, `Martin_Sc_Lighthouse_Death_Loop`)
+    /// wall, `Corpses_DeathPose_OnWall2`; Martin dying at the Lighthouse, `Martin_Sc_Lighthouse_Death_Loop`);
+    /// empty where it names none
     #[serde(default)]
     pub dead_pose: Option<String>,
     /// may spawn while Corvo sees the spot (`m_bCanSpawnWhenVisible`) / is near it

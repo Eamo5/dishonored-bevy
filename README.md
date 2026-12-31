@@ -489,6 +489,12 @@ are in the settings file, `pad_binding_set` 0-3):
   conversations at the Boyles' party): one doesn't start while a wall stands between its own speaker
   and that one. Before, it wasn't read, and guests on different floors could begin one. Seen in the
   party's log: guests side by side are in sight, those a floor apart or across the house are not.
+- **Bodies whose spawner names no pose** (`m_bSpawnDead` without `m_DeadPoseAnimName`: 34 spawners):
+  they come in dead, or out cold where it says so (`m_bTreatAsKnockedOut`), lying as the dead of their
+  kind do. Before, one without a pose came in alive unless its type was a corpse's: in Timsh's streets
+  Thalia's guard James stood up beside the thugs questioning her and cut them down, breaking off that
+  scene 0.6 s in. He lies dead there now and the scene plays on; so do four wolfhounds in the
+  Overseers' kennel, and two guards at the Hound Pits lie unconscious.
 - **"Talk" only where there is something to say**: the prompt shows on a character only while its
   "player used" hook leads on to a conversation that can be had now, or to something for the scripts
   (our reading; a branch counts where any of its ways does). Before, having the hook was enough: at

@@ -3243,7 +3243,8 @@ impl<'a> Cooker<'a> {
         // (the Tower's guards are on Corvo's side: `Faction_Corvo_Default`)
         let faction = ch.obj(self.assets, "m_pFactionTweakOverride").map(|f| self.faction(&f));
         // (spawned dead in its pose: the pose's set among its type's)
-        let dead_pose = flag("m_bSpawnDead").unwrap_or(false).then(|| ch.name("m_DeadPoseAnimName").filter(|n| *n != "None").map(str::to_string)).flatten();
+        // (one that names none, some thirty of them, lies as the dead of its kind do: no name)
+        let dead_pose = flag("m_bSpawnDead").unwrap_or(false).then(|| ch.name("m_DeadPoseAnimName").filter(|n| *n != "None").unwrap_or_default().to_string());
         if let (Some(_), Some(set), Some(t)) = (&dead_pose, ch.obj(self.assets, "m_pDeadPoseAnimSet"), npc_type) {
             if let Some(p) = self.pending_anims.iter_mut().find(|p| p.npc_type == t as usize) {
                 if !p.sets.iter().any(|s| s.key() == set.key()) {
