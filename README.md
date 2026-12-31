@@ -538,8 +538,10 @@ are in the settings file, `pad_binding_set` 0-3):
   is aimed where he will be, one meant to miss turned aside up to 50 degrees
   (`m_fCheatAngleDeviation`). Before, the hit was settled as it was loosed, and only a coloured
   line showed. With Corvo stepping to and fro among them, 8 were loosed and 5 meant to hit: 3 struck
-  him, one another assassin, one the wall he had left. Daud's lieutenant's 75 degrees are not told
-  apart yet, and the sound is still the tallboys' bow's.
+  him, one another assassin, one the wall he had left. Each bow's own speed and angle are cooked
+  (Daud's lieutenant's misses turn aside up to 75 degrees: from the data, not yet seen in game). The
+  shot sounds once, by its clip (`AI_Assassin_Ranged_Attack_Fire`); before, the tallboys' bow
+  sounded over it.
 - **Glances of their own** (`DisTweaks_AISubProcess_FleetingGaze`, now read from each behaviour of a
   character's brain): on their rounds the suspicious, Slackjaw's men among them, look at Corvo from
   up to 20 m and 120 degrees off for 8 to 15 s, 1 to 3 s apart, and the friendly, Emily among them,

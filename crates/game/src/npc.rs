@@ -779,6 +779,8 @@ pub(crate) fn fire_context(npc: &Npc) -> dhcook::format::FireContext {
         angle: 25.0,
         cooldown: if npc.ranged == 3 { [3.0, 6.0] } else { [10.0, 20.0] },
         cooldown_unreachable: if npc.ranged == 3 { [2.0, 5.0] } else { [1.0, 2.0] },
+        speed: 0.0,
+        miss_angle: 0.0,
         abort: None,
     })
 }
@@ -6591,10 +6593,11 @@ pub(crate) fn npc_brain(
                             }
                             // an assassin's bolt, as its accuracy has it
                             if kind == Some(MoveKind::Ranged) {
-                                let hit = npc.sees_player && rand::random::<f32>() < shot_chance(&npc, &fire_context(&npc), d, attrs.npc_arrow_miss);
+                                let bow = fire_context(&npc);
+                                let hit = npc.sees_player && rand::random::<f32>() < shot_chance(&npc, &bow, d, attrs.npc_arrow_miss);
                                 info!("{} shoots {d:.1} m ({})", npc.name, if hit { "hit" } else { "miss" });
                                 // (it flies, and hurts whom it meets: `tallboy`)
-                                tallboy_shots.write(crate::tallboy::TallboyShot { from: pos + Vec3::Y * 0.5, at: ppos, hit, source: e, bolt: Some(npc.arms.ranged) });
+                                tallboy_shots.write(crate::tallboy::TallboyShot { from: pos + Vec3::Y * 0.5, at: ppos, hit, source: e, bolt: Some(crate::tallboy::Bolt::of(npc.arms.ranged, &bow)) });
                                 npc.shots += 1;
                                 // (a bow has no firing noise, as the crossbow: no
                                 // `m_AINoiseLoudnessWhenFiring`)

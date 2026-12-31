@@ -4783,6 +4783,8 @@ impl<'a> Cooker<'a> {
             angle: f(self, "m_fAllowedAngle", 25.0),
             cooldown,
             cooldown_unreachable: ranged(self, "m_ContextCooldownWhenUnreachable", cooldown),
+            speed: f(self, "m_fProjectileSpeed", 6000.0) * UNIT,
+            miss_angle: f(self, "m_fCheatAngleDeviation", 30.0),
             abort: None,
         };
         log::debug!("npc fire {}: {fire:?}", w.name());
@@ -4815,6 +4817,8 @@ impl<'a> Cooker<'a> {
             }
         });
         Some(FireContext {
+            speed: 0.0,
+            miss_angle: 0.0,
             range: [f(self, "m_fMinContextRange", 650.0) * UNIT, f(self, "m_fMaxContextRange", 3000.0) * UNIT, f(self, "m_fIdealContextRange", 1250.0) * UNIT],
             angle: f(self, "m_fAllowedAngle", 45.0),
             cooldown,

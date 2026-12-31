@@ -28,8 +28,24 @@ pub struct TallboyShot {
     pub at: Vec3,
     pub hit: bool,
     pub source: Entity,
-    /// a plain bolt of this damage, not an arrow that bursts (an assassin's wrist bow)
-    pub bolt: Option<f32>,
+    /// a plain bolt, not an arrow that bursts (an assassin's wrist bow)
+    pub bolt: Option<Bolt>,
+}
+
+/// A plain bolt: its damage, its speed (m/s), and how far a miss turns aside at most (degrees).
+#[derive(Clone, Copy)]
+pub struct Bolt {
+    damage: f32,
+    speed: f32,
+    miss: f32,
+}
+
+impl Bolt {
+    /// As its bow looses it (an assassin's, where that says nothing).
+    pub fn of(damage: f32, bow: &dhcook::format::FireContext) -> Bolt {
+        let or = |v: f32, d: f32| if v > 0.0 { v } else { d };
+        Bolt { damage, speed: or(bow.speed, BOLT_SPEED), miss: or(bow.miss_angle, BOLT_MISS) }
+    }
 }
 
 #[derive(Component)]
@@ -102,7 +118,6 @@ fn loose(
     player: Query<&Player>,
     assets: Option<Res<GameAssets>>,
     data: Res<crate::gamedata::Data>,
-    mut sfx: MessageWriter<crate::audio::PostEvent>,
 ) {
     let Ok(ctx) = rapier.single() else { return };
     // (a bolt falls as Corvo's do: `Twk_Proj_Arrow`'s `m_fGravityMultiplier` of the world's)
@@ -110,14 +125,14 @@ fn loose(
     let ground = QueryFilter::default().exclude_sensors().groups(CollisionGroups::new(Group::ALL, GROUP_SHOT | GROUP_PROP));
     let lead = player.single().map(|p| p.velocity.with_y(0.0)).unwrap_or(Vec3::ZERO);
     for s in shots.read() {
-        // (its sound is the loosing clip's cue, `Empty_Bow_Fire`: `npc.rs`)
-        let (speed, gravity) = if s.bolt.is_some() { (BOLT_SPEED, fall) } else { (SPEED, GRAVITY) };
-        let dir = if s.bolt.is_some() {
-            sfx.write(crate::audio::PostEvent::named("Snd_AI_TBoy_Bow_Fire", Some(s.from)));
+        // (its sound is the loosing clip's cue, `Empty_Bow_Fire`, a bolt's `Sword_RangedAttack`'s:
+        // `npc.rs`)
+        let (speed, gravity) = s.bolt.map_or((SPEED, GRAVITY), |b| (b.speed, fall));
+        let dir = if let Some(b) = s.bolt {
             // (at his chest, where he will be as it comes)
             let chest = s.at + Vec3::Y * 0.2;
             let at = arc(s.from, chest + lead * (chest.distance(s.from) / speed), speed, gravity);
-            if s.hit { at } else { Quat::from_rotation_y((rand::random::<f32>() * 2.0 - 1.0) * BOLT_MISS.to_radians()) * at }
+            if s.hit { at } else { Quat::from_rotation_y((rand::random::<f32>() * 2.0 - 1.0) * b.miss.to_radians()) * at }
         } else if s.hit {
             // the ground under him, where he will be as it comes down
             let floor = ctx.cast_ray(s.at, Vec3::NEG_Y, GROUND, true, ground).map(|(_, t)| s.at - Vec3::Y * t).unwrap_or(s.at - Vec3::Y * 0.9);
@@ -127,7 +142,7 @@ fn loose(
             let a = (rand::random::<f32>() * 2.0 - 1.0) * MISS.to_radians();
             Quat::from_rotation_y(a) * aim(s.from, s.at)
         };
-        let mut e = commands.spawn((Arrow { vel: dir * speed, life: 6.0, source: s.source, bolt: s.bolt, gravity, loosed: s.from, stuck: false }, Transform::from_translation(s.from).looking_to(dir, Vec3::Y), Visibility::default(), DespawnOnExit(GameState::InGame)));
+        let mut e = commands.spawn((Arrow { vel: dir * speed, life: 6.0, source: s.source, bolt: s.bolt.map(|b| b.damage), gravity, loosed: s.from, stuck: false }, Transform::from_translation(s.from).looking_to(dir, Vec3::Y), Visibility::default(), DespawnOnExit(GameState::InGame)));
         // (the bolt's model stands in for its arrow)
         crate::powers::projectile_model(&mut e, assets.as_deref(), HitKind::Bolt);
     }

@@ -2019,6 +2019,12 @@ pub struct FireContext {
     pub angle: f32,
     pub cooldown: [f32; 2],
     pub cooldown_unreachable: [f32; 2],
+    /// a bow's: how fast its bolt flies (`m_fProjectileSpeed`, m/s) and how far a miss turns
+    /// aside at most (`m_fCheatAngleDeviation`, degrees)
+    #[serde(default)]
+    pub speed: f32,
+    #[serde(default)]
+    pub miss_angle: f32,
     /// a taunt's: broken off once its conditions fail (`m_bAbortIfConditionsInvalidate`)
     #[serde(default)]
     pub abort: Option<TauntAbort>,
