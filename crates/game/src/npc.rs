@@ -185,9 +185,14 @@ impl Npc {
         if self.head_rise > RIDER && y > RIDER { y - self.head_rise } else { y }
     }
 
+    /// How far a tallboy's rider sits above a man standing there (m), nothing for the others.
+    pub fn rider_rise(&self) -> f32 {
+        if self.head_rise > RIDER { self.head_rise } else { 0.0 }
+    }
+
     /// Its crown above its centre (m): a tallboy's is its rider's.
     pub fn crown(&self) -> f32 {
-        NPC_CENTER + if self.head_rise > RIDER { self.head_rise } else { 0.0 }
+        NPC_CENTER + self.rider_rise()
     }
 
     /// The middle of its body a blade or a hold goes for, its centre at `centre`: a tallboy's

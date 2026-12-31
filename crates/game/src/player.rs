@@ -1456,6 +1456,8 @@ fn update_camera_offset(
         }
         _ => target_eye,
     };
+    // (in a tallboy: its rider's eyes)
+    let target_eye = if stats.dead { target_eye } else { target_eye + possession.rise };
     p.eye_height += (target_eye - p.eye_height) * (12.0 * dt).min(1.0);
     // the lean: the head swung about a pivot below it (`m_fLeanHeightPct` 2 x the cylinder's
     // height: 350 uu standing, 260 sneaking, 132 crawling), to `m_fMaxLeanAngle` 15 degrees and its

@@ -51,6 +51,8 @@ pub struct Possession {
     exit: Option<Vec3>,
     /// the way in still to go (`m_IntroDuration`: control passes once it ends)
     pub intro: f32,
+    /// how far the host's eyes are above a man's (m: a tallboy's rider's)
+    pub rise: f32,
 }
 
 /// The level scripts' possession settings for characters (`DisSeqAct_OverridePossess`, by
@@ -236,7 +238,7 @@ fn restore_possession(mut commands: Commands, mut pending: ResMut<PossessionRest
         commands.entity(host).insert(Visibility::Hidden);
     }
     for mut v in &mut arms { *v = Visibility::Hidden; }
-    *pos = Possession { host: Some(host), left: saved.left, level: saved.level, exit_requested: saved.exit_requested, warned: saved.warned, body: saved.body, exit: saved.exit, intro: 0.0 };
+    *pos = Possession { host: Some(host), left: saved.left, level: saved.level, exit_requested: saved.exit_requested, warned: saved.warned, body: saved.body, exit: saved.exit, intro: 0.0, rise: 0.0 };
 }
 
 /// The host the aim settles on, among those Corvo may take or (`refused_too`) also those he
@@ -271,7 +273,7 @@ fn best_host<'a>(
         }
         // (the target's priority: `m_TargetingPriority`, combatants over civilians over animals)
         let weight = if animal { 0.0 } else if npc.fighter() { 2.0 } else { 1.0 };
-        Some((e, t.translation + Vec3::Y * 0.3, weight, refused))
+        Some((e, t.translation + Vec3::Y * (0.3 + npc.rider_rise()), weight, refused))
     });
     // the other creatures: any level
     for (e, chest, weight, refused) in people.chain(hosts.map(|(e, c)| (e, c, 0.0, false))) {
@@ -600,7 +602,7 @@ fn start(
             *v = Visibility::Hidden;
         }
         sfx.write(PostEvent::named(data.power_sound("Possess", r.level, "m_pIntroSoundEvent").unwrap_or("Snd_Power_Possession_In_Lvl1"), None));
-        *pos = Possession { host: Some(r.host), left: secs, level: r.level, exit_requested: false, warned: false, body: Some(body), exit: None, intro: data.power_f("Possess", r.level, "m_IntroDuration", 1.1) };
+        *pos = Possession { host: Some(r.host), left: secs, level: r.level, exit_requested: false, warned: false, body: Some(body), exit: None, intro: data.power_f("Possess", r.level, "m_IntroDuration", 1.1), rise: 0.0 };
         extend_bend(&data, &mut tc, r.level);
         return;
     }
@@ -638,7 +640,7 @@ fn start(
         *v = Visibility::Hidden;
     }
     sfx.write(PostEvent::named(data.power_sound("Possess", r.level, "m_pIntroSoundEvent").unwrap_or("Snd_Power_Possession_In_Lvl1"), None));
-    *pos = Possession { host: Some(r.host), left, level: r.level, exit_requested: false, warned: false, body, exit: ov.and_then(|o| o.exit), intro: data.power_f("Possess", r.level, "m_IntroDuration", 1.1) };
+    *pos = Possession { host: Some(r.host), left, level: r.level, exit_requested: false, warned: false, body, exit: ov.and_then(|o| o.exit), intro: data.power_f("Possess", r.level, "m_IntroDuration", 1.1), rise: 0.0 };
     extend_bend(&data, &mut tc, r.level);
 }
 
@@ -786,6 +788,7 @@ fn ride(
         // the host goes where Corvo goes
         if let Ok((mut ht, mut npc)) = npcs.get_mut(host) {
             ht.translation = pt.translation - Vec3::Y * center + Vec3::Y * NPC_CENTER;
+            pos.rise = npc.rider_rise();
             npc.yaw = p.yaw + std::f32::consts::PI;
             ht.rotation = Quat::from_rotation_y(npc.yaw);
             npc.velocity = Vec3::new(p.velocity.x, 0.0, p.velocity.z);

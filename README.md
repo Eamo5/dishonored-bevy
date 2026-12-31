@@ -526,6 +526,8 @@ are in the settings file, `pad_binding_set` 0-3):
   looked at, so he falls limp. From the ground the sword and the choke hold no longer reach him:
   before, one slash at the stilts assassinated him. Off balance, down or open, he can still be
   finished from there (our reading of when; the data has fatalities of his own, front and back).
+  Possessing one (his settings are any man's), Corvo aims at the rider and sees from the rider's
+  eyes; before, he had to aim among the stilts, and saw from a man's height.
 - **A tallboy's tread** (`m_iFootfallDamage` 10, `m_fFootfallDamageRadius` 50 uu, which no other
   character has): a stilt coming down within 50 cm of Corvo's body takes 10 of his health. Before,
   it did nothing. With him put in one's way again and again, 7 of 18 steps landed on him, and
