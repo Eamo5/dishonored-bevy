@@ -2013,7 +2013,9 @@ fields no longer show their stand-in "WW" behind the title.
   - Looking into something, it turns to it and waits its search's reaction
     (`m_SearchReactionDelay`, 0-1 s) before setting off. It counts as come to it within 2.5 m
     (`m_fProximityThresholds`, 250 uu). A body is 1.6 m: the original's 100 uu can't be
-    reached with the body lying in the way.
+    reached with the body lying in the way. A tallboy looks into anything from 10 m
+    (`TweaksBehavior_Search_Tallboy`'s 1000 uu); before, it came as near as a man on foot. After
+    a blast by the flooded gate one walked for 8 s and stopped 10.0 m from it.
   - Bark and conversation branches on suspicion (`DisConv_CheckSpeakerSuspicionLevel`) read
     this level, not whether the speaker is busy looking or fighting.
 - **Lines that call the others** (the dialog hooks' flags, 0x01471D0C and 0x00C9BB50, decoded

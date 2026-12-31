@@ -5635,8 +5635,18 @@ pub(crate) fn npc_brain(
                     npc.set_mode(Mode::Search);
                     continue;
                 }
+                // (come to it within 2.5 m, `m_fProximityThresholds`' 250 uu; to a body closer,
+                // its 100 uu taken as 1.6 m, a body lying in the way; a tallboy looks from 10 m,
+                // `TweaksBehavior_Search_Tallboy`'s 1000 uu)
+                let reach: f32 = if npc.pawn.to_ascii_lowercase().contains("tallboy") {
+                    10.0
+                } else if npc.body_check {
+                    1.6
+                } else {
+                    2.5
+                };
                 // (its search's reaction first: turned to it, a moment)
-                if npc.mode_timer < npc.react && pos.distance(goal) > 2.5 {
+                if npc.mode_timer < npc.react && pos.distance(goal) > reach.max(2.5) {
                     npc.target = None;
                     let to = (goal - pos).with_y(0.0);
                     if to.length() > 0.1 {
@@ -5646,10 +5656,10 @@ pub(crate) fn npc_brain(
                     }
                     continue;
                 }
-                // (come to it within 2.5 m, `m_fProximityThresholds`' 250 uu; to a body closer,
-                // its 100 uu taken as 1.6 m, a body lying in the way)
-                let reach = if npc.body_check { 1.6 } else { 2.5 };
                 if pos.distance(goal) < reach || npc.mode_timer > 14.0 || npc.stuck > 1.5 {
+                    if std::env::var_os("DH_NPC_LOG").is_some() {
+                        info!("{} ({}) looks into it from {:.1} m, after {:.1} s", npc.name, npc.pawn, pos.distance(goal), npc.mode_timer);
+                    }
                     // (not come to it, 0x00AFEB00: where Corvo is out of reach more than 5 m
                     // above, it stares up there, `StareAtUnreachable`, 5 s at most; else it
                     // stands a moment, 0.5-1 s; then it searches on)
