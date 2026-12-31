@@ -5705,6 +5705,8 @@ pub(crate) fn npc_brain(
                 npc.guard.1 = (npc.guard.1 - dt).max(0.0);
                 if npc.target.is_none() && npc.guard.1 <= 0.0 && npc.sees_player && pos.distance(ppos) < npc.guard.0 {
                     npc.guard.1 = GUARD_ATTENTION;
+                    // (and warns him off: the one place in the game that asks for this line)
+                    npc.bark_req = (npc.bark_req.0.wrapping_add(1), "PATROL_PROXIMITY_WARNING");
                     if std::env::var_os("DH_NPC_LOG").is_some() {
                         info!("{} ({}) turns from its post to Corvo, {:.1} m off (within {:.0} m)", npc.name, npc.pawn, pos.distance(ppos), npc.guard.0);
                     }

@@ -550,10 +550,14 @@ are in the settings file, `pad_binding_set` 0-3):
 - **Guards at their posts turn to who comes near** (`DisSeqAct_AIGuard`'s `m_fGuardAwarenessRadius`:
   5 m, 8 for the distillery's; `DisBehaviorGuard`, 0x00AF2682, decoded for this rewrite): one he has
   noticed within it has a guard's attention for 3 s (`m_fAttentionSpan`), and again while they stay.
-  Here that is Corvo alone, and the line he may say is not in yet. Before, a guard sent to a point
+  He warns them off as he turns (`DDH_PATROL_PROXIMITY_WARNING`, line 17: of the 88 places in the
+  game that ask a character for a line, this alone asks for it), each time anew: 18 warnings in a
+  minute with Corvo standing by him, the hook's own refire being 1 s. It was said at the edge of
+  forbidden zones before, a wrong guess of ours, now gone. Here only Corvo is heeded, not others.
+  Before, a guard sent to a point
   on the floor never counted as come to it, his own middle being a metre above, and turned to no
   one: by the Tower's terrace one only moved his head as Corvo went from one side of him to the
-  other, and now turns to him. The radius is kept in saves (not yet tried by loading one).
+  other, and now turns to him. The radius is kept in saves: after loading one he still does.
 - **Every pickup its own sound** (its tweak's `m_pPickupSoundEvent`, now cooked; 4616 of the 4617 in
   the maps name one): a painting, a map, a bone charm and a book each sound as themselves, a cider is
   drunk aloud. Before, a sound went by the kind of thing: a painting chinked like coins, a bone charm
@@ -4638,11 +4642,7 @@ against the install's own data where it carries them, then implemented independe
   - `SeqAct_Toggle` on a volume or a trigger turns its collision on, off or over, as
     `Volume.OnToggle`'s `SetCollision` does. On a forbidden zone (`DisForbiddenZone`) it enables
     or disables the zone, keeping its factions: Boyle's guards turn on Corvo by the balloons once
-    they are popped. Before, these toggles went nowhere. Coming up to a zone forbidden him (within
-    3 m of its edge, not yet in), its owners within 15 m who face him and are unaware warn him off
-    once as he comes (`DDH_PATROL_PROXIMITY_WARNING`: "This area is off limits. Move along.",
-    "You're not allowed here. You'll want to be leaving now.", 87 voices; our reading of when, none
-    said before); inside, they take him for an enemy as before.
+    they are popped. Before, these toggles went nowhere. Inside, they take him for an enemy as before.
   - `SeqAct_Destroy` on a volume or a trigger leaves it colliding with nothing. Before, the 30
     triggers the stories destroy kept firing.
   - `SeqAct_Toggle` on a usable object (`DishonoredUsableObject.OnToggle`, our reading of its
