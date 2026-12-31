@@ -542,6 +542,10 @@ are in the settings file, `pad_binding_set` 0-3):
   (Daud's lieutenant's misses turn aside up to 75 degrees: from the data, not yet seen in game). The
   shot sounds once, by its clip (`AI_Assassin_Ranged_Attack_Fire`); before, the tallboys' bow
   sounded over it.
+- **Bolts stand out of what they strike**: a bolt's model (`Crossbows.bolt_01`, 0.445 m, forward from
+  its tail) is set with its head 8 cm in (our reading of how deep). Before, its tail was set where it
+  struck and the whole of it was sunk in: at the Hound Pits the prompt offered a bolt to pick up from
+  a pillar where none was to be seen. Corvo's, the assassins' and the scripts' alike.
 - **The scripts' bolts** (`DisSeqAct_FireProjectile`: its `m_fProjectileSpeed`, 50 m/s where it says
   nothing, and `m_fProjectileDamage`) fly from their source to their target and stay where they
   strike, in the dead as well. The flooded streets shoot eight as they start, into the overseers

@@ -712,6 +712,13 @@ pub(crate) fn save_projectiles<'a>(projectiles: impl IntoIterator<Item = (&'a Pr
     }).collect()
 }
 
+/// A bolt's length (m: `Crossbows.bolt_01`, modelled forward from its tail), and how deep its head
+/// goes into what it strikes (our reading).
+const BOLT_LENGTH: f32 = 0.445;
+pub(crate) const BOLT_DEPTH: f32 = 0.08;
+
+/// A bolt's model, its head `BOLT_DEPTH` past the point it is tracked by: standing out of what it
+/// strikes, not sunk in whole.
 pub(crate) fn projectile_model(entity: &mut EntityCommands, assets: Option<&GameAssets>, kind: HitKind) {
     if kind == HitKind::Fire {
         entity.insert((
@@ -723,7 +730,7 @@ pub(crate) fn projectile_model(entity: &mut EntityCommands, assets: Option<&Game
     if let Some(parts) = assets.and_then(|a| a.props.get(prop).or(a.props.get("bolt"))) {
         entity.with_children(|c| {
             for (mesh, mat) in &parts.parts {
-                let mut m = c.spawn((Mesh3d(mesh.clone()), MeshTag(0), Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))));
+                let mut m = c.spawn((Mesh3d(mesh.clone()), MeshTag(0), Transform::from_xyz(0.0, 0.0, BOLT_LENGTH - BOLT_DEPTH).with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))));
                 mat.apply(&mut m);
             }
         });

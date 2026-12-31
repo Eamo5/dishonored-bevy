@@ -91,11 +91,8 @@ const DANGER_AHEAD: f32 = 2.0;
 const GRAVITY: f32 = 9.81 * 0.5;
 /// The most a miss turns aside (`m_fCheatAngleDeviation`).
 const MISS: f32 = 30.0;
-/// A bolt's length, from its tail, where it is placed (m: `Crossbows.bolt_01`), and how deep its
-/// head goes past a bone, and into the world (our reading).
-const BOLT_LENGTH: f32 = 0.445;
+/// How deep a bolt's head goes past a bone (m, our reading).
 const IN_BODY: f32 = 0.1;
-const IN_WALL: f32 = 0.08;
 /// How near a bone of a body lying dead a scripts' bolt strikes it (m).
 const BODY_DEPTH: f32 = 0.14;
 /// An assassin's bolt (`Twk_Inv_AssassinHand`'s `DisTweaks_NPCFireBow`): its speed
@@ -260,7 +257,7 @@ fn fly(
                     info!("bolt stands in a body at {:.1}, {:.1} m on", from + dir * d, a.loosed.distance(from + dir * d));
                 }
                 // (its head in to the bone, its shaft out where it came in)
-                t.translation = from + dir * (d + IN_BODY - BOLT_LENGTH);
+                t.translation = from + dir * (d + IN_BODY - crate::powers::BOLT_DEPTH);
                 a.stuck = true;
                 a.life = f32::INFINITY;
                 continue;
@@ -279,8 +276,7 @@ fn fly(
                 if let (Some(level), Some((_, toi, surface, normal))) = (level.as_ref(), crate::footsteps::ray_surface_normal(&ctx, &surfaces, from, dir, len + 0.1, walls)) {
                     crate::impacts::spawn(&mut fx, &level.scene, crate::impacts::ARROW, crate::impacts::struck(surface), from + dir * toi, normal);
                 }
-                // (standing out of it by its tail)
-                t.translation = from + dir * (nearest + IN_WALL - BOLT_LENGTH);
+                t.translation = from + dir * nearest;
                 a.stuck = true;
                 a.life = if a.stays { f32::INFINITY } else { BOLT_STUCK };
                 continue;
