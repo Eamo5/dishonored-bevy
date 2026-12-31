@@ -936,6 +936,9 @@ pub struct KConversation {
     /// a fight ends it though it doesn't hold its speakers (`m_bAlwaysInterruptForCombat`)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stop_for_combat: bool,
+    /// it holds its speakers even from a fight or a search (`m_bCanStartDuringEnemyAwareness`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub while_aware: bool,
     /// not while the player fights (`m_bNotWhenPlayerIsInCombat`)
     #[serde(default)]
     pub not_in_combat: bool,

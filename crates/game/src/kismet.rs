@@ -1365,6 +1365,33 @@ mod conversation_tests {
         }
     }
 
+    /// One that holds its speakers doesn't start with one fighting or searching, unless it says it
+    /// may; nor is it had by its label instead.
+    #[test]
+    fn a_blocking_conversation_waits_for_its_speaker_to_be_free() {
+        let mut vm = speaker(None);
+        vm.walk_speaker = Some(0);
+        for (blocking, while_aware, busy, starts) in [
+            (true, false, None, true),
+            (true, false, Some(Busy::Noticing), false),
+            (true, false, Some(Busy::Fighting), false),
+            (true, true, Some(Busy::Noticing), true),
+            (true, true, Some(Busy::Fighting), true),
+            (false, false, Some(Busy::Noticing), true),
+        ] {
+            let cv = &mut Arc::get_mut(&mut vm.g).unwrap().dialog_trees[0].conversations[0];
+            (cv.blocking, cv.while_aware) = (blocking, while_aware);
+            cv.label = "Halt".into();
+            match busy {
+                Some(b) => vm.speaker_busy.insert(0, b),
+                None => vm.speaker_busy.remove(&0),
+            };
+            let case = format!("blocking {blocking}, may {while_aware}, busy {}", busy.is_some());
+            assert_eq!(vm.walk_tree(0, 0, 0).is_some(), starts, "{case}");
+            assert_eq!(vm.enter_tree(0, "Halt").is_some(), starts, "by its label: {case}");
+        }
+    }
+
     /// "Talk" is offered only where the "player used" hook leads to words now.
     #[test]
     fn talk_is_offered_only_where_it_leads_to_words() {
@@ -7349,6 +7376,19 @@ impl Vm {
     /// Whether one of a conversation's speakers is as it can't start with (`m_bNotWhileInCombat`,
     /// `m_bNotWhileSuspicious`, `m_bNotWhileFearful`), had by `owner`, set off by `with`.
     fn barred(&self, owner: u32, cv: &dhcook::format::KConversation, with: Option<u32>) -> bool {
+        // (one that holds its speakers doesn't start with one fighting, searching or in fear, but
+        // where it says it may: the behaviours' answer 0x00AE4BC0, decoded for this rewrite)
+        if cv.blocking && !cv.while_aware {
+            let speakers = [Some(owner), with].into_iter().flatten().chain(cv.slots.iter().filter_map(|s| self.slot_speaker(owner, *s)));
+            for a in speakers {
+                if matches!(self.busy(a), Some(Busy::Fighting | Busy::Noticing)) {
+                    if self.trace {
+                        info!("kismet: {} waits: speaker {a} is fighting or searching", cv.path);
+                    }
+                    return true;
+                }
+            }
+        }
         cv.barred.iter().any(|(slot, when)| {
             let who = if *slot == 1 { with.or_else(|| self.slot_speaker(owner, 1)) } else { self.slot_speaker(owner, *slot) };
             let Some(who) = who else { return false };
@@ -7518,7 +7558,10 @@ impl Vm {
             }
             let _ = ni;
         }
-        t.conversations.iter().position(|c| norm(&c.label) == want).map(|c| c as u32)
+        // (one by its label, but not one its speaker can't take part in now)
+        let by_label = t.conversations.iter().position(|c| norm(&c.label) == want)?;
+        let barred = self.walk_speaker.is_some_and(|a| self.barred(a, &t.conversations[by_label], None));
+        (!barred).then_some(by_label as u32)
     }
 
     /// The nodes a walk would visit (for tracing), without side effects.

@@ -547,6 +547,16 @@ are in the settings file, `pad_binding_set` 0-3):
   (Daud's lieutenant's misses turn aside up to 75 degrees: from the data, not yet seen in game). The
   shot sounds once, by its clip (`AI_Assassin_Ranged_Attack_Fire`); before, the tallboys' bow
   sounded over it.
+- **No held conversation with a speaker on the alert**: one that holds its speakers (`m_bIsBlocking`,
+  918 of the 5883) doesn't start while one of them is fighting, searching or in fear, but for the 38
+  that say they may (`m_bCanStartDuringEnemyAwareness`, now cooked, 35 of them holding ones). It is
+  the behaviours' own answer (0x00AE4BC0, decoded for this rewrite): 34 of them refuse, those of
+  idling, patrolling and guarding don't. One refused is dropped, as the original drops it, for the
+  scripts to ask again. Before, it began whatever its speakers were doing. In the slaughterhouse's
+  yard an elite guard's talk with a butcher starts with him on his rounds, and not with him alarmed
+  by a blast; in Timsh's streets a thug already fighting is refused one and begins the next, which is
+  flagged. The original's finer cases (a character following, going somewhere by script, or in a
+  scene) are not told apart yet.
 - **Guards at their posts turn to who comes near** (`DisSeqAct_AIGuard`'s `m_fGuardAwarenessRadius`:
   5 m, 8 for the distillery's; `DisBehaviorGuard`, 0x00AF2682, decoded for this rewrite): one he has
   noticed within it has a guard's attention for 3 s (`m_fAttentionSpan`), and again while they stay.
