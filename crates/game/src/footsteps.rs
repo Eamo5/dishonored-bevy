@@ -15,7 +15,7 @@ pub struct FootstepsPlugin;
 
 impl Plugin for FootstepsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<Footfall>().add_systems(Update, play_footfalls.run_if(in_state(GameState::InGame)));
+        app.add_message::<Footfall>().add_systems(Update, (play_footfalls, crate::npc::tallboy_tread).run_if(in_state(GameState::InGame)));
     }
 }
 

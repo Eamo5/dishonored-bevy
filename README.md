@@ -504,6 +504,17 @@ are in the settings file, `pad_binding_set` 0-3):
   rounds one every 5 to 10 s, standing weeping every 0 to 2 s, and a grave hound every 20 to 40 s,
   where the others wait 30 to 60. Before, only the armed made any, so a weeper never did. In a
   minute in the flooded streets two weepers and an infected thug by Corvo made 20 between them.
+- **Everyone stands on the ground**: a character's mesh hangs from the centre of its own capsule
+  (`m_fCylinderHalfHeight`: a tallboy's 320 uu, a man's 96, most women's 89, Emily's 73, a hound's
+  55), so its skeleton's lowest point is its floor. Before, all hung from a man's 0.97 m: tallboys
+  stood 2.2 m deep in the ground, their claws and the ends of their stilts buried, and hounds hung
+  0.4 m in the air. A tallboy also sees and aims from its own height now, not from 1.7 m. Seen at
+  the flooded gate (tallboys), in the Overseers' back yard (a hound) and outside the Golden Cat (a
+  courtesan, a guard, his body carried); Emily's 24 cm are from the data, not yet seen in game.
+- **A tallboy's tread** (`m_iFootfallDamage` 10, `m_fFootfallDamageRadius` 50 uu, which no other
+  character has): a stilt coming down within 50 cm of Corvo's body takes 10 of his health. Before,
+  it did nothing. With him put in one's way again and again, 7 of 18 steps landed on him, and
+  killed him. Only Corvo is hurt so far, not others underfoot.
 - **Glances of their own** (`DisTweaks_AISubProcess_FleetingGaze`, now read from each behaviour of a
   character's brain): on their rounds the suspicious, Slackjaw's men among them, look at Corvo from
   up to 20 m and 120 degrees off for 8 to 15 s, 1 to 3 s apart, and the friendly, Emily among them,

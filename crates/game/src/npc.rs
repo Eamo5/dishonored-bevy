@@ -149,6 +149,24 @@ fn skip(name: &str) -> bool {
 pub const NPC_HALF: f32 = 0.6; // capsule half segment
 pub const NPC_RADIUS: f32 = 0.34;
 pub const NPC_CENTER: f32 = 0.97; // capsule centre above the feet (UE3 Origin)
+
+/// How far a body is drawn above the common centre to stand on the ground: a mesh hangs from its
+/// own capsule's centre (`m_fCylinderHalfHeight`: a tallboy's 320 uu, a man's 96, most women's 89,
+/// Emily's 73, a hound's 55), so its skeleton's lowest point is its floor.
+fn body_lift(name: &str, bones: &[dhcook::format::BoneDef]) -> f32 {
+    if name.to_ascii_lowercase().contains("tentacle") {
+        return 0.0;
+    }
+    let mut at: Vec<Transform> = Vec::with_capacity(bones.len());
+    for b in bones {
+        let own = Transform::from_translation(Vec3::from(b.translation)).with_rotation(Quat::from_array(b.rotation).normalize());
+        let parent = usize::try_from(b.parent).ok().and_then(|p| at.get(p)).copied();
+        at.push(parent.map_or(own, |p| p * own));
+    }
+    let low = at.iter().map(|t| t.translation.y).fold(f32::MAX, f32::min);
+    // (a thing with its origin at its foot is no walker's body)
+    if (-5.0..-0.5).contains(&low) { -low - NPC_CENTER } else { 0.0 }
+}
 /// How far a character's gunshot is heard (`DisTweaks_NPCFireGun.m_AINoiseLoudnessWhenFiring`,
 /// `EAINoiseLoudness4`: 6000 uu).
 const GUN_NOISE: f32 = 60.0;
@@ -215,6 +233,8 @@ pub struct Npc {
     pub name: String,
     /// the pawn type (`Twk_Pawn_AntonSokolov`...)
     pub pawn: String,
+    /// how far its body's own centre lies above the common one (m: `body_lift`)
+    pub lift: f32,
     /// its health, in the original's units (Corvo has 70), and its full health
     /// (`m_HealthMax`)
     pub health: f32,
@@ -2290,7 +2310,7 @@ fn head_track(
         if anim.is_none_or(|a| a.frozen) {
             continue;
         }
-        let head = head_of(rig).filter(|h| look.is_some() && h.distance(t.translation) < 2.0).unwrap_or(t.translation + Vec3::Y * 0.75);
+        let head = head_of(rig).filter(|h| look.is_some() && h.distance(t.translation) < 2.0 + npc.lift).unwrap_or(t.translation + Vec3::Y * (0.75 + npc.lift));
         // (a distractor holding its eye as it passes: that spot, for its time or while near)
         let spot = match spot {
             Some(mut s) => {
@@ -3213,6 +3233,7 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
         ash_on_death: false,
         out_of_bend: ty.is_some_and(|t| t.out_of_bend),
         dramatic: ty.is_some_and(|t| t.dramatic),
+        lift: body_lift(&vis.name, &vis.skeleton.bones),
     };
 
     // skeleton joints
@@ -4590,7 +4611,7 @@ pub(crate) fn npc_perception(
             npc.sees_player = false;
             continue;
         }
-        let eye = t.translation + Vec3::Y * 0.72;
+        let eye = t.translation + Vec3::Y * (0.72 + npc.lift);
         // its sight along its head (the vision component's eye update, 0x00C676A0, as roshan's
         // r614/blink research decoded it): its facing turned by its look-at's aim while it looks
         // at something (Corvo it has noticed, its looks about), unless that is within
@@ -5679,7 +5700,7 @@ pub(crate) fn npc_brain(
                             handled.0.insert(b);
                             // (and every other body of its side it sees then, 0x00B3B6E0: here
                             // those within the dark's sight, 10.8 m, with a clear line)
-                            let eye = pos + Vec3::Y * 0.72;
+                            let eye = pos + Vec3::Y * (0.72 + npc.lift);
                             for o in downed.iter().filter(|o| o.0 != b && o.1.distance(eye) < 10.8) {
                                 let ally = relation(level.as_ref().map(|l| &l.scene), &npc.faction, &o.2) == 1;
                                 let dir = (o.1 + Vec3::Y * 0.2 - eye).normalize_or_zero();
@@ -6728,7 +6749,7 @@ pub(crate) fn npc_brain(
             }
             let Some(&(at, foe)) = alerts.iter().find(|(p, _)| p.distance(t.translation) < GROUP_DISTANCE) else { continue };
             let sight = level.as_ref().and_then(|l| npc.npc_type.and_then(|ty| l.scene.npc_types.get(ty as usize))).and_then(|ty| ty.sight.clone());
-            let eye = t.translation + Vec3::Y * 0.7;
+            let eye = t.translation + Vec3::Y * (0.7 + npc.lift);
             let to = at + Vec3::Y * 0.7 - eye;
             let d = to.length();
             let in_view = sight.as_ref().is_none_or(|s| vision_range(s, npc.forward(), to / d.max(1e-3), d, false, npc.in_convo).is_some());
@@ -7308,6 +7329,46 @@ pub(crate) fn npc_move(
     }
 }
 
+/// What a tallboy's stilt does to Corvo as it comes down on him, and how near his body
+/// (`Pwn_Tallboy_Wood`'s `m_iFootfallDamage` 10, `m_fFootfallDamageRadius` 50 uu; no other
+/// character has any).
+const TREAD_DAMAGE: f32 = 10.0;
+const TREAD_RADIUS: f32 = 0.5;
+/// Corvo's body about his middle, for it (m).
+const TREAD_BODY: f32 = 0.35;
+
+/// A tallboy treads on Corvo: the lower of its stilts as a footfall comes (our reading of which).
+pub(crate) fn tallboy_tread(
+    mut steps: MessageReader<crate::footsteps::Footfall>,
+    possession: Res<crate::possession::Possession>,
+    player: Query<&Transform, With<crate::player::Player>>,
+    npcs: Query<(&Npc, &NpcRig)>,
+    globals: Query<&GlobalTransform>,
+    mut stats: ResMut<crate::gameplay::PlayerStats>,
+    mut sfx: MessageWriter<crate::audio::PostEvent>,
+) {
+    for f in steps.read() {
+        if !matches!(f.who, crate::footsteps::Walker::Tallboy) || possession.host.is_some() {
+            continue;
+        }
+        let Ok(pt) = player.single() else { continue };
+        let Some((npc, rig)) = f.by.and_then(|e| npcs.get(e).ok()) else { continue };
+        let foot = ["stilt_foot_L_jnt", "stilt_foot_R_jnt"]
+            .iter()
+            .filter_map(|n| rig.index(n).and_then(|i| rig.joints.get(i)).and_then(|j| globals.get(*j).ok()).map(|g| g.translation()))
+            .min_by(|a, b| a.y.total_cmp(&b.y));
+        let Some(foot) = foot else { continue };
+        let off = (foot - pt.translation).with_y(0.0).length() - TREAD_BODY;
+        let hit = off < TREAD_RADIUS && (foot.y - pt.translation.y).abs() < 1.5;
+        if std::env::var_os("DH_NPC_LOG").is_some() && off < 3.0 {
+            info!("tread: {} comes down {off:.2} m from Corvo, {:.2} m from his middle's height{}", npc.name, foot.y - pt.translation.y, if hit { ", on him" } else { "" });
+        }
+        if hit {
+            crate::gameplay::hurt_player(&mut stats, &mut sfx, TREAD_DAMAGE);
+        }
+    }
+}
+
 /// Procedural animation on the original skeletons. Rotations are authored in the
 /// skeleton's bind space (character facing +X, up +Y, right +Z) and converted to joint
 /// local space as P⁻¹·R·W (P = parent bind world rotation, W = joint bind world rotation).
@@ -7329,13 +7390,13 @@ fn npc_animate(
                     let fall = Quat::from_rotation_x(FRAC_PI_2 * k);
                     let pivot = Vec3::new(0.0, -NPC_CENTER, 0.0);
                     vt.rotation = fall * face;
-                    vt.translation = pivot + fall * (-pivot) + Vec3::Y * 0.12 * k;
+                    vt.translation = pivot + fall * (Vec3::Y * npc.lift - pivot) + Vec3::Y * 0.12 * k;
                 } else if npc.mode == Mode::Choked {
                     vt.rotation = Quat::from_rotation_x(-0.25) * face;
-                    vt.translation = Vec3::new(0.0, -0.15, 0.0);
+                    vt.translation = Vec3::new(0.0, npc.lift - 0.15, 0.0);
                 } else {
                     vt.rotation = face;
-                    vt.translation = Vec3::ZERO;
+                    vt.translation = Vec3::Y * npc.lift;
                 }
             }
         }
@@ -8427,9 +8488,9 @@ fn npc_select_anim(
         for c in children.iter() {
             if let Ok(mut vt) = visuals.get_mut(c) {
                 let face = Quat::from_rotation_y(lag + FRAC_PI_2);
-                if vt.rotation != face || vt.translation != Vec3::ZERO {
+                if vt.rotation != face || vt.translation != Vec3::Y * npc.lift {
                     vt.rotation = face;
-                    vt.translation = Vec3::ZERO;
+                    vt.translation = Vec3::Y * npc.lift;
                 }
             }
         }
@@ -9392,7 +9453,7 @@ fn npc_select_anim(
             // off its facing: across 90 degrees each way, up and down)
             anim.additive.retain(|(c, _, _)| !clips.gun_aim.contains(&Some(*c)));
             if matches!(st.gun_phase, GunPhase::Aiming | GunPhase::Firing) {
-                let to = (ppos + Vec3::Y * 0.6 - (t.translation + Vec3::Y * 0.72)).normalize_or_zero();
+                let to = (ppos + Vec3::Y * 0.6 - (t.translation + Vec3::Y * (0.72 + npc.lift))).normalize_or_zero();
                 let fwd = npc.forward();
                 let side = fwd.cross(Vec3::Y).normalize_or_zero();
                 let x = to.with_y(0.0).normalize_or_zero().dot(side).clamp(-1.0, 1.0).asin() / std::f32::consts::FRAC_PI_2;
