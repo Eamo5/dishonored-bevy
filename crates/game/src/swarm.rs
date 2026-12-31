@@ -1431,7 +1431,7 @@ fn swarm_brain(
                         commands.entity(be).try_insert(crate::gore::BeingEaten);
                     }
                     for bone in limbs_eaten(&eat_order(&limbs, be), startup, per, t0, t) {
-                        severs.write(crate::gore::SeverLimb { npc: be, bone, impulse: 0.0, eaten: true });
+                        severs.write(crate::gore::SeverLimb { npc: be, bone, impulse: 0.0, eaten: true, hide: true });
                     }
                     if age >= delay.max(0.0) && t >= wild_feeding_duration(spawner, if limbs.is_empty() { 4 } else { limbs.len() }) {
                         eaten(&mut commands, &mut hits, be, corpse, center);
@@ -1550,7 +1550,7 @@ fn swarm_brain(
                         commands.entity(be).try_insert(crate::gore::BeingEaten);
                     }
                     for bone in limbs_eaten(&eat_order(&limbs, be), startup, per, t0, t) {
-                        severs.write(crate::gore::SeverLimb { npc: be, bone, impulse: 0.0, eaten: true });
+                        severs.write(crate::gore::SeverLimb { npc: be, bone, impulse: 0.0, eaten: true, hide: true });
                     }
                     let eat = startup + per * (if limbs.is_empty() { 6.0 } else { limbs.len() as f32 } + 1.0);
                     if age >= delay.max(0.0) && t >= eat {

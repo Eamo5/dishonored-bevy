@@ -35,8 +35,10 @@ pub struct SeverLimb {
     pub npc: Entity,
     pub bone: String,
     pub impulse: f32,
-    /// eaten by rats: gone, no piece falls, its rat gibs play (`m_bUseWhenEaten`)
+    /// eaten: its rat gibs play (`m_bUseWhenEaten`) in place of a blade's blood
     pub eaten: bool,
+    /// gone: no piece falls
+    pub hide: bool,
 }
 
 /// The bones a character has lost (by rig index): hidden from its body.
@@ -250,8 +252,8 @@ fn sever(
         }
         let Some(Ok((_, cut))) = rig.joint_at(b).map(|j| joints.get(j)) else { continue };
         let (_, cut_rot, cut_at) = cut.to_scale_rotation_translation();
-        // eaten: the limb goes from the body, its gibs where it was
-        if m.eaten {
+        // gone: the limb goes from the body, its gibs where it was
+        if m.hide {
             match severed {
                 Some(mut s) => s.0.push(b),
                 None => {
@@ -259,7 +261,7 @@ fn sever(
                 }
             }
             if let Some(l) = level.scene.severed_limbs.as_ref().and_then(|i| i.limbs.iter().find(|l| l.bone.eq_ignore_ascii_case(&m.bone))) {
-                for (socket, system, _) in &l.eaten {
+                for (socket, system, _) in if m.eaten { &l.eaten } else { &l.effects } {
                     let at = vis
                         .skeleton
                         .sockets
@@ -346,7 +348,7 @@ fn sever(
         // the blood: at each of the limb's sockets, held to the piece or the stump
         if let Some(info) = level.scene.severed_limbs.as_ref() {
             if let Some(l) = info.limbs.iter().find(|l| l.bone.eq_ignore_ascii_case(&m.bone)) {
-                for (socket, system, attached) in &l.effects {
+                for (socket, system, attached) in if m.eaten { &l.eaten } else { &l.effects } {
                     let Some(s) = vis.skeleton.sockets.iter().find(|s| s.name.eq_ignore_ascii_case(socket)) else { continue };
                     let Some(sb) = rig.index(&s.bone) else { continue };
                     let local = Transform::from_translation(Vec3::from(s.translation)).with_rotation(Quat::from_array(s.rotation).normalize());
@@ -363,13 +365,13 @@ fn sever(
                     });
                 }
             }
-            if let (Some((lens, near, chance)), Some(vm), Ok(pt)) = (info.lens, vm.as_mut(), player.single()) {
+            if let (Some((lens, near, chance)), Some(vm), Ok(pt), false) = (info.lens, vm.as_mut(), player.single(), m.eaten) {
                 if pt.translation.distance(cut_at) < near && rand::random::<f32>() < chance {
                     vm.lens.push((crate::hudfx::GAMEPLAY_LENS + 0x300, Some((lens, false, 0.0))));
                 }
             }
         }
-        info!("gore: {} severed at {}", m.bone, cut_at);
+        info!("gore: {} severed at {}{}", m.bone, cut_at, if m.eaten { ", eaten" } else { "" });
     }
 }
 

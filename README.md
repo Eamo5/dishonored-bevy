@@ -545,7 +545,10 @@ are in the settings file, `pad_binding_set` 0-3):
 - **The scripts' severed limbs** (`DisSeqAct_SeverLimb`): one whose piece is to be hidden
   (`m_bHideLimb`) is cut as an eaten one is, gone from the body with nothing left beside it. The body
   the hounds had in the Overseers' kennel (there only if an earlier choice put it there) lacks its
-  forearm and its head, and only its lower leg lies by it; before, all three did.
+  forearm and its head, and only its lower leg lies by it; before, all three did. One marked eaten
+  (`m_bShowEat`, all three of these) bleeds as what rats have been at does (`m_bUseWhenEaten`),
+  whether or not its piece is hidden; before, hidden was taken for eaten, and the leg bled as from a
+  blade.
 - **Hints shown once** (`DisSeqAct_SetTutorialMessage`'s `m_bShowOnce`, the Outsider's dream's and the
   Thief trial's): seen, they don't come up again, in a loaded game either; before, each of the three
   places that ask for them brought them back.

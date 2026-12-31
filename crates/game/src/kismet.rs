@@ -2416,7 +2416,7 @@ pub struct Vm {
     /// the scripts' switches over Corvo's means
     pub switches: Switches,
     /// limbs the scripts cut (`DisSeqAct_SeverLimb`): targets, the joint, whether eaten (no piece left)
-    pub severs: Vec<(Vec<Val>, String, bool)>,
+    pub severs: Vec<(Vec<Val>, String, bool, bool)>,
     /// music boxes the scripts force (true) or forbid (false), by spawner
     /// (`DisSeqAct_PlayMusicBox`; absent: as the Overseer wishes)
     pub music_box: HashMap<u32, bool>,
@@ -6631,9 +6631,10 @@ impl Vm {
             // ---------------------------------------------------- characters and things
             "DisSeqAct_SeverLimb" => {
                 let joint = self.ps(op, "m_JointName").unwrap_or_else(|| "neck_jnt".into());
-                // (its piece hidden: eaten, the kennel's body's forearm and head)
-                let eaten = self.pb(op, "m_bHideLimb") == Some(true);
-                self.severs.push((self.read(op, "Target"), joint, eaten));
+                // (its piece hidden: the kennel's body's forearm and head; bleeding as one eaten,
+                // its lower leg too)
+                let [hide, eaten] = ["m_bHideLimb", "m_bShowEat"].map(|k| self.pb(op, k) == Some(true));
+                self.severs.push((self.read(op, "Target"), joint, hide, eaten));
                 self.fire(op, 0);
             }
             "DisSeqAct_PlayMusicBox" => {
