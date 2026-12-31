@@ -145,7 +145,7 @@ fn fly(
             if ne == a.source || n.is_down() {
                 continue;
             }
-            if let Some(d) = crate::krust::capsule_ray_hit(from, dir, nearest, nt.translation, crate::npc::NPC_HALF, crate::npc::NPC_RADIUS + 0.05) {
+            if let Some(d) = crate::krust::capsule_ray_hit(from, dir, nearest, n.near_middle(nt.translation, from), crate::npc::NPC_HALF, crate::npc::NPC_RADIUS + 0.05) {
                 nearest = d;
                 hit = Some(from + dir * d);
             }

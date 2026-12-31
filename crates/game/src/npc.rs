@@ -184,6 +184,13 @@ impl Npc {
     pub fn body_y(&self, y: f32) -> f32 {
         if self.head_rise > RIDER && y > RIDER { y - self.head_rise } else { y }
     }
+
+    /// The middle of its body nearest to `at`, its centre at `centre`: a tallboy has its rider's
+    /// too.
+    pub fn near_middle(&self, centre: Vec3, at: Vec3) -> Vec3 {
+        let rider = centre + Vec3::Y * self.head_rise;
+        if self.head_rise > RIDER && rider.distance_squared(at) < centre.distance_squared(at) { rider } else { centre }
+    }
 }
 
 /// A man's head above the common centre (m: a city guard's 0.68, Corvo's 0.66).

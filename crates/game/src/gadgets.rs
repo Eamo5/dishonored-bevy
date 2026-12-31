@@ -1151,8 +1151,9 @@ fn explode(
             }
         }
         for (e, n, t) in &npcs {
-            let d = t.translation.distance(b.at);
-            if (!n.is_down() || n.mode == crate::npc::Mode::Unconscious) && d < b.radius && seen(b.at + Vec3::Y * 0.3, t.translation) {
+            let middle = n.near_middle(t.translation, b.at);
+            let d = middle.distance(b.at);
+            if (!n.is_down() || n.mode == crate::npc::Mode::Unconscious) && d < b.radius && seen(b.at + Vec3::Y * 0.3, middle) {
                 hits.write(NpcHit { npc: e, damage: b.damage * scale(d), kind: b.kind, from: b.at });
             }
         }
@@ -1378,7 +1379,7 @@ fn choke_clouds(
     let dt = time.delta_secs() * tc.world_scale();
     for (e, mut c, t) in &mut clouds {
         for (ne, n, nt) in &npcs {
-            if n.is_down() || c.had.contains(&ne) || nt.translation.distance(t.translation) > c.radius {
+            if n.is_down() || c.had.contains(&ne) || n.near_middle(nt.translation, t.translation).distance(t.translation) > c.radius {
                 continue;
             }
             c.had.push(ne);
@@ -1424,8 +1425,9 @@ fn acid_clouds(
             let full = reach * 0.99;
             let fall = |d: f32, r: f32, f: f32| if d <= f { 1.0 } else { (1.0 - (d - f) / (r - f).max(0.01)).max(0.0) };
             for (ne, n, nt) in &npcs {
-                let d = nt.translation.distance(at);
-                if n.is_down() || c.had.contains(&ne) || d > reach || !seen(at, nt.translation) {
+                let middle = n.near_middle(nt.translation, at);
+                let d = middle.distance(at);
+                if n.is_down() || c.had.contains(&ne) || d > reach || !seen(at, middle) {
                     continue;
                 }
                 c.had.push(ne);

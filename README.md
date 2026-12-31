@@ -517,7 +517,10 @@ are in the settings file, `pad_binding_set` 0-3):
   Pits three bolts took 40 (he was unaware), 20, and, at his head, his life. Everyone's eyes are
   now at the height of their own head: a tallboy's 6.7 m up, not 1.7, a hound's and Emily's lower
   than a man's. His arrows leave from his hands, 6.5 m up, not from 3 m among the stilts (one took
-  22 of Corvo's health from 11.5 m), and his awareness marker stands over his head.
+  22 of Corvo's health from 11.5 m), and his awareness marker stands over his head. A blast is
+  measured to the nearer of his two bodies: one 1.2 m from the rider did 0.4 of its damage before,
+  counted from the stilts, and does all of it now. Clouds of acid and choke dust, and the bolts of
+  traps, watchtowers and other tallboys, are measured the same way, not yet tried in game.
 - **A tallboy's tread** (`m_iFootfallDamage` 10, `m_fFootfallDamageRadius` 50 uu, which no other
   character has): a stilt coming down within 50 cm of Corvo's body takes 10 of his health. Before,
   it did nothing. With him put in one's way again and again, 7 of 18 steps landed on him, and

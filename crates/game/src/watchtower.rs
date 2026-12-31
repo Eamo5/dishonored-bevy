@@ -1012,7 +1012,7 @@ fn fly_arrows(
                 }
             };
             for (n, t) in &npcs {
-                if !n.is_down() { character(t.translation, crate::npc::NPC_HALF, crate::npc::NPC_RADIUS + 0.12); }
+                if !n.is_down() { character(n.near_middle(t.translation, from), crate::npc::NPC_HALF, crate::npc::NPC_RADIUS + 0.12); }
             }
             if let Some((t, p)) = pl {
                 character(t.translation, p.body().half(), p.body().radius() + 0.12);

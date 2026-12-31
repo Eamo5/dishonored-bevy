@@ -502,7 +502,7 @@ fn fly_darts(
         let mut hit = wall.map(|(_, h)| (a + direction * h.time_of_impact + h.normal * 0.1, None, false));
         for (ne, n, nt) in &npcs {
             if n.is_down() { continue; }
-            if let Some(distance) = crate::krust::capsule_ray_hit(a, direction, nearest, nt.translation,
+            if let Some(distance) = crate::krust::capsule_ray_hit(a, direction, nearest, n.near_middle(nt.translation, a),
                 crate::npc::NPC_HALF, crate::npc::NPC_RADIUS + 0.05).filter(|d| hit.is_none() || *d < nearest) {
                 nearest = distance;
                 hit = Some((a + direction * distance, Some(ne), false));
