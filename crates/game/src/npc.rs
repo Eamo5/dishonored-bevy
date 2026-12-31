@@ -6242,7 +6242,10 @@ pub(crate) fn npc_brain(
                         if npc.ranged == 2 {
                             // a tallboy's arrow flies and bursts where it strikes (`tallboy`), from
                             // the rider's bow
-                            tallboy_shots.write(crate::tallboy::TallboyShot { from: pos + Vec3::Y * 2.0, at: ppos, hit, source: e });
+                            tallboy_shots.write(crate::tallboy::TallboyShot { from: pos + Vec3::Y * (0.5 + npc.head_rise), at: ppos, hit, source: e });
+                            if std::env::var_os("DH_NPC_LOG").is_some() {
+                                info!("{} looses an arrow from {:.1} m over its feet, {:.1} m off", npc.name, 0.5 + npc.head_rise + NPC_CENTER, pos.distance(ppos));
+                            }
                         } else {
                             if hit {
                                 hit_writer.write(PlayerHit { npc: e, from: pos, damage: npc.arms.ranged, kick: false, big: false, push: false, unblockable: false, missile: false });

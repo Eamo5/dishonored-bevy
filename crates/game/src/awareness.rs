@@ -199,7 +199,7 @@ fn update_markers(
         }
         // where: around the head, shrinking with distance, faded out close up; off the screen at
         // its edge, turned towards the character
-        let head = gt.translation() + Vec3::Y * HEAD;
+        let head = gt.translation() + Vec3::Y * (HEAD + found.map_or(0.0, |f| f.1.head_rise));
         let eye = cgt.translation();
         let d = head.distance(eye);
         let size = window_size(w);
