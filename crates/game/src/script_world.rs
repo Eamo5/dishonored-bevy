@@ -1576,18 +1576,20 @@ fn npc_materials(
 fn script_blasts(
     vm: Option<ResMut<Vm>>,
     mut blasts: MessageWriter<crate::gadgets::Explosion>,
-    (mut fx, mut sfx, mut shots, mut bolts): (
+    (mut fx, mut sfx, mut grenades, mut bolts): (
         MessageWriter<crate::particles::SpawnEffect>,
         MessageWriter<crate::audio::PostEvent>,
-        MessageWriter<crate::npc::NpcShot>,
+        MessageWriter<crate::gadgets::NpcGrenade>,
         MessageWriter<crate::tallboy::TallboyShot>,
     ),
 ) {
     let Some(mut vm) = vm else { return };
     for s in std::mem::take(&mut vm.projectiles) {
-        // (a grenade, Daud's base's one, is still only a line)
         if s.what.contains("grenade") {
-            shots.write(crate::npc::NpcShot { from: s.from, to: s.to, bow: true, miss: false, saw: false });
+            grenades.write(crate::gadgets::NpcGrenade::scripted(s.from, s.to, s.speed));
+            if std::env::var_os("DH_NPC_LOG").is_some() {
+                info!("scripts throw a grenade from {:.1} to {:.1} at {:.1} m/s", s.from, s.to, s.speed);
+            }
             continue;
         }
         let bolt = crate::tallboy::Bolt::scripted(s.damage, s.speed, s.what.contains("flare"));

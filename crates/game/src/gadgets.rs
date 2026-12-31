@@ -315,6 +315,24 @@ pub struct NpcGrenade {
     pub look: dhcook::format::GrenadeLook,
 }
 
+impl NpcGrenade {
+    /// One the level's scripts throw (`DisSeqAct_FireProjectile` with `Twk_Proj_Grenade`): the
+    /// common grenade's fuse and blast, no one's own.
+    pub fn scripted(from: Vec3, to: Vec3, speed: f32) -> NpcGrenade {
+        let [radius, full, player_radius, player_full, damage] = BLAST;
+        NpcGrenade {
+            owner: Entity::PLACEHOLDER,
+            from,
+            vel: aim_throw(from, to, speed),
+            fuse: [FUSE, FUSE_AFTER_HIT],
+            blast: dhcook::format::TrapBlast { radius, full, player_radius, player_full, damage: [damage; 4], ..default() },
+            target: to,
+            danger: 0.0,
+            look: default(),
+        }
+    }
+}
+
 /// A grenade whose blast lingers (`DisDLC06Tweaks_Explosion`: the Dead Eels' acid bottles): its look
 /// and blast's own effect and sound.
 #[derive(Component, Clone, serde::Serialize, serde::Deserialize)]

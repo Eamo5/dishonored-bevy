@@ -550,8 +550,10 @@ are in the settings file, `pad_binding_set` 0-3):
   nothing, and `m_fProjectileDamage`) fly from their source to their target and stay where they
   strike, in the dead as well. The flooded streets shoot eight as they start, into the overseers
   the whalers left: seven now stand in the bodies and one in the floor by another. Before, all
-  that showed was a coloured line. Not seen in game: Slackjaw's streets' three and the sewer's
-  flare. The grenade in Daud's base is still only a line, and these bolts can't be picked up yet.
+  that showed was a coloured line. The one grenade, in Daud's base, is thrown at its own 7 m/s with
+  the common grenade's fuse and blast (`Twk_Proj_Grenade`): set off by hand, it cleared the fence
+  and burst in the water behind. Not seen in game: Slackjaw's streets' three and the sewer's flare.
+  These bolts can't be picked up yet.
 - **Glances of their own** (`DisTweaks_AISubProcess_FleetingGaze`, now read from each behaviour of a
   character's brain): on their rounds the suspicious, Slackjaw's men among them, look at Corvo from
   up to 20 m and 120 degrees off for 8 to 15 s, 1 to 3 s apart, and the friendly, Emily among them,
