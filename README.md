@@ -509,8 +509,8 @@ are in the settings file, `pad_binding_set` 0-3):
   55), so its skeleton's lowest point is its floor. Before, all hung from a man's 0.97 m: tallboys
   stood 2.2 m deep in the ground, their claws and the ends of their stilts buried, and hounds hung
   0.4 m in the air. Seen at the flooded gate (tallboys), in the Overseers' back yard (a hound) and
-  outside the Golden Cat (a courtesan, a guard, his body carried); Emily's 24 cm are from the data,
-  not yet seen in game.
+  outside the Golden Cat (a courtesan, a guard, his body carried); Emily, who would have hung 24 cm
+  up, stands on the boards at the lighthouse.
 - **Hounds are hit where they are**: a hound's body to hit is its own 1.1 m
   (`m_fCylinderHalfHeight` 55 uu), and its flank counts as its body. Before, it had a man's: a bolt
   1.7 m over the ground, well above its back, killed it, and one in its side counted as a leg's or
