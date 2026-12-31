@@ -8040,6 +8040,18 @@ const BLINK_EVERY: [f32; 2] = [0.5, 6.0];
 /// `m_fMinAmbientAnimFrequency`, `m_fMaxAmbientAnimFrequency`).
 const AMBIENT_IDLE: [f32; 2] = [30.0, 60.0];
 
+/// The same for one: a weeper standing weeping (`TweakBehaviors_Weep_Default`) or on its rounds
+/// (`TweaksBehavior_Patrol_Weepers`), a grave hound (`DLC07_Bhvr_Gravehound_Patrol_Default`).
+fn ambient_idle(npc: &Npc) -> [f32; 2] {
+    if npc.faction.contains("Weeper") {
+        if npc.weep_stand > 0.0 { [0.0, 2.0] } else { [5.0, 10.0] }
+    } else if npc.pawn.to_ascii_lowercase().contains("gravehound") {
+        [20.0, 40.0]
+    } else {
+        AMBIENT_IDLE
+    }
+}
+
 /// How long a cough holds a plague carrier (s: `Empty_Idle_Cough` runs 2.66 s).
 const COUGH_HOLD: f32 = 2.6;
 
@@ -9694,15 +9706,20 @@ fn npc_select_anim(
         }
         if alert {
             // (a change of behaviour starts its ambient idles over)
-            st.idle_time = rand::random::<f32>() * AMBIENT_IDLE[1];
+            st.idle_time = rand::random::<f32>() * ambient_idle(&npc)[1];
             if anim.upper_on() && !musical && fidget {
                 anim.stop_upper(0.2);
             }
-        } else if npc.fighter() && !musical {
-            st.idle_time -= dt;
+        } else if (npc.fighter() || ambient_idle(&npc) != AMBIENT_IDLE) && !musical {
+            // (the armed on their rounds, and those with waits of their own, unarmed as they are)
+            let wait = ambient_idle(&npc);
+            st.idle_time = (st.idle_time - dt).min(wait[1]);
             if st.idle_time <= 0.0 {
-                st.idle_time = AMBIENT_IDLE[0] + rand::random::<f32>() * (AMBIENT_IDLE[1] - AMBIENT_IDLE[0]);
+                st.idle_time = wait[0] + rand::random::<f32>() * (wait[1] - wait[0]);
                 if let Some(c) = pick(&set.fidgets) {
+                    if std::env::var_os("DH_HEAR_LOG").is_some() {
+                        info!("idle: {} (spawner {}) {}, next in {:.1} s", npc.name, npc.spawner, lib.clip(c).name, st.idle_time);
+                    }
                     anim.restart_upper(c, false, 1.0, 0.3);
                 }
             }
