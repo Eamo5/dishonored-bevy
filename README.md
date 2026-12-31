@@ -511,6 +511,10 @@ are in the settings file, `pad_binding_set` 0-3):
   0.4 m in the air. Seen at the flooded gate (tallboys), in the Overseers' back yard (a hound) and
   outside the Golden Cat (a courtesan, a guard, his body carried); Emily's 24 cm are from the data,
   not yet seen in game.
+- **Hounds are hit where they are**: a hound's body to hit is its own 1.1 m
+  (`m_fCylinderHalfHeight` 55 uu), and its flank counts as its body. Before, it had a man's: a bolt
+  1.7 m over the ground, well above its back, killed it, and one in its side counted as a leg's or
+  an arm's, 15 at most. Its width is still a man's 34 cm, not its own 50.
 - **A tallboy's rider** is a man 5 m up (his `head_jnt` against a man's), and has a body to hit
   there: bolts and bullets find him, his head and limbs told apart as a man's. Before, only the
   lowest 1.9 m of a tallboy could be hit, and a bolt at the rider passed through him. At the Hound

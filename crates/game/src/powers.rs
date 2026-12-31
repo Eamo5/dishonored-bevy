@@ -2120,7 +2120,7 @@ pub(crate) fn update_projectiles(
                     let f = npc.forward();
                     let side = local.with_y(0.0).dot(Vec3::new(-f.z, 0.0, f.x)).abs();
                     let head = local.y > HEAD;
-                    let limb = !head && (local.y < LEGS || side > 0.22);
+                    let limb = !head && (local.y < LEGS || side > 0.22 && !npc.is_low());
                     // a bolt: more to the head, doubled (`m_fDamageMultiplier_Stealth`) on the head
                     // or torso of one not fighting him, a limb's at most 15; an incendiary one 50,
                     // never killing outright, and the flames 0.5 s on (as roshan's r614/blink

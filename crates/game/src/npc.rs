@@ -177,12 +177,25 @@ fn body_heights(name: &str, bones: &[dhcook::format::BoneDef]) -> (f32, f32) {
 
 /// A head this far above a man's is a rider's (m).
 const RIDER: f32 = 2.0;
+/// A body whose centre lies this far below a man's is a low one (m: a hound's, Emily's).
+const LOW_BODY: f32 = -0.2;
 
 impl Npc {
     /// How high on its body a hit `y` above its centre lies, as on a man standing there: a
     /// tallboy's rider's from his own middle.
     pub fn body_y(&self, y: f32) -> f32 {
-        if self.head_rise > RIDER && y > RIDER { y - self.head_rise } else { y }
+        if self.head_rise > RIDER && y > RIDER {
+            y - self.head_rise
+        } else if self.lift < LOW_BODY {
+            y - self.lift
+        } else {
+            y
+        }
+    }
+
+    /// A low body (a hound's), its flank no arm of it.
+    pub fn is_low(&self) -> bool {
+        self.lift < LOW_BODY
     }
 
     /// How far a tallboy's rider sits above a man standing there (m), nothing for the others.
@@ -207,6 +220,9 @@ impl Npc {
     /// too.
     pub fn near_middle(&self, centre: Vec3, at: Vec3) -> Vec3 {
         let rider = centre + Vec3::Y * self.head_rise;
+        if self.lift < LOW_BODY {
+            return centre + Vec3::Y * self.lift;
+        }
         if self.head_rise > RIDER && rider.distance_squared(at) < centre.distance_squared(at) { rider } else { centre }
     }
 }
@@ -3543,7 +3559,16 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
     // (a tallboy's rider: a man's body again, up on the stilts)
     let head_rise = body_heights(&vis.name, &vis.skeleton.bones).1;
     let man = Collider::capsule_y(NPC_HALF, NPC_RADIUS);
-    let body = if head_rise > RIDER { Collider::compound(vec![(Vec3::ZERO, Quat::IDENTITY, man.clone()), (Vec3::Y * head_rise, Quat::IDENTITY, man)]) } else { man };
+    // (a hound, or Emily: as tall as it is, on the same ground)
+    let lift = body_heights(&vis.name, &vis.skeleton.bones).0;
+    let low = (NPC_HALF + NPC_RADIUS + lift - NPC_RADIUS).max(0.05);
+    let body = if head_rise > RIDER {
+        Collider::compound(vec![(Vec3::ZERO, Quat::IDENTITY, man.clone()), (Vec3::Y * head_rise, Quat::IDENTITY, man)])
+    } else if lift < LOW_BODY {
+        Collider::compound(vec![(Vec3::Y * lift, Quat::IDENTITY, Collider::capsule_y(low, NPC_RADIUS))])
+    } else {
+        man
+    };
     let e = commands
         .spawn((
             rig,
