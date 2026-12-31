@@ -534,7 +534,8 @@ are in the settings file, `pad_binding_set` 0-3):
   killed him. Only Corvo is hurt so far, not others underfoot.
 - **Assassins' bolts fly**: a bolt from the wrist bow crosses the air at 40 m/s
   (`Twk_Inv_AssassinHand`'s `m_fProjectileSpeed`, 4000 uu/s), falls as Corvo's do, and hurts whom it
-  meets first: Corvo, another in its way, or no one, standing in the wall by its head for 5 s. One meant to hit
+  meets first: Corvo, another in its way, or no one, standing in the wall by its head for him to take
+  (`Twk_Proj_Arrow`'s `m_bCanRecoverAmmoInEnvironment`). One meant to hit
   is aimed where he will be, one meant to miss turned aside up to 50 degrees
   (`m_fCheatAngleDeviation`). Before, the hit was settled as it was loosed, and only a coloured
   line showed. With Corvo stepping to and fro among them, 8 were loosed and 5 meant to hit: 3 struck

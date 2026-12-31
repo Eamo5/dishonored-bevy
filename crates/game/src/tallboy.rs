@@ -97,11 +97,10 @@ const IN_BODY: f32 = 0.1;
 /// How near a bone of a body lying dead a scripts' bolt strikes it (m).
 const BODY_DEPTH: f32 = 0.14;
 /// An assassin's bolt (`Twk_Inv_AssassinHand`'s `DisTweaks_NPCFireBow`): its speed
-/// (`m_fProjectileSpeed`, 4000 uu/s), the most a miss turns aside, and how long it stands where it
-/// struck (s, as Corvo's do).
+/// (`m_fProjectileSpeed`, 4000 uu/s) and the most a miss turns aside.
 const BOLT_SPEED: f32 = 40.0;
 const BOLT_MISS: f32 = 50.0;
-const BOLT_STUCK: f32 = 5.0;
+
 /// The burst (`TallboyArrowExplosion_Twk`): damage, full within, nothing past (m).
 const BLAST: (f32, f32, f32) = (40.0, 1.0, 5.0);
 /// How far under Corvo it looks for the ground to aim at (3 m: 300 uu).
@@ -283,13 +282,15 @@ fn fly(
                     crate::impacts::spawn(&mut fx, &level.scene, crate::impacts::ARROW, crate::impacts::struck(surface), from + dir * toi, normal);
                 }
                 t.translation = from + dir * nearest;
-                if a.stays && !a.flare {
+                // (left for Corvo, an assassin's too: `Twk_Proj_Arrow`'s
+                // `m_bCanRecoverAmmoInEnvironment`)
+                if !a.flare {
                     crate::powers::settle_bolt(&mut commands, assets.as_deref(), *t, None);
                     commands.entity(e).despawn();
                     continue;
                 }
                 a.stuck = true;
-                a.life = if a.stays { f32::INFINITY } else { BOLT_STUCK };
+                a.life = f32::INFINITY;
                 continue;
             }
             commands.entity(e).despawn();
