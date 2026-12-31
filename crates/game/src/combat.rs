@@ -672,8 +672,8 @@ fn targets_within<'a>(eye: Vec3, fwd: Vec3, range: f32, min_dot: f32, npcs: impl
     let f = fwd.with_y(0.0).normalize_or_zero();
     let mut out: Vec<(Entity, f32)> = npcs
         .filter(|(_, npc, _)| !npc.is_down())
-        .filter_map(|(e, _, t)| {
-            let to = t.translation + Vec3::Y * 0.3 - eye;
+        .filter_map(|(e, npc, t)| {
+            let to = npc.blade_middle(t.translation) + Vec3::Y * 0.3 - eye;
             let d = to.length();
             (d <= range && (to.with_y(0.0).normalize_or_zero().dot(f) >= min_dot || d <= 0.8)).then_some((e, d))
         })

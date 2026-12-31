@@ -190,6 +190,14 @@ impl Npc {
         NPC_CENTER + if self.head_rise > RIDER { self.head_rise } else { 0.0 }
     }
 
+    /// The middle of its body a blade or a hold goes for, its centre at `centre`: a tallboy's
+    /// rider, out of reach from the ground, unless it is down, off balance or open (our reading
+    /// of when its own fatalities are to be had).
+    pub fn blade_middle(&self, centre: Vec3) -> Vec3 {
+        let low = self.floored || self.stagger > 1.0 || self.open[0];
+        if self.head_rise > RIDER && !low { centre + Vec3::Y * self.head_rise } else { centre }
+    }
+
     /// The middle of its body nearest to `at`, its centre at `centre`: a tallboy has its rider's
     /// too.
     pub fn near_middle(&self, centre: Vec3, at: Vec3) -> Vec3 {
