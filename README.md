@@ -489,6 +489,10 @@ are in the settings file, `pad_binding_set` 0-3):
   conversations at the Boyles' party): one doesn't start while a wall stands between its own speaker
   and that one. Before, it wasn't read, and guests on different floors could begin one. Seen in the
   party's log: guests side by side are in sight, those a floor apart or across the house are not.
+- **Blades put away to begin with**: a character with a holster starts with its sword in it, and draws
+  it once roused. Before, it started with it in hand and sheathed it in its first moments, which one
+  taken up by a scene as it came never got to do: Martin knelt locked in the pillory with his sword in
+  his fist. It now hangs at his belt; an Overseer who sees Corvo draws his as before.
 - **The scripts' lens effects come up and go over their times** (`DisSeqAct_SpawnCameraLensEffect`'s
   `m_fLoopingBlendInTime` and `m_fLoopingBlendOutTime`, linked on the Hound Pits' and the Flooded
   District's sickness): the effect's strength rises to whole over the one and, told to stop, falls to

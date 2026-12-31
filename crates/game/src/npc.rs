@@ -3509,6 +3509,11 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
         let mut animator = Animator::new(lib.clone(), &vis.skeleton, joints.clone());
         // (its upper-body actions from `spine_0_jnt` up: `NPC_Human_at`'s `UpperBodyFilter`)
         animator.upper_mask = upper_body(&vis.skeleton.bones);
+        // (its blade put away to begin with: one a scene takes up as it comes never got to do so)
+        let sheathed = holster.filter(|_| !corpse);
+        if sheathed.is_some() {
+            hang(commands, &swords, sheathed);
+        }
         commands.entity(e).insert((
             animator,
             NpcAnim {
@@ -3525,7 +3530,7 @@ pub fn spawn_npc_as(commands: &mut Commands, assets: &GameAssets, scene: &dhcook
                 idle_time: rand::random::<f32>() * AMBIENT_IDLE[1],
                 blink_in: rand::random::<f32>() * BLINK_EVERY[1],
                 settle: None,
-                drawn: true,
+                drawn: sheathed.is_none(),
                 sword: swords.clone(),
                 hand: hand_r,
                 holster,
